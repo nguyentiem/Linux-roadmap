@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02.11 · Toàn bộ quá trình boot và shutdown</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>02.11 · Toàn bộ quá trình boot và shutdown</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../10-process-thread-signal/README.html">← 02.10</a> · <a href="../12-systemd-va-cuu-ho/README.html">02.12 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L14</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Đã thấy log kernel thì boot thành công chưa?</h2>
+<p><img src="diagrams/14.drawio.svg" alt="Kernel khởi động → Tìm phân vùng gốc → Chưa chạy được init" /></p>
+<p><strong>Cơ chế.</strong> Bootloader có thể đã nạp đúng kernel nhưng môi trường khởi động sớm vẫn phải nhận diện đĩa và tìm hệ thống tệp gốc để chuyển sang hệ thống chính.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Nếu log dừng ở chờ UUID, đối chiếu tham số root trong <code>cat /proc/cmdline</code> với <code>lsblk -f</code> ở shell cứu hộ của lần boot đó. Thiếu hẳn đĩa gợi ý kiểm tra driver trước UUID.</p>
+<p><a href="diagrams/14.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../12-systemd-va-cuu-ho/README.html">Liên hệ bài 15 — systemd, log và cứu hộ dịch vụ</a></p>
+<h2>Mục tiêu: máy đi từ nút nguồn đến màn hình đăng nhập bằng cách nào?</h2>
+<p>Tình huống xuyên suốt: một máy Linux sau khi bật nguồn có lúc không tìm thấy ổ khởi động, có lúc vào màn hình cứu hộ, có lúc đăng nhập được nhưng ứng dụng không chạy. Những hiện tượng này xảy ra ở các lớp khác nhau; thay đổi nhầm lớp có thể làm mất thêm bằng chứng. Sau bài này, bạn cần vẽ được đường khởi động, phân biệt firmware/bootloader/kernel/initramfs/PID 1, lấy bằng chứng về root và thời gian khởi động, khoanh vùng lỗi và giải thích vì sao tắt có trật tự khác rút điện.</p>
+<p>Kiến thức nền là kiến trúc bài 03, máy ảo bài 05 và process bài 12. <strong>Máy ảo</strong>, hay VM, là máy tính được mô phỏng/quản lý bởi phần mềm trên máy thật; nó có ổ và firmware riêng. Lab đọc dữ liệu trên hệ đang chạy; phần quan sát lần boot tiếp theo chỉ dành cho VM lab có console và bản chụp khôi phục, không cần thực hiện để hoàn tất phần đọc bằng chứng.</p>
+<h2>1. Trước khi có Linux, thành phần nào đang chạy?</h2>
+<p><strong>Boot</strong>, tức khởi động, là chuỗi bước đưa máy từ trạng thái mới bật/reset đến hệ điều hành và ứng dụng dùng được. <strong>Reset</strong> đưa CPU về trạng thái bắt đầu theo thiết kế phần cứng; CPU là bộ xử lý chạy các chỉ thị chương trình. Lúc này chưa có shell để gõ <code>ls</code>, chưa có dịch vụ Linux.</p>
+<p><strong>Firmware</strong> là phần mềm nền được lưu trên thiết bị, có nhiệm vụ khởi tạo phần cứng đủ để chọn và nạp chương trình khởi động. Ví dụ menu “Boot order” của máy thuộc firmware, không phải menu của kernel Linux. <strong>BIOS</strong> là cơ chế firmware truyền thống phổ biến trên PC cũ; <strong>UEFI</strong> là giao diện firmware hiện đại, có khả năng nạp chương trình EFI từ file trên một phân vùng phù hợp. Chúng là hai đường khởi động, không phải hai distro Linux.</p>
+<p><strong>Phân vùng</strong>, hay partition, là vùng logic chia từ một thiết bị lưu trữ; một ổ có thể có phân vùng dành cho hệ thống và một phân vùng dành cho dữ liệu. <strong>Filesystem</strong>, hệ thống tổ chức file, quy định cách lưu tên, thư mục và nội dung trên vùng đó, như FAT hoặc ext4. <strong>EFI System Partition (ESP)</strong> là phân vùng chứa chương trình khởi động EFI, thường dùng định dạng FAT được firmware hỗ trợ. Nó có thể được Linux gắn vào <code>/boot/efi</code> hoặc nơi khác; ESP và thư mục <code>/boot</code> không luôn là cùng một nơi.</p>
+<p><strong>Mount</strong>, hay gắn hệ thống file, là thao tác đưa nội dung một filesystem vào một vị trí trong cây thư mục Linux. Vị trí đó gọi là <strong>mount point</strong>, ví dụ <code>/boot/efi</code>; sau mount, đọc đường dẫn ấy truy cập nội dung ESP. <code>findmnt /boot/efi</code> giúp kiểm tra vị trí này nếu máy dùng cách bố trí đó; không có kết quả chưa chứng minh máy không dùng UEFI, vì ESP có thể không đang được mount hoặc được mount ở vị trí khác.</p>
+<p>Ví dụ mô hình trên PC:</p>
+<pre><code class="language-text">BIOS → mã khởi động trên thiết bị → bootloader
+UEFI → chọn mục boot → đọc chương trình .efi trên ESP
+</code></pre>
+<p>Đọc từng dòng theo chiều mũi tên: firmware chọn đầu vào và chuyển điều khiển cho chương trình tiếp theo. Đây là hai nhánh minh họa, không phải mọi kiến trúc đều đi qua mã BIOS hoặc ESP. Thiết bị embedded có thể dùng firmware/bootloader như U-Boot với quy trình khác; không áp dụng sơ đồ PC để kết luận router hỏng ESP.</p>
+<p>Nếu firmware báo “No bootable device”, Linux có thể chưa được nạp. Điểm kiểm tra là thiết bị được firmware nhận hay không, thứ tự boot và mục boot trỏ đâu; log của một service Linux không giải thích được lỗi trước khi Linux tồn tại.</p>
+<h2>2. Ai chọn kernel và nói cho nó biết root ở đâu?</h2>
+<p><strong>Bootloader</strong> là chương trình chuẩn bị rồi nạp hệ điều hành, ví dụ GRUB có menu chọn một kernel cũ khi kernel mới có vấn đề. <strong>Process</strong>, tiến trình, là một lần chạy chương trình có bộ nhớ/tài nguyên và PID, mã số nhận diện. <strong>Kernel</strong> là phần lõi quản lý bộ nhớ, process, thiết bị và truy cập dữ liệu. File kernel trên ổ là sản phẩm được nạp; kernel đang chạy trong RAM có thể là bản cũ nếu vừa cập nhật mà chưa khởi động lại. RAM là bộ nhớ làm việc, thường mất dữ liệu khi mất điện. <code>uname -r</code> cho biết phiên bản kernel đang chạy; danh sách file trong <code>/boot</code> chỉ cho biết các file hiện có, không xác nhận file nào đã nạp.</p>
+<p><strong>Kernel command line</strong> là chuỗi tham số chuyển cho kernel khi khởi động, như nơi tìm hệ thống file gốc và cách ghi thông báo. <strong>Root filesystem</strong>, hệ thống file gốc, là nơi cung cấp cây thư mục bắt đầu ở <code>/</code>; ví dụ <code>/etc</code> và <code>/usr</code> được truy cập từ cây này. “Root” ở đây nói về gốc cây thư mục, khác tài khoản quản trị cũng tên root. <code>cat /proc/cmdline</code> đọc tham số của lần boot hiện tại, <code>findmnt /</code> đọc filesystem gốc hiện tại. <code>/proc</code> là cây file ảo do kernel xuất thông tin trạng thái, không phải tập file văn bản bền vững trên ổ.</p>
+<p>Một command line <strong>minh họa</strong>:</p>
+<pre><code class="language-text">BOOT_IMAGE=/boot/vmlinuz-example root=UUID=1111-2222 ro quiet
+</code></pre>
+<p><code>root=</code> chỉ nơi tìm root; <strong>UUID</strong> là mã nhận diện được lưu cho filesystem/thiết bị tùy lớp, giúp bớt phụ thuộc tên <code>/dev/sda</code> thay đổi theo thứ tự phát hiện. <code>lsblk -f</code> liệt kê các thiết bị dạng khối và thông tin filesystem; đối chiếu cột UUID với tham số hoặc cấu hình. <code>ro</code> yêu cầu root ban đầu theo chế độ chỉ đọc trong các đường boot hỗ trợ; hệ thống có thể chuyển sang đọc/ghi sau đó. <code>quiet</code> giảm thông báo. <code>BOOT_IMAGE</code> có thể do bootloader thêm, không phải bằng chứng tuyệt đối về file đang có trên ổ. Một số tham số được kernel hiểu, một số được chương trình đầu kỳ đọc; phải tra tài liệu của thành phần nhận tham số.</p>
+<p>GRUB thường nạp cả kernel và file hỗ trợ khởi động ban đầu. Nhưng <strong>EFI stub</strong> là phần mã trong kernel cho phép firmware UEFI xem kernel như chương trình EFI; đường này có thể chạy mà không có GRUB tách biệt. <strong>Unified Kernel Image (UKI)</strong> là một ảnh EFI gộp kernel cùng các thành phần/thông tin khởi động như initramfs và command line theo định dạng được hỗ trợ. Vì vậy không thấy file initramfs riêng hoặc GRUB không đủ để kết luận máy thiếu thành phần boot. Xem <a href="https://docs.kernel.org/admin-guide/efi-stub.html">kernel EFI stub</a> và <a href="https://uapi-group.org/specifications/specs/unified_kernel_image/">định dạng UKI của UAPI Group</a>.</p>
+<p><strong>Secure Boot</strong> là cơ chế kiểm tra chữ ký các thành phần được phép chạy trong chuỗi khởi động, dựa vào khóa/chính sách tin cậy. Chữ ký giúp kiểm tra nguồn và tính toàn vẹn; <strong>mã hóa ổ đĩa</strong> biến dữ liệu lưu thành dạng cần khóa để đọc. Secure Boot không làm nội dung ổ tự được mã hóa, cũng không chứng minh cấu hình ứng dụng an toàn. Cách triển khai shim, bootloader và kernel được ký tùy distro; xem <a href="https://documentation.ubuntu.com/security/docs/security-features/platform-protections/secure-boot/">giải thích Secure Boot của Ubuntu</a> trước khi thay chính sách firmware.</p>
+<h2>3. Vì sao có kernel rồi mà vẫn cần initramfs?</h2>
+<p>Kernel khởi tạo các bộ phận quản lý bộ nhớ, nhận ngắt và phân chia thời gian xử lý. <strong>Interrupt</strong>, hay ngắt, là cơ chế thiết bị hoặc bộ định thời báo CPU cần xử lý sự kiện; ví dụ thiết bị hoàn tất đọc dữ liệu. <strong>Scheduler</strong>, bộ lập lịch, chọn công việc nào được chạy trên CPU. <strong>Driver</strong>, trình điều khiển thiết bị, là mã giúp kernel làm việc với loại phần cứng cụ thể, ví dụ bộ điều khiển ổ lưu trữ.</p>
+<p>Một driver có thể được <strong>built-in</strong>, tức gắn sẵn vào file kernel, hoặc <strong>module</strong>, tức phần mã có thể nạp bổ sung vào kernel đang chạy. <code>lsmod</code> liệt kê module đã nạp, không liệt kê mọi driver built-in. Để đọc root trên ổ, kernel cần cả driver đường tới ổ và hỗ trợ filesystem của root. Nhưng nếu driver cần nạp lại nằm trong <code>/lib/modules</code> trên chính root chưa đọc được, sẽ có vòng phụ thuộc: muốn đọc ổ cần driver, muốn lấy driver lại phải đọc ổ.</p>
+<p><strong>Initramfs</strong> là tập file đóng gói để kernel giải ra một hệ thống file ban đầu trong RAM. Nó thường có chương trình <code>/init</code> và những công cụ/driver cần thiết để tìm rồi chuẩn bị root thật. <strong>Early user space</strong>, không gian chương trình chạy sớm ngoài kernel, là giai đoạn các chương trình đó xử lý chính sách và chuẩn bị môi trường trước khi hệ thống chính sẵn sàng. Không gian chương trình ngoài kernel gọi là <strong>user space</strong>: ví dụ <code>/init</code> là process dùng các dịch vụ kernel, không phải driver chạy trong kernel.</p>
+<p>Trước sơ đồ, <strong>exec</strong> nghĩa là thay chương trình trong một process bằng chương trình khác mà giữ PID, mã số nhận diện process.</p>
+<pre><code class="language-text">Kernel + initramfs trong RAM
+       │ chạy /init
+       ▼
+Tìm thiết bị → nạp module cần thiết → chuẩn bị vùng chứa root
+       │ root có thể đọc được
+       ▼
+Mount root thật → chuyển gốc cây thư mục → exec init thật
+</code></pre>
+<p>Mũi tên đầu là chuyển từ kernel sang chương trình <code>/init</code>; hàng giữa là các việc phụ thuộc môi trường, không phải luôn có đủ mọi bước. Ví dụ root không mã hóa trên ext4 có thể chỉ cần tìm ổ và mount; root mã hóa phải mở khóa trước. <strong>LUKS</strong> là định dạng quản lý mã hóa thiết bị Linux; <strong>RAID</strong> phối hợp nhiều thiết bị thành lớp lưu trữ; <strong>LVM</strong> quản lý vùng lưu trữ logic trên thiết bị. Ở đây chỉ cần hiểu chúng thêm lớp giữa ổ vật lý và filesystem: root không nhất thiết nằm trực tiếp trên một partition đơn. <code>lsblk -f</code> giúp thấy cây thiết bị, nhưng không giải thích hết chính sách mở khóa/ghép thiết bị.</p>
+<p><code>exec</code> thay chương trình đang chạy trong một process bằng chương trình khác; <strong>PID</strong> là số nhận diện process. Kernel thường chạy <code>/init</code> ở PID 1, rồi early user space chuyển root và exec chương trình init của hệ thống chính. PID có thể vẫn là <code>1</code>, không cần “tạo PID 1 thứ hai”. <strong>Init</strong> là chương trình đầu tiên tổ chức phần còn lại của user space; trên nhiều distro hiện nay đó là systemd, trên hệ khác có thể là OpenRC hoặc BusyBox init.</p>
+<p>Một cấu hình có đường tới root đơn giản, driver và filesystem cần thiết built-in có thể boot không cần archive initramfs bên ngoài. Điều đó không có nghĩa mọi hệ Linux bỏ được initramfs. Thuật ngữ <strong>initrd</strong> vốn chỉ cơ chế ảnh đĩa RAM đời cũ; tên file <code>initrd.img</code> hoặc option <code>-initrd</code> của công cụ vẫn có thể đang mang một archive initramfs. Tên không đủ xác định định dạng. Xem <a href="https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html">tài liệu kernel về ramfs, rootfs và initramfs</a>; tài liệu chứa cả bối cảnh lịch sử, không lấy các kích thước/phiên bản cũ làm số đo hiện tại.</p>
+<p>Tình huống áp dụng: kernel đã in thông báo nhưng báo không tìm được root. Bạn kiểm tra <code>root=</code>, UUID, driver và nội dung initramfs; việc firmware đã chuyển được tới kernel là bằng chứng để thu hẹp phạm vi. Root được mount thành công rồi ứng dụng lỗi thì không quay lại thay GRUB ngay.</p>
+<h2>4. Có root rồi, ai chạy dịch vụ và mở màn hình đăng nhập?</h2>
+<p><strong>Service</strong>, dịch vụ, là công việc được tổ chức và quản lý để cung cấp chức năng, như server web hoặc thu thập log. <strong>systemd</strong> là hệ thống init/quản lý dịch vụ phổ biến; <code>systemctl</code> là công cụ gửi yêu cầu đến nó. Có file <code>/usr/bin/systemctl</code> chỉ xác nhận công cụ đã cài; <code>ps -p 1 -o pid,comm,args</code> mới giúp nhận diện chương trình đang giữ PID 1. Container, môi trường cô lập các chương trình trên kernel của máy chủ, có thể để ứng dụng làm PID 1 và không có systemd quản lý hệ thống.</p>
+<p>systemd dùng <strong>unit</strong>, đối tượng cấu hình quản lý một thành phần như service hoặc filesystem mount. <strong>Dependency</strong> là quan hệ phụ thuộc giữa unit; <strong>target</strong> là unit nhóm những thành phần theo một mục tiêu vận hành, không phải một process dài hạn. <code>default.target</code> chọn mục tiêu mặc định, thường trỏ tới <code>multi-user.target</code> hoặc <code>graphical.target</code>. Multi-user phục vụ môi trường nhiều người dùng và dịch vụ thông thường không yêu cầu desktop; graphical thêm lớp đăng nhập/hiển thị đồ họa. Không suy ra “multi-user nghĩa là không có mạng” hoặc “graphical đã tới nghĩa là mọi ứng dụng khỏe”.</p>
+<pre><code class="language-text">Reset → firmware → chương trình EFI/bootloader → kernel
+  → early user space nếu cần → root thật → init/PID 1
+  → các unit theo phụ thuộc, nhiều việc song song → login/ứng dụng
+</code></pre>
+<p>Đọc từ trên xuống: mỗi lớp cung cấp điều kiện để lớp sau hoạt động. Ở dòng cuối, song song nghĩa là không có một danh sách tuyến tính duy nhất “service A rồi B rồi C” cho cả hệ thống. Bài 15 sẽ tách quan hệ kéo unit vào công việc với thứ tự chạy. Hệ không dùng systemd vẫn cần tổ chức user space nhưng không áp dụng các lệnh systemctl/target bên dưới.</p>
+<h2>5. Shutdown giải quyết việc gì trước khi cắt nguồn?</h2>
+<p><strong>Shutdown</strong> là quy trình đưa hệ thống xuống có tổ chức; <strong>reboot</strong> là khởi động lại; <strong>poweroff</strong> là tắt nguồn theo khả năng phần cứng. Trong một lần tắt thông thường, trình quản lý hệ thống dừng dịch vụ, cho chương trình kết thúc, xử lý process còn lại, đồng bộ dữ liệu và gỡ các filesystem, rồi phối hợp với kernel để reset/tắt máy. <strong>Signal</strong>, tín hiệu, là thông báo gửi tới process như SIGTERM yêu cầu kết thúc; ứng dụng có thể xử lý để đóng dữ liệu. Khi vượt thời hạn, một số dịch vụ có thể bị kết thúc cưỡng bức theo cấu hình.</p>
+<p><strong>Unmount</strong> là gỡ filesystem khỏi vị trí gắn để không còn dùng qua mount point đó. Hệ thống cần ngừng người dùng dữ liệu trước khi gỡ để tránh ghi mới khi đang đóng. <strong>Sync</strong>, đồng bộ dữ liệu ghi, đẩy phần dữ liệu còn chờ từ bộ nhớ xuống lớp lưu trữ theo cơ chế hệ thống. Nó không sửa một ứng dụng đã ghi nội dung sai và không thể tự hoàn tất mọi giao dịch nghiệp vụ.</p>
+<p><strong>Journaling</strong> là cơ chế filesystem ghi nhật ký một số thay đổi để có thể khôi phục trạng thái cấu trúc sau sự cố. Nó giúp tránh những bất nhất nhất định, phạm vi bảo vệ dữ liệu phụ thuộc filesystem và chế độ. <strong>Commit</strong> là mốc ứng dụng/cơ sở dữ liệu xác nhận giao dịch hoàn tất theo giao thức của nó. Filesystem có journal không bảo đảm giao dịch ứng dụng chưa commit sẽ được giữ. Rút điện bỏ qua cơ hội ứng dụng đóng dữ liệu và hệ thống đồng bộ.</p>
+<p>Ví dụ bạn đang lưu file nhưng chưa hoàn tất: shutdown có thể cho ứng dụng thời gian đóng/lưu nếu ứng dụng hỗ trợ, còn rút điện không cho bước đó. Không thử gây mất điện với dữ liệu quan trọng để “kiểm chứng journal”. Lab này chỉ đọc log; khi cần tắt VM, dùng chức năng shutdown đúng cách của VM/hệ khách. Các lệnh <code>systemctl reboot</code> và <code>systemctl poweroff</code> có tác động thật lên máy đang gọi; không cần chạy chúng để đọc hiểu bài.</p>
+<h2>6. Lab: dựng timeline từ bằng chứng chỉ đọc</h2>
+<h3>6.1. Xác định môi trường trước khi suy luận</h3>
+<p><strong>Timeline</strong> là dòng thời gian ghép các sự kiện với mốc xảy ra. Mục tiêu là lập bảng “giai đoạn → bằng chứng → kết luận → điều chưa biết”, không đo tốc độ bằng cảm giác. Trên Linux có công cụ procps/util-linux; các phần systemd chỉ dùng khi PID 1 là systemd và có quyền đọc cần thiết:</p>
+<pre><code class="language-bash">cat /etc/os-release
+uname -r
+ps -p 1 -o pid,comm,args
+systemd-detect-virt
+if test -d /sys/firmware/efi; then
+    printf 'EFI information exposed\n'
+else
+    printf 'EFI information not exposed here\n'
+fi
+</code></pre>
+<p><code>/etc/os-release</code> mô tả distro user space. <code>ps</code> cho cột <code>PID</code>, <code>COMMAND</code> (tên ngắn) và <code>COMMAND</code>/args (dòng gọi đầy đủ), ví dụ minh họa <code>1 systemd /sbin/init</code>. <code>systemd-detect-virt</code> có thể in <code>kvm</code>, <code>docker</code>, <code>wsl</code> hoặc <code>none</code>; dùng thêm bối cảnh máy để hiểu môi trường, không xem một phép dò là mô tả toàn bộ hạ tầng. <code>/sys</code> là cây thông tin về kernel/thiết bị; trong VM hoặc container nó có thể bị ẩn/giới hạn. Có <code>/sys/firmware/efi</code> là bằng chứng kernel cung cấp thông tin EFI, không có nó chưa đủ kết luận mọi máy vật lý bên ngoài đang dùng BIOS.</p>
+<h3>6.2. Nối tham số boot với root đang dùng</h3>
+<pre><code class="language-bash">cat /proc/cmdline
+findmnt -o TARGET,SOURCE,FSTYPE,OPTIONS /
+lsblk -f
+ls -lh /boot
+</code></pre>
+<p>Cách đọc đầu ra minh họa của <code>findmnt</code>:</p>
+<pre><code class="language-text">TARGET SOURCE    FSTYPE OPTIONS
+/      /dev/vda2 ext4   rw,relatime
+</code></pre>
+<p><code>TARGET=/</code> là gốc cây hiện tại; <code>SOURCE</code> là nguồn lưu trữ; <code>FSTYPE</code> là loại filesystem; <code>rw</code> trong <code>OPTIONS</code> là có thể đọc/ghi. <code>relatime</code> là một chính sách cập nhật thời gian truy cập, không phải chế độ boot. Nếu SOURCE là <code>overlay</code> trong container, đang thấy lớp filesystem của container; không suy ra ổ root vật lý host là overlay. Tên thiết bị và option máy bạn có thể khác.</p>
+<p>Ở <code>lsblk -f</code>, xem tên/cây thiết bị, <code>FSTYPE</code>, <code>UUID</code>, <code>MOUNTPOINTS</code>; đối chiếu UUID với <code>root=</code> nếu có. LVM/mã hóa có thể thêm lớp nên không buộc một dòng cmdline phải khớp trực tiếp tên partition. <code>ls -lh /boot</code> cho tên/kích thước/thời gian file kernel và initramfs hiện có; nó không chứng minh file hiện tại đã được nạp ở lần boot trước. <code>/boot</code> có thể trống/không được đưa vào container hoặc dùng bố trí UKI, hãy ghi giới hạn thay vì phán lỗi.</p>
+<h3>6.3. Đọc thời gian và đường phụ thuộc của systemd</h3>
+<pre><code class="language-bash">systemd-analyze time
+systemd-analyze critical-chain
+systemctl get-default
+systemctl --failed --no-pager
+journalctl -b -k -n 60 --no-pager
+</code></pre>
+<p><strong>Journal</strong> là hệ thống bản ghi sự kiện có cấu trúc; <code>journalctl</code> truy vấn nó. <code>-b</code> chọn lần boot hiện tại; <code>-k</code> chọn thông báo kernel; <code>-n 60</code> lấy 60 mục gần nhất trong bộ lọc này. Nếu cần các thông báo đầu tiên, dùng <code>journalctl -b -k --no-pager</code> rồi đọc từ đầu trong trình cuộn hoặc ghi ra file lab, không mặc định 60 dòng cuối là giai đoạn khởi động sớm. Dòng có timestamp và thông báo thiết bị được nhận hoặc root mount thành công là bằng chứng; log thiếu có thể do quyền/retention, không chứng minh sự kiện không xảy ra. Có thể dùng <code>sudo journalctl ...</code> chỉ khi cần quyền đọc log hệ thống.</p>
+<p>Ví dụ <strong>minh họa</strong>, không phải số đo máy của bạn:</p>
+<pre><code class="language-text">Startup finished in 3s (kernel) + 5s (userspace) = 8s
+multi-user.target @5s
+└─example.service @3s +2s
+</code></pre>
+<p>Ở dòng time, số hạng tương ứng giai đoạn có dữ liệu, không mặc định bao gồm toàn bộ thời gian từ bấm nút nguồn đến desktop phản hồi. Thời gian firmware/loader/initrd có thể có hoặc thiếu tùy bootloader và bản systemd. Dòng critical-chain có <code>@</code> là mốc unit bắt đầu/đạt mốc theo cách báo của công cụ và <code>+</code> là thời gian kích hoạt unit; các lớp lùi vào biểu diễn đường phụ thuộc được chọn. Nó không cho toàn bộ hoạt động song song, có thể không phản ánh việc ứng dụng tự khởi tạo sau khi unit được coi active. <code>systemd-analyze blame</code> xếp thời gian kích hoạt unit nhưng không chứng minh unit đầu danh sách gây boot chậm; các việc có thể chạy đồng thời. Đọc <a href="https://www.man7.org/linux/man-pages/man1/systemd-analyze.1.html">systemd-analyze</a> cùng <code>man systemd-analyze</code> của bản trên máy.</p>
+<p><code>get-default</code> cho target mặc định được cấu hình, không phải kiểm tra mọi service. <code>--failed</code> chỉ liệt kê unit đang giữ trạng thái failed; bảng rỗng không chứng minh ứng dụng trả kết quả đúng. Nếu công cụ báo “System has not been booted with systemd”, quay lại kiểm tra PID 1 và môi trường thay vì cài thêm systemctl rồi gọi lại.</p>
+<h3>6.4. Ghi báo cáo có giới hạn, không đoán phần không thấy</h3>
+<table>
+<thead>
+<tr>
+<th>Giai đoạn</th>
+<th>Bằng chứng cần ghi</th>
+<th>Kết luận hợp lệ</th>
+<th>Điều chưa thể kết luận</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Firmware</td>
+<td><code>/sys/firmware/efi</code>, bối cảnh VM/máy thật</td>
+<td>Có thông tin EFI được lộ ra nếu thư mục tồn tại</td>
+<td>Chính xác toàn bộ boot order/chính sách firmware</td>
+</tr>
+<tr>
+<td>Kernel</td>
+<td><code>uname -r</code>, cmdline, log kernel</td>
+<td>Kernel đang chạy và tham số lần hiện tại</td>
+<td>File cài trên đĩa hiện nay có giống lúc nạp không</td>
+</tr>
+<tr>
+<td>Root</td>
+<td><code>findmnt /</code>, <code>lsblk -f</code></td>
+<td>Filesystem gốc và lớp thiết bị nhìn thấy</td>
+<td>Mọi bước early user space đã làm nếu log thiếu</td>
+</tr>
+<tr>
+<td>PID 1</td>
+<td><code>ps -p 1 ...</code></td>
+<td>Chương trình init trong môi trường hiện tại</td>
+<td>Init của host khi bạn đang trong container</td>
+</tr>
+<tr>
+<td>Dịch vụ</td>
+<td>Target, failed units, journal</td>
+<td>Trạng thái unit và thông báo ghi nhận</td>
+<td>Sức khỏe ứng dụng chưa thực hiện phép thử chức năng</td>
+</tr>
+</tbody>
+</table>
+<p>Bạn đạt lab khi điền được ít nhất kernel, root và PID 1 bằng dữ liệu thật, ghi “không có dữ liệu” cho phần thiếu, và tách output minh họa khỏi output máy mình.</p>
+<h3>6.5. Tùy chọn: thấy log boot trong VM dùng GRUB</h3>
+<p>Chỉ làm với VM lab có <strong>snapshot</strong>, bản chụp trạng thái dùng để quay lại, và <strong>console</strong>, màn hình/bàn phím trực tiếp của VM để không phụ thuộc SSH. SSH là kết nối đăng nhập từ xa qua mạng; khi mạng chưa chạy thì SSH không giúp quan sát boot sớm.</p>
+<p>Trong menu GRUB, chọn mục boot và dùng phím chỉnh tạm thường là <code>e</code>. Tìm dòng nạp kernel (<code>linux</code>/<code>linuxefi</code> tùy cấu hình), bỏ riêng <code>quiet</code> nếu có; giữ nguyên <code>root=</code>, các tham số khác và dòng initrd. Theo chỉ dẫn dưới menu để boot mục chỉnh tạm (thường Ctrl+X hoặc F10). Thay đổi này chỉ cho lần boot ấy nếu bạn không ghi file cấu hình; lần tiếp theo chọn mục mặc định sẽ về cấu hình cũ. Nếu menu hoặc phím khác, tra bản GRUB/distro của VM, xem <a href="https://www.gnu.org/software/grub/manual/grub/html_node/Menu-entry-editor.html">GNU GRUB: sửa mục menu</a>.</p>
+<p>Quan sát thông báo theo thứ tự, chụp lại mốc kernel nhận thiết bị và chuyển sang user space. Bỏ quiet không làm mọi log luôn xuất hiện trên màn hình: console, mức log và Plymouth (chương trình hiển thị màn hình chờ) ảnh hưởng cách trình bày. Không sửa <code>/etc/default/grub</code>, không chạy cập nhật GRUB để làm phần tùy chọn này.</p>
+<h2>7. Khi boot lỗi, bắt đầu ở tầng nào?</h2>
+<p><strong>Emergency mode</strong>, chế độ khẩn cấp, là môi trường tối thiểu để sửa lỗi nghiêm trọng trong quá trình chuẩn bị hệ thống; <strong>rescue mode</strong> thường khởi động thêm các thành phần cơ bản để sửa chữa. Cấu hình và việc yêu cầu mật khẩu phụ thuộc distro. Đây khác một shell do initramfs mở khi chưa có root thật.</p>
+<table>
+<thead>
+<tr>
+<th>Triệu chứng</th>
+<th>Lớp đã có bằng chứng hoạt động</th>
+<th>Bước kiểm tra trước</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Firmware không tìm được thiết bị boot</td>
+<td>Chưa chứng minh kernel chạy</td>
+<td>Thiết bị, boot order, mục EFI/bootloader, ESP</td>
+</tr>
+<tr>
+<td>Kernel panic hoặc không mount được root</td>
+<td>Firmware/chương trình nạp đã đi tới kernel</td>
+<td>Command line, UUID, driver, initramfs và lớp mã hóa/LVM</td>
+</tr>
+<tr>
+<td>Có root nhưng vào emergency</td>
+<td>Đường tới root ít nhất đã hoạt động ở mức nào đó</td>
+<td>Journal, cấu hình mount phụ, unit lỗi</td>
+</tr>
+<tr>
+<td>Có login nhưng server không trả lời</td>
+<td>Phần user space đã lên tới login</td>
+<td>Service, quyền, cấu hình, cổng và phép thử ứng dụng</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Kernel panic</strong> là tình trạng kernel gặp lỗi không thể tiếp tục an toàn theo cơ chế hiện tại; đọc thông báo cuối và bối cảnh, không suy ra mọi panic là ổ hỏng. <strong><code>fstab</code></strong> là file <code>/etc/fstab</code> khai báo các filesystem cần gắn cùng lựa chọn; một entry sai cho ổ phụ có thể ngăn đạt target bình thường dù root hoàn toàn đọc được. Bài 15 hướng dẫn đọc journal và kiểm tra cấu hình trước sửa.</p>
+<p>Lỗi suy luận thường gặp: thấy lỗi service rồi cài lại GRUB; không có timing firmware rồi khẳng định không có firmware; thấy initrd trong tên file rồi khẳng định dùng cơ chế ramdisk cũ; nhìn <code>/boot</code> và cho rằng kernel mới đang chạy; xem journal và bỏ qua việc đang trong container. Hãy hỏi “phép đo này phản ánh lớp nào và phần nào chưa quan sát được?” trước mỗi kết luận.</p>
+<h2>8. Tự kiểm tra và ghi nhớ</h2>
+<ol>
+<li>Máy báo không có thiết bị boot. <code>systemctl restart ...</code> có xử lý được tại thời điểm đó không? <strong>Tiêu chí:</strong> chưa có Linux để thực thi; kiểm tra firmware và nguồn khởi động.</li>
+<li>Kernel mới được cài vào <code>/boot</code>, <code>uname -r</code> vẫn bản cũ. Có mâu thuẫn không? <strong>Tiêu chí:</strong> phân biệt file đã cài với kernel đang chạy, cần lần boot phù hợp để đổi.</li>
+<li>Vì sao initramfs có thể giải quyết vòng phụ thuộc driver/root? <strong>Tiêu chí:</strong> công cụ và driver cần thiết có sẵn trong RAM trước khi đọc root.</li>
+<li><code>/init</code> exec systemd thì PID 1 có cần đổi không? <strong>Tiêu chí:</strong> exec thay chương trình trong process, không tự cấp PID mới.</li>
+<li><code>blame</code> cho unit A 8 giây, B 7 giây. Có phải boot mất ít nhất 15 giây? <strong>Tiêu chí:</strong> không, có thể song song; cần đường phụ thuộc và định nghĩa mốc timing.</li>
+<li>Filesystem có journal, vậy rút điện có bảo toàn giao dịch chưa commit? <strong>Tiêu chí:</strong> phân biệt khôi phục cấu trúc filesystem với bảo đảm của ứng dụng.</li>
+<li>Container không có <code>/sys/firmware/efi</code>; host dùng BIOS chăng? <strong>Tiêu chí:</strong> chưa đủ dữ liệu, cây thông tin có thể bị ẩn.</li>
+</ol>
+<p>Mô hình tự nhắc: firmware tìm đường nạp → kernel quản lý tài nguyên → early user space chuẩn bị root nếu cần → init tổ chức dịch vụ → người dùng dùng ứng dụng. Khi tắt, hệ thống cho ứng dụng và lưu trữ cơ hội đóng có trật tự trước khi kernel yêu cầu reset/tắt nguồn. Bài 15 đi sâu vào lớp init/dịch vụ, nơi nhiều lỗi “máy không lên đúng” thực ra bắt đầu.</p>
+<h2>Nguồn và phạm vi phiên bản</h2>
+<ul>
+<li><a href="https://www.man7.org/linux/man-pages/man7/bootup.7.html">systemd bootup</a>: sơ đồ target/boot/shutdown từ tài liệu upstream systemd được man7 xuất bản.</li>
+<li><a href="https://www.man7.org/linux/man-pages/man7/kernel-command-line.7.html">Kernel command line trong systemd</a> và <a href="https://docs.kernel.org/admin-guide/kernel-parameters.html">tham số kernel</a>: phân biệt thành phần xử lý tham số.</li>
+<li><a href="https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html">Kernel initramfs</a>, <a href="https://docs.kernel.org/admin-guide/efi-stub.html">EFI stub</a>: cơ chế kernel/early user space.</li>
+<li>Tài liệu trực tuyến có thể mới hơn bản cài. Đọc <code>man bootup</code>, <code>man systemd-analyze</code>, <code>man kernel-command-line</code> và ghi <code>systemd --version</code> trước khi đối chiếu option/timing. Không cần reboot/shutdown để hoàn thành lab chỉ đọc.</li>
+</ul>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../10-process-thread-signal/README.html">← 02.10</a> · <a href="../12-systemd-va-cuu-ho/README.html">02.12 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

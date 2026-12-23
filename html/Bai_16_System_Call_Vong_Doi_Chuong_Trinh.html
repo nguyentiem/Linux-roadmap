@@ -8,7 +8,15 @@ h2{color:#16445a}.lead{color:#496478}.eyebrow{color:#087f84}code{color:#145a6c}p
 .interactive button,button{background:#087f84;border-color:#087f84}.interactive button:hover{background:#06666a}.interactive button.secondary{background:#dcebea;color:#183047;border-color:#a9ccc8}
 .bytebar span{background:#cce9e7}.bytebar span.read{background:#e3e9ec;color:#526b7a}.progress{background:#d7e5e8}.node{background:#def0ed}.down{color:#087f84}
 .feedback{color:#16704b}.feedback.wrong{color:#a43333}nav a{color:#086a75}pre .copy{background:#23536a;color:#fff}
-</style><link rel="stylesheet" href="assets/lesson-theme.css"></head><body class="lesson-page" data-lesson="16"><main><header><div class="eyebrow">LINUX INTERNALS · OPERATING SYSTEM · C PROGRAMMING · EMBEDDED LINUX</div><h1>Bài 16 — System Call và vòng đời chương trình trong Linux</h1><p class="lead">Từ lúc gõ <code>./program</code> đến khi process kết thúc: ELF, fork/exec, thư viện C, file descriptor, I/O, errno, mmap, strace và debugging thực chiến.</p><nav id="toc"></nav></header><section><h2>1. Đặt vấn đề: Một chương trình C có thực sự tự chạy được không?</h2><p>Chương trình nhỏ nhất tưởng như chỉ chạy <code>main()</code>, nhưng kernel, loader và runtime đã thực hiện rất nhiều công việc.</p><pre><code class="language-c">#include &lt;stdio.h&gt;
+</style><link rel="stylesheet" href="assets/lesson-theme.css"></head><body class="lesson-page" data-lesson="16"><main><header><div class="eyebrow">LINUX INTERNALS · OPERATING SYSTEM · C PROGRAMMING · EMBEDDED LINUX</div><h1>Bài 16 — System Call và vòng đời chương trình trong Linux</h1>
+<details class="linux-example" style="margin:16px auto;padding:16px;max-width:960px;background:#f1f5f9;color:#17253b;border-radius:12px;font:16px/1.6 system-ui;text-align:left">
+<summary style="cursor:pointer;font-weight:700">Ví dụ · Một printf có luôn tạo một write?</summary>
+<img src="assets/diagrams/16.drawio.svg" alt="Gọi printf nhiều lần → Thư viện gom byte → Ghi một lần" style="width:100%;height:auto">
+<p><strong>Cơ chế.</strong> Thư viện C có thể đệm dữ liệu ở không gian người dùng. Khi stdout trỏ tới tệp, nhiều lần in nhỏ thường được gom cho đến khi đầy bộ đệm hoặc chương trình thoát bình thường.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Dùng <code>strace -e write ./demo &gt;/dev/null</code> với demo in hai chuỗi ngắn. Thêm fflush(stdout) giữa hai lần in rồi so số lời gọi write.</p>
+
+<a href="assets/diagrams/16.drawio.svg" download>Tải SVG cho draw.io</a> · <a href="Bai_08_Thao_tac_file_Pipe_Redirect_Day_du.html">Liên hệ bài 08</a>
+</details><p class="lead">Từ lúc gõ <code>./program</code> đến khi process kết thúc: ELF, fork/exec, thư viện C, file descriptor, I/O, errno, mmap, strace và debugging thực chiến.</p><nav id="toc"></nav></header><section><h2>1. Đặt vấn đề: Một chương trình C có thực sự tự chạy được không?</h2><p>Chương trình nhỏ nhất tưởng như chỉ chạy <code>main()</code>, nhưng kernel, loader và runtime đã thực hiện rất nhiều công việc.</p><pre><code class="language-c">#include &lt;stdio.h&gt;
 int main(void) {
     printf(&quot;Hello Linux!\n&quot;);
     return 0;

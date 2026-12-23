@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lộ trình học Embedded Linux và System Programming</title><link rel="stylesheet" href="../../assets/course.css">
+</head><body><nav><a href="../../index.html">Trang chính</a> <a href="../ROADMAP.html">59 bài học</a> <a href="../GLOSSARY.html">Thuật ngữ</a> <a href="../DOI-CHIEU.html">Mã cũ</a> <a href="../../interactive.html">Bản tương tác cũ</a></nav><main><h1>Lộ trình học Embedded Linux và System Programming</h1>
+<p>Dành cho người đã có nền tảng C/C++, MCU và FreeRTOS. Đánh dấu <code>[x]</code> khi bạn có thể giải thích cơ chế và minh họa bằng một ví dụ.</p>
+<h2>Thứ tự học đề xuất</h2>
+<p>Số trong ngoặc tương ứng với mục trong danh sách bên dưới. Học gỡ lỗi (15) và bảo mật (16) xuyên suốt các giai đoạn.</p>
+<ol>
+<li><strong>Nền tảng</strong> — Linux (1), biên dịch và thực thi (2).</li>
+<li><strong>Chương trình đang chạy</strong> — tiến trình (3), luồng (4), bộ nhớ (6).</li>
+<li><strong>Trao đổi dữ liệu</strong> — file và I/O (7), IPC (5), tín hiệu và bộ định thời (8).</li>
+<li><strong>Xử lý sự kiện</strong> — I/O multiplexing (10), mạng (11), lập lịch thời gian thực (9).</li>
+<li><strong>Làm việc với phần cứng</strong> — kernel (12), driver (13), hệ thống Linux nhúng (14).</li>
+</ol>
+<h2>Chọn nhánh theo công việc</h2>
+<table>
+<thead>
+<tr>
+<th>Mục tiêu</th>
+<th>Thứ tự ôn các mục nền tảng</th>
+<th>Bài thực hành đầu tiên</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#networking">Linux Networking</a></td>
+<td>1 → 2 → 3 → 7 → 11 → 10 → 8 → 15</td>
+<td>Viết TCP client/server và xác định nguyên nhân khi kết nối lỗi</td>
+</tr>
+<tr>
+<td><a href="#bsp">Embedded Linux BSP</a></td>
+<td>2 → 14 → 12 → 13 → 15</td>
+<td>Build image cho board đã được hỗ trợ và phân tích log UART</td>
+</tr>
+</tbody>
+</table>
+<p>Nếu đã quen MCU và FreeRTOS, bạn có thể bắt đầu với BSP trên board có sẵn, sau đó học Networking khi kiểm tra cổng Ethernet. Nếu chỉ có PC Linux, hãy bắt đầu với socket và chẩn đoán mạng.</p>
+<p>Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng yêu cầu. <strong>Junior, Mid-level và Senior</strong> là ba nhóm kỹ năng bắt buộc với độ khó tăng dần. <strong>Học thêm</strong> là nhóm tùy chọn. Các bài thực hành là gợi ý để tự kiểm tra.</p>
+<h2>Danh sách từ khóa</h2>
+<h3>1. Linux Fundamentals</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../02-linux-fundamentals/02-linux-fundamentals/README.html">Bài 01 · Linux Fundamentals &amp; Yêu cầu phần cứng</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../02-linux-fundamentals/02-linux-fundamentals/diagrams/01-linux-architecture-hw.drawio.svg">01-linux-architecture-hw.drawio.svg</a></p>
+</blockquote>
+<p><img src="../02-linux-fundamentals/02-linux-fundamentals/diagrams/01-linux-architecture-hw.drawio.svg" alt="Bài 01 · Kiến trúc Linux phân tầng &amp; Yêu cầu phần cứng" /></p>
+<ul>
+<li>[ ] Linux Architecture, Kernel Space và User Space, System Call</li>
+<li>[ ] Shell, Bash, Linux Commands, Shell Scripting</li>
+<li>[ ] Filesystem Hierarchy (FHS), Users, Groups, Permissions</li>
+<li>[ ] Environment Variables, stdin, stdout, stderr, Redirection, Pipeline</li>
+<li>[ ] Package Management</li>
+</ul>
+<h3>2. Compilation &amp; Execution</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../03-system-programming/01-compilation-execution/README.html">Bài 02 · Compilation &amp; Execution</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../03-system-programming/01-compilation-execution/diagrams/02-compilation-elf-linking.drawio.svg">02-compilation-elf-linking.drawio.svg</a></p>
+</blockquote>
+<p><img src="../03-system-programming/01-compilation-execution/diagrams/02-compilation-elf-linking.drawio.svg" alt="Bài 02 · Chuỗi biên dịch GCC, ELF &amp; Dynamic Linking" /></p>
+<ul>
+<li>[ ] GCC, G++, Preprocessor, Compiler, Assembler, Linker</li>
+<li>[ ] Makefile, CMake, Cross Compilation, ABI</li>
+<li>[ ] Static Library, Shared Library, Static Linking, Dynamic Linking</li>
+<li>[ ] ELF Format, Loader, Dynamic Loader, Symbol Table, Memory Layout</li>
+<li>[ ] objdump, readelf, nm, ldd</li>
+</ul>
+<h3>3. Process Management</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../03-system-programming/03-process-management/README.html">Bài 03 · Process Management</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../03-system-programming/03-process-management/diagrams/03-process-lifecycle-cow.drawio.svg">03-process-lifecycle-cow.drawio.svg</a></p>
+</blockquote>
+<p><img src="../03-system-programming/03-process-management/diagrams/03-process-lifecycle-cow.drawio.svg" alt="Bài 03 · Vòng đời Tiến trình &amp; Copy-on-Write" /></p>
+<ul>
+<li>[ ] Program và Process, PCB, task_struct, PID, PPID</li>
+<li>[ ] Process Lifecycle, Process States, Context Switching</li>
+<li>[ ] <code>fork()</code>, <code>vfork()</code>, <code>clone()</code>, <code>exec()</code> family, Copy-on-Write</li>
+<li>[ ] <code>wait()</code>, <code>waitpid()</code>, <code>exit()</code>, <code>_exit()</code>, Zombie, Orphan</li>
+<li>[ ] Daemon Process, Process Group, Session</li>
+</ul>
+<h3>4. Thread &amp; Concurrency</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../03-system-programming/04-thread-concurrency/README.html">Bài 04 · Thread &amp; Concurrency</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../03-system-programming/04-thread-concurrency/diagrams/04-thread-sync-priority-inversion.drawio.svg">04-thread-sync-priority-inversion.drawio.svg</a></p>
+</blockquote>
+<p><img src="../03-system-programming/04-thread-concurrency/diagrams/04-thread-sync-priority-inversion.drawio.svg" alt="Bài 04 · Process vs Thread &amp; Priority Inheritance" /></p>
+<ul>
+<li>[ ] Process và Thread, Pthreads, Thread Lifecycle, Join, Detach, Cancellation, TLS</li>
+<li>[ ] Race Condition, Critical Section, Mutex, Semaphore, Spinlock</li>
+<li>[ ] Condition Variable, Read-Write Lock, Barrier</li>
+<li>[ ] Atomic Operations, Memory Ordering, Thread Safety, Reentrancy</li>
+<li>[ ] Deadlock, Livelock, Starvation, Priority Inversion, Thread Pool</li>
+</ul>
+<h3>5. Inter-Process Communication (IPC)</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../03-system-programming/05-ipc/README.html">Bài 05 · Inter-Process Communication</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../03-system-programming/05-ipc/diagrams/05-ipc-comparison-zerocopy.drawio.svg">05-ipc-comparison-zerocopy.drawio.svg</a></p>
+</blockquote>
+<p><img src="../03-system-programming/05-ipc/diagrams/05-ipc-comparison-zerocopy.drawio.svg" alt="Bài 05 · Bản đồ IPC &amp; Copy vs Zero-Copy" /></p>
+<ul>
+<li>[ ] Anonymous Pipe, Named Pipe (FIFO), Message Queue</li>
+<li>[ ] Shared Memory, Memory-Mapped File, Zero-copy</li>
+<li>[ ] Signal, eventfd, Unix Domain Socket, TCP/UDP Socket</li>
+<li>[ ] POSIX IPC, System V IPC, IPC Synchronization</li>
+</ul>
+<h3>6. Memory Management</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../03-system-programming/06-memory-management/README.html">Bài 06 · Memory Management</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../03-system-programming/06-memory-management/diagrams/06-virtual-memory-mmu-layout.drawio.svg">06-virtual-memory-mmu-layout.drawio.svg</a></p>
+</blockquote>
+<p><img src="../03-system-programming/06-memory-management/diagrams/06-virtual-memory-mmu-layout.drawio.svg" alt="Bài 06 · MMU, Page Table, TLB &amp; Memory Layout" /></p>
+<ul>
+<li>[ ] Physical Memory, Virtual Address Space, MMU, Page Table, Paging, TLB</li>
+<li>[ ] Page Fault, Demand Paging, Copy-on-Write, Swap, OOM Killer</li>
+<li>[ ] Stack, Heap, Text, Data, BSS</li>
+<li>[ ] <code>malloc()</code>, <code>calloc()</code>, <code>realloc()</code>, <code>free()</code>, <code>brk()</code>, <code>sbrk()</code></li>
+<li>[ ] <code>mmap()</code>, <code>munmap()</code>, <code>mprotect()</code></li>
+<li>[ ] Memory Fragmentation, Alignment, Memory Leak, Cache Coherency</li>
+<li>[ ] Buddy Allocator, SLAB, SLUB</li>
+</ul>
+<h3>7. File System &amp; File I/O</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../03-system-programming/07-filesystem-file-io/README.html">Bài 07 · File System &amp; File I/O</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../03-system-programming/07-filesystem-file-io/diagrams/07-filesystem-file-io.drawio.svg">07-filesystem-file-io.drawio.svg</a></p>
+</blockquote>
+<p><img src="../03-system-programming/07-filesystem-file-io/diagrams/07-filesystem-file-io.drawio.svg" alt="Bài 07 · Kiến trúc VFS 3 tầng &amp; Page Cache" /></p>
+<ul>
+<li>[ ] Everything Is a File, File Descriptor (FD), FD Table, Open File Description</li>
+<li>[ ] Inode, Dentry, Virtual File System (VFS)</li>
+<li>[ ] <code>open()</code>, <code>read()</code>, <code>write()</code>, <code>close()</code>, <code>lseek()</code>, <code>ioctl()</code>, <code>dup()</code>, <code>dup2()</code></li>
+<li>[ ] Buffered và Unbuffered I/O, Blocking và Non-blocking I/O, Synchronous và Asynchronous I/O</li>
+<li>[ ] Page Cache, <code>fsync()</code>, <code>fdatasync()</code>, File Locking</li>
+<li>[ ] Hard Link, Symbolic Link, Mount, Unmount, /proc, /sys, /dev</li>
+<li>[ ] ext4, tmpfs, SquashFS, UBIFS</li>
+</ul>
+<h3>8. Signal &amp; Timer</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../03-system-programming/08-signal-timer/README.html">Bài 08 · Signal &amp; Timer</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../03-system-programming/08-signal-timer/diagrams/08-signal-timer-eventloop.drawio.svg">08-signal-timer-eventloop.drawio.svg</a></p>
+</blockquote>
+<p><img src="../03-system-programming/08-signal-timer/diagrams/08-signal-timer-eventloop.drawio.svg" alt="Bài 08 · Signal &amp; Kiến trúc signalfd/timerfd" /></p>
+<ul>
+<li>[ ] Signal Handler, <code>signal()</code>, <code>sigaction()</code>, <code>kill()</code>, <code>raise()</code></li>
+<li>[ ] Signal Mask, Pending Signal, Real-time Signal, Async-Signal Safety, signalfd</li>
+<li>[ ] <code>alarm()</code>, <code>setitimer()</code>, POSIX Timer, timerfd</li>
+<li>[ ] CLOCK_REALTIME, CLOCK_MONOTONIC, <code>nanosleep()</code></li>
+</ul>
+<h3>9. CPU Scheduling &amp; Real-time Linux</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../04-kernel-internals/06-cpu-scheduling-realtime/README.html">Bài 09 · CPU Scheduling &amp; Real-time Linux</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../04-kernel-internals/06-cpu-scheduling-realtime/diagrams/09-scheduler-realtime-preempt.drawio.svg">09-scheduler-realtime-preempt.drawio.svg</a></p>
+</blockquote>
+<p><img src="../04-kernel-internals/06-cpu-scheduling-realtime/diagrams/09-scheduler-realtime-preempt.drawio.svg" alt="Bài 09 · Linux Scheduler &amp; PREEMPT_RT" /></p>
+<ul>
+<li>[ ] Linux Scheduler, Preemptive Scheduling, CFS, EEVDF</li>
+<li>[ ] Scheduling Policy, SCHED_OTHER, SCHED_FIFO, SCHED_RR, SCHED_DEADLINE</li>
+<li>[ ] Priority, Nice, CPU Affinity, SMP, Multicore, Load Balancing</li>
+<li>[ ] Context Switching, Interrupt Latency, Scheduling Latency</li>
+<li>[ ] PREEMPT_RT, Tickless Kernel, CPU Isolation</li>
+</ul>
+<h3>10. I/O Multiplexing &amp; Event Driven</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../03-system-programming/09-io-multiplexing-event-driven/README.html">Bài 10 · I/O Multiplexing &amp; Event Driven</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../03-system-programming/09-io-multiplexing-event-driven/diagrams/10-epoll-reactor-iouring.drawio.svg">10-epoll-reactor-iouring.drawio.svg</a></p>
+</blockquote>
+<p><img src="../03-system-programming/09-io-multiplexing-event-driven/diagrams/10-epoll-reactor-iouring.drawio.svg" alt="Bài 10 · epoll Reactor vs io_uring Proactor" /></p>
+<ul>
+<li>[ ] <code>select()</code>, <code>poll()</code>, epoll, Level Triggered, Edge Triggered</li>
+<li>[ ] Event Loop, Reactor Pattern, Proactor Pattern</li>
+<li>[ ] eventfd, timerfd, signalfd, inotify, io_uring</li>
+</ul>
+<h3>11. Linux Networking</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../07-linux-networking/02-linux-networking/README.html">Bài 11 · Linux Networking</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../07-linux-networking/02-linux-networking/diagrams/11-tcp-socket-lifecycle-stack.drawio.svg">11-tcp-socket-lifecycle-stack.drawio.svg</a></p>
+</blockquote>
+<p><img src="../07-linux-networking/02-linux-networking/diagrams/11-tcp-socket-lifecycle-stack.drawio.svg" alt="Bài 11 · Vòng đời TCP Socket &amp; TCP/IP Stack" /></p>
+<ul>
+<li>[ ] OSI Model, TCP/IP, MAC, IP, ARP, TCP và UDP</li>
+<li>[ ] Socket Programming, <code>socket()</code>, <code>bind()</code>, <code>listen()</code>, <code>accept()</code>, <code>connect()</code>, <code>send()</code>, <code>recv()</code></li>
+<li>[ ] Byte Order, TCP Handshake, Socket Buffer, Keepalive</li>
+<li>[ ] Multicast, Broadcast, DHCP, DNS, Routing, NAT</li>
+<li>[ ] HTTP, MQTT, TLS, Wireshark, tcpdump</li>
+</ul>
+<h3>12. Linux Kernel Architecture</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../04-kernel-internals/01-linux-kernel-architecture/README.html">Bài 12 · Linux Kernel Architecture</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../04-kernel-internals/01-linux-kernel-architecture/diagrams/12-kernel-interrupt-bottomhalf.drawio.svg">12-kernel-interrupt-bottomhalf.drawio.svg</a></p>
+</blockquote>
+<p><img src="../04-kernel-internals/01-linux-kernel-architecture/diagrams/12-kernel-interrupt-bottomhalf.drawio.svg" alt="Bài 12 · Top Half, Bottom Half &amp; Interrupt vs Process Context" /></p>
+<ul>
+<li>[ ] Monolithic Kernel, System Call Interface, Kernel Mode và User Mode</li>
+<li>[ ] Kernel Thread, Kernel Module, Kernel Preemption</li>
+<li>[ ] Interrupt, Exception, Interrupt Context và Process Context</li>
+<li>[ ] Top Half, Bottom Half, SoftIRQ, Tasklet, Workqueue</li>
+<li>[ ] Wait Queue, Kernel Synchronization, RCU (Read-Copy-Update)</li>
+<li>[ ] Kernel Memory Management, Kernel Panic, Oops</li>
+</ul>
+<h3>13. Linux Device Driver</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../06-embedded-linux/02-linux-device-driver/README.html">Bài 13 · Linux Device Driver</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../06-embedded-linux/02-linux-device-driver/diagrams/13-driver-device-model-dt.drawio.svg">13-driver-device-model-dt.drawio.svg</a></p>
+</blockquote>
+<p><img src="../06-embedded-linux/02-linux-device-driver/diagrams/13-driver-device-model-dt.drawio.svg" alt="Bài 13 · Device Model, Device Tree &amp; Luồng Syscall xuống Phần cứng" /></p>
+<ul>
+<li>[ ] Loadable Kernel Module (LKM), Character Device, Block Device, Network Device</li>
+<li>[ ] Major, Minor, file_operations, <code>copy_to_user()</code>, <code>copy_from_user()</code></li>
+<li>[ ] Device Model, Bus, Device, Driver, Platform Driver, Probe, Remove</li>
+<li>[ ] Device Tree (DTS, DTB, DTSI), GPIO Subsystem, I2C, SPI, UART</li>
+<li>[ ] Interrupt Handling, DMA, DMA Mapping, MMIO, <code>ioremap()</code></li>
+<li>[ ] Sysfs, Procfs, udev, Power Management</li>
+</ul>
+<h3>14. Embedded Linux</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../06-embedded-linux/03-embedded-linux/README.html">Bài 14 · Embedded Linux</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../06-embedded-linux/03-embedded-linux/diagrams/14-embedded-boot-sequence-ota.drawio.svg">14-embedded-boot-sequence-ota.drawio.svg</a></p>
+</blockquote>
+<p><img src="../06-embedded-linux/03-embedded-linux/diagrams/14-embedded-boot-sequence-ota.drawio.svg" alt="Bài 14 · Chuỗi Boot Embedded Linux &amp; OTA A/B" /></p>
+<ul>
+<li>[ ] Boot Sequence, Boot ROM, SPL, U-Boot, Bootloader, Kernel Image, Device Tree</li>
+<li>[ ] Root Filesystem (RootFS), Initramfs, Init Process (PID 1), BusyBox, systemd</li>
+<li>[ ] Buildroot, Yocto Project, BSP, Cross Toolchain, Kernel Configuration</li>
+<li>[ ] Flash Partition, MTD, UBI, UBIFS</li>
+<li>[ ] OTA Update, A/B Partition, Secure Boot, Watchdog</li>
+</ul>
+<h3>15. Debugging &amp; Performance</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../05-debugging-performance/02-debugging-performance/README.html">Bài 15 · Debugging &amp; Performance</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../05-debugging-performance/02-debugging-performance/diagrams/15-debug-perf-methodology.drawio.svg">15-debug-perf-methodology.drawio.svg</a></p>
+</blockquote>
+<p><img src="../05-debugging-performance/02-debugging-performance/diagrams/15-debug-perf-methodology.drawio.svg" alt="Bài 15 · Bản đồ Công cụ Debug &amp; Profiling" /></p>
+<ul>
+<li>[ ] GDB, GDB Server, Core Dump, strace, ltrace</li>
+<li>[ ] Valgrind, AddressSanitizer, ThreadSanitizer</li>
+<li>[ ] perf, ftrace, eBPF, Profiling, Latency Measurement</li>
+<li>[ ] dmesg, journalctl, top, htop, ps, vmstat, iostat, /proc/PID/maps</li>
+</ul>
+<h3>16. Linux Security &amp; Isolation</h3>
+<blockquote>
+<p><strong>Bài học</strong>: <a href="../08-system-administration/04-linux-security-isolation/README.html">Bài 16 · Linux Security &amp; Isolation</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../08-system-administration/04-linux-security-isolation/diagrams/16-security-defense-in-depth.drawio.svg">16-security-defense-in-depth.drawio.svg</a></p>
+</blockquote>
+<p><img src="../08-system-administration/04-linux-security-isolation/diagrams/16-security-defense-in-depth.drawio.svg" alt="Bài 16 · Phòng thủ Đa tầng &amp; Container Isolation" /></p>
+<ul>
+<li>[ ] UID, GID, File Permissions, Linux Capabilities, Privilege Separation</li>
+<li>[ ] ASLR, NX Bit, Stack Canary</li>
+<li>[ ] SELinux, AppArmor, Seccomp</li>
+<li>[ ] Namespace, Cgroups, chroot, Container, Docker</li>
+</ul>
+<h2>Đối chiếu FreeRTOS với Linux</h2>
+<blockquote>
+<p><strong>Bài học giải thích sâu</strong>: <a href="../09-projects/01-capstone-freertos-bridge/README.html">Bài 19 · Chuyển đổi FreeRTOS ↔ Linux, 5 câu hỏi cốt lõi &amp; Dự án kết hợp</a></p>
+</blockquote>
+<p>Các cặp dưới đây tương đồng về vai trò. Cơ chế thực thi và phạm vi chia sẻ tài nguyên có thể khác nhau.</p>
+<table>
+<thead>
+<tr>
+<th>FreeRTOS</th>
+<th>Linux</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Task</td>
+<td>Thread</td>
+</tr>
+<tr>
+<td>TCB</td>
+<td><code>task_struct</code></td>
+</tr>
+<tr>
+<td><code>xTaskCreate()</code></td>
+<td><code>pthread_create()</code></td>
+</tr>
+<tr>
+<td><code>vTaskDelete(NULL)</code></td>
+<td><code>pthread_exit()</code> cho luồng hiện tại</td>
+</tr>
+<tr>
+<td>Queue</td>
+<td>Message Queue</td>
+</tr>
+<tr>
+<td>Semaphore</td>
+<td>POSIX Semaphore</td>
+</tr>
+<tr>
+<td>Mutex</td>
+<td>Pthread Mutex</td>
+</tr>
+<tr>
+<td>Task Notification</td>
+<td><code>eventfd</code> khi cần báo sự kiện bằng bộ đếm</td>
+</tr>
+<tr>
+<td>Software Timer</td>
+<td>POSIX Timer, <code>timerfd</code></td>
+</tr>
+<tr>
+<td>Scheduler</td>
+<td>Linux Scheduler</td>
+</tr>
+<tr>
+<td>Critical Section</td>
+<td>Lock hoặc thao tác atomic tùy ngữ cảnh</td>
+</tr>
+<tr>
+<td>ISR</td>
+<td>Kernel Interrupt Handler</td>
+</tr>
+<tr>
+<td>MPU</td>
+<td>MMU hỗ trợ bảo vệ bộ nhớ trên Linux có MMU</td>
+</tr>
+<tr>
+<td>HAL</td>
+<td>Device Driver và các subsystem</td>
+</tr>
+<tr>
+<td>BSP</td>
+<td>Linux BSP</td>
+</tr>
+</tbody>
+</table>
+<h2>Năm câu hỏi tự kiểm tra trước khi học driver</h2>
+<ol>
+<li><strong>Process và Thread</strong> — Sau <code>fork()</code>, những tài nguyên nào được chia sẻ? Điều gì thay đổi khi gọi <code>exec()</code> thành công?</li>
+<li><strong>Virtual Memory và MMU</strong> — Vì sao hai tiến trình có thể dùng cùng một địa chỉ ảo nhưng đọc được dữ liệu khác nhau?</li>
+<li><strong>File Descriptor và VFS</strong> — Sau <code>dup()</code>, hai FD có dùng chung vị trí đọc file không?</li>
+<li><strong>IPC và Synchronization</strong> — Khi nào nên dùng pipe, khi nào nên dùng shared memory? Ai đồng bộ việc đọc và ghi?</li>
+<li><strong>System Call</strong> — Khi ứng dụng gọi <code>read()</code> trên một thiết bị, yêu cầu đi từ user space đến driver như thế nào?</li>
+</ol>
+<p><a id="networking"></a></p>
+<h2>Nhánh A · Linux Networking</h2>
+<blockquote>
+<p><strong>Bài học chuyên sâu</strong>: <a href="../07-linux-networking/04-track-a-linux-networking/README.html">Bài 17 · Nhánh A — Linux Networking (Junior → Senior)</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../07-linux-networking/04-track-a-linux-networking/diagrams/17-networking-packet-flow-fsm.drawio.svg">17-networking-packet-flow-fsm.drawio.svg</a></p>
+</blockquote>
+<p><img src="../07-linux-networking/04-track-a-linux-networking/diagrams/17-networking-packet-flow-fsm.drawio.svg" alt="Bài 17 · Đường đi gói tin Netfilter &amp; FSM Tự phục hồi" /></p>
+<h3>Junior · Viết ứng dụng và chẩn đoán kết nối</h3>
+<ul>
+<li>[ ] <strong>C/C++ systems programming</strong> — Quản lý buffer, bộ nhớ và vòng đời file descriptor. Luyện RAII, <code>errno</code>, <code>EINTR</code>, <code>EAGAIN</code> và dọn tài nguyên khi lỗi. Kiểm tra số FD sau nhiều lần kết nối và ngắt kết nối.</li>
+<li>[ ] <strong>Networking fundamentals</strong> — Vẽ đường đi của gói tin trong cùng VLAN và qua router. Giải thích Ethernet, MAC, VLAN 802.1Q, bridge, ARP, IPv4/IPv6, NDP, subnet, gateway, routing, TCP/UDP, DHCP và DNS.</li>
+<li>[ ] <strong>Socket programming</strong> — Viết TCP echo client/server hoặc dịch vụ UDP. Luyện <code>getaddrinfo()</code>, byte order, timeout và xử lý lỗi. Với TCP, thử chia một thông điệp thành nhiều lần gửi và xử lý trường hợp chỉ đọc hoặc ghi được một phần.</li>
+<li>[ ] <strong>Network diagnostics</strong> — Dùng <code>ip</code>, <code>ss</code> và <code>tcpdump</code> để phân biệt lỗi đường truyền, địa chỉ, định tuyến, phân giải tên và dịch vụ chưa mở cổng.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Câu hỏi khi gặp lỗi</th>
+<th>Lệnh thực hành</th>
+<th>Dấu hiệu cần kiểm tra</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Cổng mạng có tín hiệu không?</td>
+<td><code>ip link</code></td>
+<td>Trạng thái quản trị UP và tín hiệu LOWER_UP trên cổng vật lý</td>
+</tr>
+<tr>
+<td>Interface đã có IP phù hợp chưa?</td>
+<td><code>ip addr</code></td>
+<td>Địa chỉ, prefix và phạm vi</td>
+</tr>
+<tr>
+<td>Gói tin sẽ đi qua đâu?</td>
+<td><code>ip route get &lt;IP_đích&gt;</code></td>
+<td>Interface, địa chỉ nguồn và gateway nếu có</td>
+</tr>
+<tr>
+<td>Dịch vụ có lắng nghe đúng địa chỉ không?</td>
+<td><code>ss -lntup</code></td>
+<td>Giao thức, địa chỉ bind và cổng</td>
+</tr>
+<tr>
+<td>Tên miền có phân giải được không?</td>
+<td><code>getent ahosts &lt;tên_miền&gt;</code></td>
+<td>So sánh địa chỉ trả về với IP dự kiến</td>
+</tr>
+<tr>
+<td>Có gói đi và phản hồi không?</td>
+<td><code>tcpdump -ni &lt;interface&gt; port &lt;cổng&gt;</code></td>
+<td>Hướng truyền, thời điểm và phản hồi trên mạng lab</td>
+</tr>
+</tbody>
+</table>
+<h3>Mid-level · Theo dõi thay đổi và phục hồi</h3>
+<ul>
+<li>[ ] <strong>Linux networking APIs</strong> — Học Netlink, <code>NETLINK_ROUTE</code>, rtnetlink, non-blocking I/O và <code>epoll</code>. Viết chương trình đọc trạng thái ban đầu, sau đó nhận sự kiện thêm, xóa hoặc thay đổi link, địa chỉ và route. Đối chiếu log với <code>ip monitor</code>.</li>
+<li>[ ] <strong>Packet flow and recovery</strong> — Học forwarding, Netfilter, nftables, conntrack, SNAT, DNAT và firewall. Dựng lab client–router–server bằng network namespace và veth. Thử mất link, đổi IP và mất route riêng rẽ. Sau khi khôi phục, xác nhận client gửi được dữ liệu và nhận đúng phản hồi.</li>
+</ul>
+<h3>Senior · Thiết kế cơ chế xử lý lỗi</h3>
+<ul>
+<li>[ ] <strong>Network software design</strong> — Thiết kế state machine cho dịch vụ mạng. Xác định khi nào chờ link, cấp lại địa chỉ, phân giải lại tên hoặc tạo lại socket. Đặt timeout, giới hạn retry và backoff. Dẫn dắt phân tích một sự cố bằng cách ghép log ứng dụng, sự kiện kernel và bản ghi gói tin theo thời gian. Viết báo cáo nguyên nhân và bài kiểm thử hồi quy.</li>
+</ul>
+<h3>Học thêm</h3>
+<ul>
+<li>[ ] <strong>Advanced packet processing</strong> — Chọn một hướng trong eBPF/XDP, traffic shaping với <code>tc</code> hoặc hardware offload. Đo độ trễ, thông lượng và tải CPU trước và sau thay đổi.</li>
+</ul>
+<p><a id="bsp"></a></p>
+<h2>Nhánh B · Embedded Linux BSP và board bring-up</h2>
+<blockquote>
+<p><strong>Bài học chuyên sâu</strong>: <a href="../06-embedded-linux/04-track-b-embedded-linux-bsp/README.html">Bài 18 · Nhánh B — Embedded Linux BSP &amp; Board Bring-up (Junior → Senior)</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../06-embedded-linux/04-track-b-embedded-linux-bsp/diagrams/18-bsp-ethernet-bringup-flow.drawio.svg">18-bsp-ethernet-bringup-flow.drawio.svg</a></p>
+</blockquote>
+<p><img src="../06-embedded-linux/04-track-b-embedded-linux-bsp/diagrams/18-bsp-ethernet-bringup-flow.drawio.svg" alt="Bài 18 · Bring-up Ethernet &amp; 10 Mốc First-Boot Board Mới" /></p>
+<h3>Junior · Build và chẩn đoán boot trên board đã có hỗ trợ</h3>
+<ul>
+<li>[ ] <strong>Embedded C</strong> — Đọc và sửa một đoạn mã trong bootloader, kernel hoặc driver. Theo dõi đường gọi hàm tới thao tác thanh ghi. Đối chiếu bit mask, bit shift và MMIO với datasheet.</li>
+<li>[ ] <strong>Cross-compilation và firmware build</strong> — Học toolchain, sysroot, <code>ARCH</code>, <code>CROSS_COMPILE</code>, Kconfig, defconfig và Kbuild. Dùng BSP có sẵn để build kernel, modules, DTB, rootfs và image khởi động được. Ghi lại phiên bản mã nguồn, cấu hình và lệnh build để có thể tái tạo image.</li>
+<li>[ ] <strong>Linux boot troubleshooting</strong> — Thu log từ UART serial console từ lúc cấp nguồn tới khi vào shell. Đánh dấu từng giai đoạn và chỉ ra bằng chứng cuối cùng cho thấy board đã đi tới đâu.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Giai đoạn</th>
+<th>Nội dung cần đối chiếu khi máy dừng</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Bootloader</td>
+<td>Nguồn boot, console UART, khởi tạo RAM, vị trí kernel và DTB</td>
+</tr>
+<tr>
+<td>Kernel initialization</td>
+<td>Boot arguments, console, DTB, driver khởi tạo cuối cùng và thông báo panic</td>
+</tr>
+<tr>
+<td>Mount root filesystem</td>
+<td><code>root=</code>, phân vùng, driver lưu trữ và hỗ trợ filesystem</td>
+</tr>
+<tr>
+<td>Userspace startup</td>
+<td>PID 1, chương trình init, thư viện và log dịch vụ</td>
+</tr>
+</tbody>
+</table>
+<h3>Mid-level · Tích hợp driver và xác minh ngoại vi</h3>
+<ul>
+<li>[ ] <strong>Device Tree và driver integration</strong> — Từ schematic và datasheet, xác định pinmux, clock, reset và IRQ. Đọc DT bindings, sửa DTS/DTSI, build DTB, xác nhận board nạp đúng DTB. Kiểm tra <code>compatible</code>, driver binding, <code>probe()</code> và deferred probe bằng log kernel và sysfs.</li>
+<li>[ ] <strong>Peripheral bring-up</strong> — Kiểm tra flash và phân vùng bằng MTD hoặc công cụ phù hợp với thiết bị. Với Ethernet, lần theo MAC → giao tiếp MII/RMII/RGMII → PHY → cổng mạng. Kiểm tra MDIO, địa chỉ PHY, reset, clock, link negotiation, switch, DSA và VLAN. Xác minh bằng <code>dmesg</code>, <code>ethtool</code>, bộ đếm lỗi và truyền dữ liệu hai chiều.</li>
+</ul>
+<h3>Senior · Khởi động lần đầu trên phần cứng mới</h3>
+<ul>
+<li>[ ] <strong>New-board bring-up</strong> — Lập kế hoạch first boot theo từng mốc nguồn, clock, reset, boot straps, UART, DDR, bootloader, kernel, rootfs và ngoại vi. Với mỗi mốc, ghi cách đo, kết quả mong đợi và bước khoanh vùng khi lỗi. Phối hợp với nhóm phần cứng để phân biệt lỗi board, bootloader và kernel. Kiểm tra lại qua nhiều lần khởi động nguội.</li>
+</ul>
+<h3>Học thêm</h3>
+<ul>
+<li>[ ] <strong>C++ hardware tooling</strong> — Viết công cụ userspace kiểm tra phiên bản firmware, thiết bị lưu trữ và Ethernet. Xuất kết quả đạt hoặc lỗi kèm log.</li>
+<li>[ ] <strong>Specialized debugging and boot</strong> — Thực hành JTAG, chẩn đoán DMA và cache coherency, hoặc tích hợp Secure Boot và cơ chế quay lại firmware hoạt động tốt khi cập nhật lỗi.</li>
+</ul>
+<h2>Dự án kết hợp · Board Linux tự phục hồi kết nối Ethernet</h2>
+<blockquote>
+<p><strong>Thiết kế chi tiết &amp; Hướng dẫn lab</strong>: <a href="../09-projects/01-capstone-freertos-bridge/README.html">Bài 19 · Dự án kết hợp</a> · <strong>Chỉnh sửa trên draw.io</strong>: <a href="../09-projects/01-capstone-freertos-bridge/diagrams/19-capstone-self-healing-arch.drawio.svg">19-capstone-self-healing-arch.drawio.svg</a></p>
+</blockquote>
+<p><img src="../09-projects/01-capstone-freertos-bridge/diagrams/19-capstone-self-healing-arch.drawio.svg" alt="Bài 19 · Kiến trúc Dự án Board Linux Tự phục hồi Ethernet" /></p>
+<p>Dùng board đã có BSP và cổng Ethernet. Nếu chưa có phần cứng, có thể làm phần ứng dụng với network namespace trên PC. Phần kiểm tra điện, PHY và khởi động board mới cần thực hành trên phần cứng.</p>
+<ol>
+<li>Build image, lưu log UART và xác nhận driver Ethernet nhận đúng PHY.</li>
+<li>Viết dịch vụ C/C++ dùng Netlink và epoll để theo dõi link, IP và route. Gửi thông điệp có số thứ tự tới TCP echo server trong mạng lab.</li>
+<li>Lần lượt rút cáp, đổi IP, xóa route trong lab và dừng server. Ghi thời điểm phát hiện lỗi, trạng thái ứng dụng và bằng chứng từ hệ thống.</li>
+<li>Khôi phục từng điều kiện. Kiểm tra dịch vụ tự kết nối lại, nhận đúng thông điệp phản hồi và không tăng số FD sau nhiều chu kỳ.</li>
+</ol>
+<p><strong>Sản phẩm để trình bày khi phỏng vấn</strong> gồm mã nguồn, hướng dẫn build, bản thay đổi Device Tree nếu có, log boot và bảng kết quả từng tình huống lỗi. Dự án trên board có sẵn giúp luyện kỹ năng Junior và Mid-level. Kinh nghiệm dẫn dắt first boot trên board mới cần được đánh giá riêng.</p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

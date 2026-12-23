@@ -87,3 +87,16 @@ body.lesson-page .lesson-appear { animation: lesson-enter .55s both; }
   }
 }
 @media print { body.lesson-page { padding-bottom: 0; } body.lesson-page .lesson-progress, body.lesson-page .lesson-navigation { display: none !important; } }
+
+/* Keep worked examples legible inside both light and dark lesson headers. */
+body .linux-example :is(summary,p,strong,code,a) {
+  color: #17253b !important;
+  text-shadow: none;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+body .linux-example code { background: #dbeafe !important; }
+body .linux-example a { color: #1748a0 !important; text-decoration: underline; }
+body .linux-example summary { display: list-item; }

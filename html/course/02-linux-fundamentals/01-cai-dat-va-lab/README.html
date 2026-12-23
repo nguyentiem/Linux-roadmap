@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02.01 · Yêu cầu phần cứng, cài đặt và môi trường lab</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>02.01 · Yêu cầu phần cứng, cài đặt và môi trường lab</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-linux-fundamentals/README.html">02.02 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L05</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Snapshot có giữ được dữ liệu ngoài máy ảo?</h2>
+<p><img src="diagrams/05.drawio.svg" alt="Ghi thư mục chung → Dữ liệu ở máy chủ → Khôi phục vẫn còn" /></p>
+<p><strong>Cơ chế.</strong> Snapshot đĩa ảo chỉ ghi nhận trạng thái các đĩa nằm trong phạm vi chụp. Thư mục chia sẻ có thể chuyển yêu cầu ghi đến hệ thống tệp của máy chủ.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Trong VM, so sánh <code>findmnt -T /etc</code> và <code>findmnt -T &quot;$HOME&quot;</code>. Nếu nguồn khác nhau, đối chiếu từng nguồn với cấu hình snapshot trước khi thử phục hồi.</p>
+<p><a href="diagrams/05.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../08-system-administration/08-backup-recovery/README.html">Liên hệ bài 30 — Backup, recovery và quản lý thay đổi</a></p>
+<h2>Mục tiêu và chuẩn bị</h2>
+<p>Hoàn thành bài 01–04. Chuẩn bị máy host có công cụ ảo hóa, ISO từ website chính thức và dung lượng trống. Mục tiêu là có VM có thể khôi phục để dùng xuyên suốt giáo trình.</p>
+<p>Sau bài này, bạn cần tự giải thích host, guest, ISO, ổ ảo, snapshot và ba kiểu mạng lab; chọn cấu hình phù hợp máy mình; xác minh nguồn cài; cài một guest Debian/Ubuntu; kiểm tra boot, quyền, storage và mạng; rồi <strong>thử khôi phục</strong> snapshot. Bài học theo tình huống: tạo một VM CLI tên <code>linux-lab</code> trên máy cá nhân để học các bài tiếp theo. Các tên và dung lượng dưới đây chỉ là ví dụ, không phải kết quả đã quan sát trên máy của bạn.</p>
+<p><strong>Host</strong> là máy đang chạy công cụ ảo hóa. <strong>Guest</strong> là hệ điều hành chạy bên trong <strong>máy ảo (VM)</strong>. Hypervisor/công cụ ảo hóa cấp cho guest CPU, RAM, thiết bị và ổ đĩa ảo. <strong>ISO</strong> là image bộ cài gắn như đĩa quang ảo để boot installer; <strong>ổ đĩa ảo</strong> là nơi guest sẽ được cài lâu dài. Phân biệt hai thứ này giúp tránh cài nhầm lên ổ thật hoặc boot đi boot lại vào installer.</p>
+<pre><code class="language-text">Máy host (CPU, RAM, SSD thật)
+  └─ Hypervisor / công cụ ảo hóa
+       ├─ vCPU, RAM và card mạng ảo
+       ├─ ISO: bộ cài, tháo sau khi cài
+       └─ Ổ ảo: chứa hệ Linux guest và dữ liệu lab
+</code></pre>
+<p>Đọc sơ đồ từ trên xuống: host cấp tài nguyên, hypervisor trình bày chúng thành phần cứng ảo, guest chỉ thấy các thiết bị được cấp. File ổ ảo nằm trên host nhưng bên trong guest nó hiện như một ổ đĩa để phân vùng, format và boot. Snapshot lưu một trạng thái VM để quay lại; nó không biến VM thành một máy độc lập hay thay thế bản sao dữ liệu ở nơi khác.</p>
+<h2>1. Hiểu đúng yêu cầu phần cứng</h2>
+<p>Không có mức RAM hoặc dung lượng tối thiểu chung cho Linux. Cần tách hỗ trợ kiến trúc CPU của kernel, yêu cầu bộ cài/distro, driver thiết bị và workload ứng dụng. Một image cho ARM không chạy trực tiếp như binary x86-64; giả lập kiến trúc khác có thể cần QEMU emulation và chậm hơn nhiều.</p>
+<p>Bốn câu hỏi cần tách riêng: (1) kernel hỗ trợ kiến trúc CPU nào, (2) <strong>bộ cài</strong> của distro hỗ trợ máy ảo/thiết bị nào, (3) guest có driver cho card mạng/ổ ảo được chọn không, và (4) ứng dụng dự định chạy cần bao nhiêu RAM/disk. Vì thế không thể lấy mức tối thiểu để <em>boot</em> làm mức đủ để build kernel hay chạy nhiều VM. <a href="https://www.debian.org/releases/stable/amd64/">Hướng dẫn cài Debian theo kiến trúc amd64</a> có phần yêu cầu phần cứng riêng; cần mở đúng bản cho kiến trúc và release bạn tải.</p>
+<p><strong>Kiến trúc CPU</strong> là bộ lệnh mà phần mềm được biên dịch để chạy, ví dụ x86-64 hoặc ARM64. Máy x86-64 không thực thi trực tiếp image ARM64 như một guest cùng kiến trúc. QEMU có thể <strong>giả lập</strong> kiến trúc khác bằng phần mềm; tăng tốc ảo hóa như KVM áp dụng khi host/guest và nền tảng phù hợp. Hai đường này khác về khả năng và hiệu năng, theo <a href="https://www.qemu.org/docs/master/system/introduction.html">tài liệu QEMU</a>. Với lab đầu tiên, chọn image cùng kiến trúc với host và cấu hình hypervisor hỗ trợ để giảm biến số.</p>
+<p>Với lab CLI, có thể bắt đầu bằng 2 vCPU, RAM 2–4 GB, disk 25–40 GB. Host RAM 16 GB và SSD trống khoảng 100 GB thuận tiện cho lab nhỏ; nhiều VM hoặc build kernel nên dự trù thêm. Đây là ngân sách học tập, không phải cam kết tối thiểu của distro.</p>
+<p><strong>vCPU</strong> là CPU ảo cấp cho guest, không phải một lõi vật lý dành riêng vĩnh viễn. RAM cấp cho VM làm host còn ít RAM hơn trong lúc chạy; số VM cùng bật phải tính gộp. Ổ ảo “40 GB” là dung lượng guest được phép sử dụng, còn file trên host có thể cấp phát động hoặc cấp trước tùy định dạng/cấu hình; snapshot làm mức dùng thật trên host tăng thêm. Tự kiểm tra bằng cách ghi RAM/disk trống của host trước khi tạo VM và so với tổng tài nguyên dự định cấp. Nếu host thiếu tài nguyên, chọn bản cài CLI nhẹ và chỉ bật một VM; không lấy swap lớn làm thay thế tương đương RAM.</p>
+<p>Kiểm tra virtualization được hỗ trợ và bật trong firmware. Nested virtualization chỉ cần khi guest phải chạy hypervisor tiếp; không bật chỉ vì đang dùng một VM thông thường.</p>
+<p><strong>Virtualization extension</strong> là hỗ trợ ảo hóa của CPU và firmware; tên cài đặt có thể khác theo hãng và máy. Nếu hypervisor báo không dùng được tăng tốc, kiểm tra hướng dẫn của công cụ, firmware và các hypervisor đang dùng trên host. <strong>Nested virtualization</strong> là cho một guest chạy hypervisor/VM <em>bên trong</em>; các bài CLI đầu không cần nó. Ngay cả khi CPU có hỗ trợ, việc cài đặt và quyền của host vẫn quyết định tăng tốc có dùng được hay không. Đừng suy từ một dấu hiệu CPU đơn lẻ rằng VM đã chạy bằng tăng tốc.</p>
+<h3>Vì sao dùng VM thay vì container cho bài này?</h3>
+<p>VM có kernel, quá trình boot, init và ổ ảo của guest. Container Linux thông thường dùng chung kernel của host, nên rất hữu ích để học user space nhưng không thay thế được lab cài kernel, bootloader, phân vùng hay cứu hộ hệ thống. Trong VM, <code>uname -r</code> kiểm tra kernel <strong>guest đang chạy</strong>; trong container nó phản ánh kernel host. Bài 36 sẽ học chi tiết container. Cách tự kiểm tra ở đây là xem cài đặt VM có một ổ ảo riêng và quan sát guest tự boot sau khi tháo ISO.</p>
+<h2>2. Quy trình cài đặt</h2>
+<ol>
+<li><strong>Chọn distro và nhánh hướng dẫn.</strong> Bài lab mặc định dùng Debian/Ubuntu, Bash và systemd trên VM. Chọn release được nhà phát hành hỗ trợ và đọc hướng dẫn cài đúng <strong>release + kiến trúc</strong>; màn hình và tên package có thể đổi. <a href="https://www.debian.org/releases/stable/amd64/">Debian Installation Guide</a> là ví dụ cho nhánh amd64.</li>
+<li><strong>Tải và xác minh ISO.</strong> Lấy ISO và file checksum/chữ ký từ trang nhà phát hành. Tính hash của ISO bằng <code>sha256sum ten-file.iso</code> trên host có lệnh này, đối chiếu với đúng dòng tên file trong danh sách chính thức. Hash khớp chứng tỏ file khớp danh sách đã lấy; để tin danh sách thuộc nhà phát hành cần kiểm tra chữ ký và dấu vân tay khóa theo quy trình của distro. <a href="https://ubuntu.com/tutorials/how-to-verify-ubuntu">Ubuntu hướng dẫn cả xác minh chữ ký lẫn checksum</a>; <a href="https://www.debian.org/releases/stable/amd64/ch04s07.en.html">Debian hướng dẫn kiểm tra image</a>. Lệnh, tên file và khóa phải lấy từ hướng dẫn hiện hành, không sao chép giá trị cũ ở ví dụ.</li>
+<li><strong>Tạo VM và ổ ảo mới.</strong> Chọn 2 vCPU, 2–4 GB RAM, 25–40 GB ổ ảo như điểm bắt đầu cho CLI nếu host đủ tài nguyên. Gắn ISO làm đĩa cài và chọn firmware BIOS/UEFI theo hỗ trợ của hypervisor và image; ghi lựa chọn. Kiểm tra màn hình gán storage: đích cài phải là <strong>ổ ảo mới của VM</strong>, không phải ổ vật lý hoặc thư mục host chứa dữ liệu quan trọng.</li>
+<li><strong>Cài guest.</strong> Boot ISO, chọn bản server/CLI nếu phù hợp, đặt hostname <code>linux-lab</code> (hoặc tên của bạn), tạo user thường và thiết lập quyền quản trị theo hướng dẫn distro. Ghi lại lựa chọn mạng, timezone, kiểu phân vùng và user; không ghi mật khẩu vào hồ sơ lab. Nếu installer có tùy chọn xóa toàn bộ disk, đọc lại tên và dung lượng ổ <strong>trong VM</strong> trước khi xác nhận.</li>
+<li><strong>Boot từ ổ ảo.</strong> Hoàn tất cài đặt, tháo ISO/đổi boot order, rồi reboot. Nếu vào màn hình đăng nhập của hệ đã cài và file trong home còn sau reboot, guest đã boot từ ổ ảo. Nếu lại vào installer, kiểm tra ISO và boot order trước khi cài lại.</li>
+<li><strong>Cập nhật theo distro và tạo mốc.</strong> Sau khi xác nhận mạng/repository, trên Debian/Ubuntu có thể chạy <code>sudo apt update</code> rồi <code>sudo apt upgrade</code> trong <strong>VM lab</strong>. <code>update</code> làm mới metadata; <code>upgrade</code> cài bản cập nhật theo chính sách APT hiện hành. Đọc danh sách thay đổi và thông báo cần reboot; nếu kernel được cài mới, <code>uname -r</code> chỉ đổi sang kernel mới sau khi boot phiên bản đó. Khi hệ ổn định, tắt guest sạch, tạo snapshot <code>baseline-clean</code> bằng giao diện hypervisor và thử restore theo lab bên dưới. <a href="https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/working-with-vms.html">Hướng dẫn snapshot của VirtualBox</a> là ví dụ cụ thể; giao diện khác có tên mục khác.</li>
+</ol>
+<p>Snapshot lưu trạng thái ở thời điểm chụp nhưng không thay backup độc lập. Snapshot có RAM và snapshot chỉ có disk cũng khác nhau về cách khôi phục.</p>
+<p>Snapshot thường lưu trạng thái ổ ảo và cấu hình VM; nếu chụp khi VM đang chạy, công cụ có thể lưu cả trạng thái RAM. Snapshot lúc guest tắt sạch dễ hiểu hơn cho mốc đầu: restore rồi boot lại. Khôi phục snapshot <strong>bỏ các thay đổi phát sinh sau mốc</strong> trong phạm vi snapshot. Snapshot có thể phụ thuộc vào chuỗi file và host đang chứa nó, nên không thay bản backup độc lập trên thiết bị/vị trí khác. <a href="https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/working-with-vms.html">VirtualBox mô tả nội dung và hành vi restore</a>; với hypervisor khác phải đọc tài liệu tương ứng.</p>
+<h2>3. Mạng cho lab</h2>
+<p>NAT thường giúp VM truy cập Internet mà không mở trực tiếp toàn bộ service ra LAN. Host-only/internal network dùng cho giao tiếp lab. Bridged đưa VM vào mạng vật lý và cần hiểu DHCP, địa chỉ và quyền truy cập.</p>
+<p><strong>Card mạng ảo</strong> nối guest với một mạng do hypervisor cung cấp. Bảng sau mô tả cách dùng thường gặp; tính năng chi tiết tùy công cụ:</p>
+<table>
+<thead>
+<tr>
+<th>Kiểu nối</th>
+<th>Guest thường nói chuyện với ai?</th>
+<th>Dùng khi nào và giới hạn</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>NAT</td>
+<td>Ra ngoài qua host/hypervisor</td>
+<td>Dùng để tải package ở lab đầu; máy ngoài thường không vào guest trực tiếp nếu chưa đặt port forwarding.</td>
+</tr>
+<tr>
+<td>Host-only</td>
+<td>Host và các VM cùng mạng host-only</td>
+<td>Lab nhiều VM cần host truy cập, thường không tự có Internet qua chính card này.</td>
+</tr>
+<tr>
+<td>Internal</td>
+<td>Các VM cùng mạng nội bộ</td>
+<td>Lab cô lập giữa VM; host thường không ở mạng này.</td>
+</tr>
+<tr>
+<td>Bridged</td>
+<td>Các máy trong mạng vật lý, tùy chính sách LAN</td>
+<td>Guest như một máy trên LAN; phải hiểu cấp IP, firewall và quyền truy cập.</td>
+</tr>
+</tbody>
+</table>
+<p>Đọc theo cột giữa: “guest nhìn thấy ai” quyết định cách thử kết nối. Một VM có thể có nhiều card, ví dụ NAT để tải package và host-only để hai VM trao đổi. <strong>NAT của VirtualBox</strong> còn có biến thể NAT Network cho nhiều VM; NAT mặc định của từng VM không tự nối hai VM với nhau. Chi tiết xem <a href="https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/networkingdetails.html">tài liệu mạng VirtualBox</a>. Không suy rằng guest có IP thì chắc có Internet: còn route, DNS và kết nối upstream.</p>
+<p>Giai đoạn đầu dùng console VM. Chỉ bật SSH khi đến bài mạng và đã hiểu user, key, firewall. Console là đường cứu hộ khi cấu hình mạng sai.</p>
+<p><strong>Console VM</strong> là màn hình/bàn phím guest do hypervisor cung cấp, không phụ thuộc vào IP guest. Nếu cấu hình mạng sai, vẫn có thể đăng nhập ở console để sửa. <strong>SSH</strong> là đăng nhập qua mạng; cần mạng hoạt động, dịch vụ SSH đang chạy và chính sách truy cập phù hợp. Vì thế giữ console sẵn trong lúc học và chỉ thêm SSH khi có nhu cầu cụ thể.</p>
+<h2>4. Lab: kiểm tra sau cài đặt</h2>
+<pre><code class="language-bash">cat /etc/os-release
+uname -r
+uname -m
+id
+sudo -v
+findmnt /
+df -h /
+ip -br addr
+ip route
+ps -p 1 -o comm=
+mkdir -p &quot;$HOME/linux-lab&quot;
+</code></pre>
+<p>Chạy các lệnh <strong>bên trong guest sau khi boot từ ổ ảo</strong>, bằng user vừa tạo. <code>sudo -v</code> có thể hỏi mật khẩu và lưu xác thực tạm thời; nó chỉ kiểm tra quyền sudo, chưa cập nhật gì. <code>mkdir -p</code> tạo thư mục thực hành trong home, không ghi đè file có sẵn. Nếu <code>findmnt</code> hoặc <code>ip</code> thiếu ở bản cài tối giản, tra package tương ứng trong tài liệu distro rồi ghi nhận lệnh chưa chạy, không bịa kết quả.</p>
+<table>
+<thead>
+<tr>
+<th>Lệnh</th>
+<th>Điều cần đọc</th>
+<th>Giới hạn kết luận</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cat /etc/os-release</code></td>
+<td><code>ID</code>, <code>VERSION_ID</code>: distro/release của user space</td>
+<td>Không cho biết kernel đang chạy.</td>
+</tr>
+<tr>
+<td><code>uname -r</code>, <code>uname -m</code></td>
+<td>Kernel đang chạy và kiến trúc máy guest nhìn thấy</td>
+<td>Không cho biết chính xác package kernel mới đã cài nhưng chưa boot.</td>
+</tr>
+<tr>
+<td><code>id</code>, <code>sudo -v</code></td>
+<td>UID/groups và việc user có xác thực sudo được không</td>
+<td>Có lệnh <code>sudo</code> không đồng nghĩa user được phép dùng nó.</td>
+</tr>
+<tr>
+<td><code>findmnt /</code>, <code>df -h /</code></td>
+<td>Mount chứa <code>/</code>, nguồn filesystem; dung lượng/đã dùng/còn trống</td>
+<td>Tên nguồn có thể là LVM hoặc thiết bị ảo; cần đối chiếu với cấu hình ổ VM, không suy từ <code>/dev/sda</code> ở mọi máy.</td>
+</tr>
+<tr>
+<td><code>ip -br addr</code>, <code>ip route</code></td>
+<td>Card, trạng thái, IP và route mặc định</td>
+<td>Có IP/route không chứng minh DNS hay repository truy cập được.</td>
+</tr>
+<tr>
+<td><code>ps -p 1 -o comm=</code></td>
+<td>Tên tiến trình PID 1</td>
+<td>Với nhánh mặc định thường là <code>systemd</code>; hệ khác có thể dùng init khác.</td>
+</tr>
+</tbody>
+</table>
+<p>Ví dụ <strong>minh họa, không phải đầu ra đã chạy</strong>: <code>findmnt /</code> có thể hiện nguồn <code>/dev/vda1</code> và loại <code>ext4</code>; <code>ip -br addr</code> có thể hiện <code>enp0s3 UP 10.0.2.15/24</code>. Chữ <code>vda1</code> gợi ý một thiết bị block ảo; địa chỉ <code>10.0.2.15</code> là ví dụ hay gặp với NAT VirtualBox. Máy bạn có thể hiện tên/địa chỉ khác. Để xác nhận ổ đúng, so dung lượng <code>df -h /</code> và cấu hình storage của VM; để xác nhận Internet/repository, thử <code>sudo apt update</code> trên nhánh Debian/Ubuntu rồi đọc lỗi cụ thể nếu có. Nếu <code>apt update</code> thành công, chỉ kết luận guest kết nối được tới các repository đã cấu hình lúc đó, không kết luận mọi địa chỉ Internet đều hoạt động.</p>
+<p>Lưu hồ sơ trong <code>~/linux-lab/machine.txt</code> bằng editor hoặc chuyển hướng sau bài 08: distro/release, kiến trúc, kernel, RAM/vCPU/ổ ảo được cấp, kiểu mạng, nguồn mount <code>/</code>, PID 1, tên snapshot và ngày tạo. Không ghi mật khẩu. Hồ sơ giúp so sánh khi một lệnh ở bài sau cho kết quả khác tài liệu.</p>
+<p>Thử tạo file marker trong home, khôi phục snapshot và kiểm tra marker biến mất. Chỉ thử khi không có dữ liệu cần giữ sau snapshot.</p>
+<p>Diễn tập theo đúng thứ tự để tự kiểm tra snapshot:</p>
+<ol>
+<li><strong>Trước khi restore</strong>, chắc rằng snapshot <code>baseline-clean</code> đã được tạo và ghi lại mọi thay đổi sau snapshot mà bạn muốn giữ ở nơi khác. Restore sẽ bỏ chúng trong VM.</li>
+<li>Boot guest từ snapshot hiện tại, chạy <code>printf 'after snapshot\n' &gt; &quot;$HOME/linux-lab/restore-check.txt&quot;</code>, rồi <code>cat &quot;$HOME/linux-lab/restore-check.txt&quot;</code>. Dòng <code>after snapshot</code> xác nhận file marker đã tồn tại <strong>sau</strong> mốc snapshot.</li>
+<li>Tắt guest sạch. Trong giao diện hypervisor, chọn đúng VM và đúng snapshot <code>baseline-clean</code>, rồi restore. Một số công cụ hỏi có lưu trạng thái hiện tại trước khi restore hay không; đọc rõ lựa chọn vì nó ảnh hưởng khả năng quay lại thay đổi mới.</li>
+<li>Boot guest và chạy <code>test ! -e &quot;$HOME/linux-lab/restore-check.txt&quot; &amp;&amp; printf 'restore OK\n'</code>. Nếu in <code>restore OK</code>, marker đã biến mất như mong đợi. Nếu không in gì, kiểm tra exit status bằng <code>echo $?</code> và xem có chọn đúng snapshot/VM không. Marker biến mất chứng minh phần dữ liệu đó quay về mốc; nó <strong>không</strong> chứng minh snapshot là backup độc lập hoặc mọi dữ liệu ngoài VM cũng được phục hồi.</li>
+</ol>
+<h2>5. Lỗi thường gặp và kiểm tra đạt</h2>
+<ul>
+<li>ISO còn gắn khiến VM quay lại bộ cài: kiểm tra boot order và tháo ISO.</li>
+<li>Guest thiếu mạng: xem card có gắn, loại NAT và địa chỉ IP; chưa vội sửa DNS.</li>
+<li><code>sudo</code> không tồn tại hoặc user chưa có quyền: dùng console quản trị theo tài liệu distro để hoàn tất cài đặt.</li>
+<li>Host thiếu RAM: giảm số VM đang chạy; swap lớn không thay thế RAM về hiệu năng.</li>
+<li>Hash ISO không khớp: kiểm tra đã so đúng tên file và đúng release/kiến trúc; tải lại từ nguồn chính thức, không tiếp tục cài file chưa xác minh.</li>
+<li><code>ip -br addr</code> có IP nhưng <code>apt update</code> lỗi: đọc lỗi DNS, route, mirror hoặc chứng chỉ; dùng <code>ip route</code> để xem đường mặc định, không kết luận ngay “mạng hỏng”.</li>
+<li>Restore snapshot xong mất thay đổi mới: đó là hành vi khôi phục về mốc; xuất dữ liệu cần giữ ra ngoài VM trước khi restore.</li>
+</ul>
+<p>Đạt bài khi VM boot từ disk, user dùng sudo được, truy cập repository được và đã diễn tập restore snapshot. Giải thích được vì sao container không thay VM cho bài boot/kernel.</p>
+<h2>Tự kiểm tra</h2>
+<ol>
+<li>ISO và ổ ảo khác nhau thế nào? <strong>ISO là nguồn cài; ổ ảo là nơi hệ guest và dữ liệu tồn tại sau khi cài.</strong></li>
+<li><code>uname -r</code> vẫn hiện kernel cũ sau <code>apt upgrade</code> có nghĩa cập nhật thất bại không? <strong>Chưa chắc; kernel mới có thể đã cài nhưng guest chưa boot vào nó.</strong></li>
+<li>VM dùng NAT tải package được; máy khác trong LAN mặc nhiên SSH vào VM được không? <strong>Không; NAT mặc định thường cần port forwarding hoặc kiểu mạng phù hợp.</strong></li>
+<li>Vì sao phải thử restore thay vì chỉ thấy tên snapshot trong danh sách? <strong>Vì mục tiêu là xác nhận có thể quay lại trạng thái cần dùng; tên snapshot đơn lẻ không chứng minh quy trình khôi phục.</strong></li>
+<li>Container báo Debian và <code>uname -r</code> báo kernel host. Nên dùng nó để lab bootloader Debian không? <strong>Không; container thường không boot kernel riêng.</strong></li>
+</ol>
+<h2>Tóm tắt mô hình tư duy</h2>
+<pre><code class="language-text">Chọn đúng image và tài nguyên → tạo VM với ổ ảo riêng
+  → xác minh ISO → cài guest → boot từ ổ ảo
+  → kiểm tra distro/kernel/quyền/storage/mạng
+  → chụp và diễn tập khôi phục snapshot
+</code></pre>
+<p>Sơ đồ là thứ tự để tự nhắc lại: mỗi bước tạo bằng chứng cho bước sau. Snapshot chỉ có ích khi bạn biết <strong>nó lưu mốc nào</strong> và đã kiểm tra <strong>có thể trở về mốc ấy</strong>. Các lab tiếp theo mặc định dùng VM này; khi kết quả khác bài viết, mở hồ sơ máy và kiểm tra lại distro, release, kiến trúc, kernel và mạng trước.</p>
+<h2>Đọc thêm</h2>
+<ul>
+<li><a href="https://www.debian.org/releases/stable/amd64/">Debian Installation Guide</a> và <a href="https://www.debian.org/releases/stable/amd64/ch04s07.en.html">xác minh image Debian</a>: chọn bản đúng kiến trúc, kiểm tra bộ cài.</li>
+<li><a href="https://ubuntu.com/tutorials/how-to-verify-ubuntu">Ubuntu — xác minh ISO</a>: phân biệt checksum với chữ ký.</li>
+<li><a href="https://www.qemu.org/docs/master/system/introduction.html">QEMU — system emulation</a>: guest, kiến trúc và tăng tốc.</li>
+<li><a href="https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/networkingdetails.html">VirtualBox — mạng ảo</a> và <a href="https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/working-with-vms.html">snapshot</a>: ví dụ cụ thể; nếu dùng hypervisor khác, đọc tài liệu phiên bản đang cài.</li>
+</ul>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-linux-fundamentals/README.html">02.02 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

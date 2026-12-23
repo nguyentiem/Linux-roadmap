@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06.02 · Linux Device Driver</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>06.02 · Linux Device Driver</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Embedded Linux và BSP</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../01-build-kernel/README.html">← 06.01</a> · <a href="../03-embedded-linux/README.html">06.03 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B13</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · Module và driver (bài <a href="../../04-kernel-internals/08-driver-va-io/README.html">23</a>, <a href="../01-build-kernel/README.html">38</a>). <strong>Trọng tâm thực hành</strong> · Ghép Device Tree với hàm probe.</p>
+<h2>Có node trong Device Tree sao probe chưa chạy?</h2>
+<p>Một node có status disabled thường không được tạo thành platform device. Kiểm tra cây thực tế sau boot, rồi đối chiếu compatible với bảng khớp của driver. Sửa file nguồn mà vẫn nạp DTB cũ sẽ giữ nguyên triệu chứng.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Hiểu cơ chế kết nối phần cứng với nhân Linux thông qua kiến trúc Device Model, Device Tree và các subsystem chuẩn. Trên MCU/FreeRTOS bạn gọi trực tiếp HAL/thanh ghi trong cùng không gian địa chỉ; trên Linux mọi truy cập phần cứng phải qua <strong>Device Driver</strong> trong Kernel Space, tách biệt mô tả phần cứng (Device Tree) khỏi logic điều khiển (Driver) và cấp giao diện chuẩn cho User Space qua VFS (<code>/dev</code>, <code>/sys</code>).</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Linux Device Model (Bus–Device–Driver), Device Tree &amp; Luồng Syscall xuống Phần cứng</h2>
+<p><img src="diagrams/13-driver-device-model-dt.drawio.svg" alt="Linux Device Model (Bus–Device–Driver), Device Tree &amp; Luồng Syscall xuống Phần cứng" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/13-driver-device-model-dt.drawio.svg"><code>diagrams/13-driver-device-model-dt.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Nửa trên (Khớp phần cứng → Driver lúc boot)</strong>: File <code>.dts</code> mô tả địa chỉ thanh ghi (<code>reg</code>), ngắt (<code>interrupts</code>), clock và chuỗi <code>compatible</code>. Khi boot, Platform Bus khớp <code>compatible</code> giữa Device và Driver để gọi <code>probe()</code> — nơi dùng <code>devm_*</code> khởi tạo tài nguyên và tạo <code>/dev/*</code>, <code>/sys/*</code>.</li>
+<li><strong>Nửa dưới (Đường đi runtime của <code>read()</code>)</strong>: Ứng dụng gọi <code>read(fd, ...)</code> → VFS tra <code>file_operations</code> → Driver tương tác phần cứng qua <strong>MMIO (<code>ioremap</code> + <code>readl</code>/<code>writel</code>)</strong> hoặc <strong>DMA</strong> → sao chép dữ liệu an toàn ngược lên User Space bằng <code>copy_to_user()</code> (tôn trọng cơ chế SMAP/PAN và Cache Coherency).</li>
+</ul>
+<hr />
+<h2>1. Loadable Kernel Module (LKM) &amp; Phân loại thiết bị</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Loadable Kernel Module (LKM)</strong>: Đoạn mã biên dịch thành file <code>.ko</code> có thể nạp/gỡ động vào kernel đang chạy mà không cần build lại hay reboot kernel.
+<ul>
+<li><code>module_init(fn)</code>: đăng ký hàm khởi tạo khi nạp module (<code>__init</code> giúp kernel giải phóng vùng nhớ hàm sau khi chạy).</li>
+<li><code>module_exit(fn)</code>: đăng ký hàm dọn dẹp tài nguyên khi gỡ module (<code>__exit</code>).</li>
+<li><code>MODULE_LICENSE(&quot;GPL&quot;)</code>: bắt buộc khai báo bản quyền; thiếu hoặc dùng <code>&quot;Proprietary&quot;</code> sẽ đánh dấu <strong>kernel tainted</strong> và không gọi được các symbol xuất bằng <code>EXPORT_SYMBOL_GPL()</code>.</li>
+<li>Công cụ quản lý: <code>insmod foo.ko</code> (nạp file trực tiếp, không tự giải quyết dependency), <code>modprobe foo</code> (đọc <code>/lib/modules/$(uname -r)/modules.dep</code>, tự nạp module phụ thuộc), <code>rmmod foo</code> / <code>modprobe -r foo</code> (gỡ module khi refcount = 0), <code>lsmod</code> / <code>modinfo</code>.</li>
+</ul>
+</li>
+<li><strong>Ba nhóm thiết bị kinh điển trong Linux</strong>:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Loại thiết bị</th>
+<th>Đơn vị truy cập</th>
+<th>Giao diện User Space</th>
+<th>Ví dụ thực tế</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Character Device</strong></td>
+<td>Dòng byte tuần tự (có thể <code>ioctl</code>)</td>
+<td>Node <code>/dev/*</code> (<code>c</code> trong <code>ls -l</code>)</td>
+<td>UART (<code>/dev/ttyS0</code>), I2C, GPIO, RTC, sensor</td>
+</tr>
+<tr>
+<td><strong>Block Device</strong></td>
+<td>Khối (sector 512B/4KB), hỗ trợ random access &amp; Page Cache</td>
+<td>Node <code>/dev/*</code> (<code>b</code> trong <code>ls -l</code>), mount FS</td>
+<td>eMMC (<code>/dev/mmcblk0</code>), NVMe, SATA, SD card</td>
+</tr>
+<tr>
+<td><strong>Network Device</strong></td>
+<td>Gói tin (packet/frame), không có node <code>/dev</code></td>
+<td>Socket API, <code>netdev</code> (<code>eth0</code>, <code>wlan0</code>), Netlink</td>
+<td>Ethernet MAC, Wi-Fi, CAN (<code>can0</code>)</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">#include &lt;linux/init.h&gt;
+#include &lt;linux/module.h&gt;
+
+static int __init hello_init(void) {
+    pr_info(&quot;hello_lkm: loaded\n&quot;);
+    return 0;
+}
+static void __exit hello_exit(void) {
+    pr_info(&quot;hello_lkm: unloaded\n&quot;);
+}
+module_init(hello_init);
+module_exit(hello_exit);
+MODULE_LICENSE(&quot;GPL&quot;);
+MODULE_AUTHOR(&quot;Embedded Engineer&quot;);
+</code></pre>
+<pre><code class="language-makefile"># Makefile out-of-tree build (cross-compile thêm ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-)
+obj-m += hello_lkm.o
+all:
+	make -C /lib/modules/$(shell uname -r)/build M=$(PWD) modules
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Phát triển nhanh driver ngoại vi mới (nạp/gỡ liên tục khi bring-up), hoặc giảm kích thước kernel image bằng cách chỉ nạp driver khi thiết bị thực sự xuất hiện (USB/PCIe/Wi-Fi).</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Version magic (<code>vermagic</code>) mismatch</strong>: <code>.ko</code> phải biên dịch khớp tuyệt đối với đúng source/config của kernel đang chạy, nếu không <code>insmod</code> báo <code>Invalid module format</code>.</li>
+<li>Quên giải phóng tài nguyên trong <code>module_exit</code> gây memory leak hoặc kernel oops khi gỡ và nạp lại module.</li>
+</ul>
+<hr />
+<h2>2. Character Device, Major/Minor &amp; Giao tiếp User–Kernel</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Major &amp; Minor number</strong> (<code>dev_t</code> 32-bit: 12-bit Major định danh driver, 20-bit Minor định danh từng instance thiết bị như <code>ttyS0</code>, <code>ttyS1</code>):
+<ul>
+<li>Dùng <code>alloc_chrdev_region(&amp;dev, 0, count, &quot;mydev&quot;)</code> để kernel cấp động Major (tránh đụng độ số tĩnh của <code>register_chrdev_region</code>).</li>
+<li>Dùng <code>struct cdev</code> (<code>cdev_init</code>, <code>cdev_add</code>, <code>cdev_del</code>) để gắn tập hàm <code>file_operations</code> với cặp Major/Minor trong kernel.</li>
+</ul>
+</li>
+<li><strong><code>struct file_operations</code></strong>: Bảng con trỏ hàm (tương đương vtable) kết nối syscall từ VFS xuống driver: <code>.open</code>, <code>.read</code>, <code>.write</code>, <code>.unlocked_ioctl</code>, <code>.poll</code>, <code>.mmap</code>, <code>.release</code>.</li>
+<li><strong><code>copy_to_user()</code> và <code>copy_from_user()</code></strong>: Sao chép an toàn giữa bộ nhớ Kernel và bộ nhớ ảo User Space. Hàm tự kiểm tra địa chỉ user hợp lệ (<code>access_ok</code>), xử lý Page Fault nếu trang bộ nhớ chưa nạp vào RAM, và tương thích với cơ chế bảo vệ phần cứng <strong>SMAP/PAN</strong> (chặn kernel truy cập trực tiếp trang user).</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">static char kbuf[128];
+static size_t klen;
+
+static ssize_t my_write(struct file *f, const char __user *ubuf, size_t len, loff_t *off) {
+    size_t n = min(len, sizeof(kbuf));
+    if (copy_from_user(kbuf, ubuf, n)) return -EFAULT; // trả về số byte KHÔNG copy được
+    klen = n;
+    return n;
+}
+static ssize_t my_read(struct file *f, char __user *ubuf, size_t len, loff_t *off) {
+    if (*off &gt;= klen) return 0; // EOF
+    size_t n = min(len, klen - (size_t)*off);
+    if (copy_to_user(ubuf, kbuf + *off, n)) return -EFAULT;
+    *off += n;
+    return n;
+}
+static const struct file_operations my_fops = {
+    .owner = THIS_MODULE, .read = my_read, .write = my_write,
+};
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Viết character driver cho cảm biến tùy biến, bộ điều khiển FPGA qua memory bus, hoặc giao diện <code>ioctl</code> điều khiển phần cứng chuyên biệt (hoặc dùng <code>miscdevice</code> khi chỉ cần 1 Minor trên Major 10).</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>TUYỆT ĐỐI KHÔNG dereference trực tiếp con trỏ <code>__user</code>!</strong> (<code>*ubuf = 'a'</code> sẽ gây Kernel Oops/Panic do SMAP/PAN, lỗi trang chưa map, hoặc tạo lỗ hổng ghi đè bộ nhớ kernel).</li>
+<li><code>copy_to_user()</code>/<code>copy_from_user()</code> có thể <strong>sleep</strong> (khi kích hoạt page fault) → cấm gọi khi đang giữ <code>spinlock</code> hoặc trong Interrupt Context.</li>
+<li>Kiểm tra giá trị trả về: khác 0 nghĩa là copy thiếu byte → phải trả <code>-EFAULT</code>.</li>
+</ul>
+<hr />
+<h2>3. Linux Device Model &amp; Platform Driver</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Linux thống nhất quản lý mọi thiết bị theo mô hình 3 thực thể <strong>Bus – Device – Driver</strong>:</p>
+<pre><code>         +----------------------+
+         |         Bus          |  (platform, i2c, spi, pci, usb)
+         |   match(dev, drv)    |
+         +----------+-----------+
+           /                  \
+  +-------v-------+    +-------v-------+
+  |    Device     |    |    Driver     |
+  | (từ DT / ACPI |    |  probe()      |
+  |  hoặc enum)   |    |  remove()     |
+  +---------------+    +---------------+
+</code></pre>
+<ul>
+<li><strong>Bus</strong>: Trung gian ghép đôi thiết bị và driver (<code>match()</code> dựa trên chuỗi <code>compatible</code>, PCI ID, USB VID/PID...).</li>
+<li><strong>Platform Driver</strong>: Dành cho thiết bị on-SoC không tự khám phá được (non-discoverable: UART, GPIO, Timer, Ethernet MAC). Khai báo <code>struct platform_driver</code> và đăng ký bằng <code>module_platform_driver()</code>.</li>
+<li><strong><code>probe()</code> &amp; <code>remove()</code></strong>:
+<ul>
+<li><code>probe(pdev)</code>: chạy khi Bus match thành công; làm nhiệm vụ đọc tài nguyên (MMIO, IRQ, clock, GPIO), khởi tạo phần cứng và đăng ký với subsystem.</li>
+<li><code>remove(pdev)</code>: chạy khi gỡ driver hoặc tháo thiết bị; giải phóng tài nguyên theo thứ tự ngược lại.</li>
+</ul>
+</li>
+<li><strong>Deferred Probe (<code>-EPROBE_DEFER</code>)</strong>: Nếu thiết bị A cần clock/regulator/GPIO từ thiết bị B mà B chưa <code>probe()</code>, hàm <code>devm_gpiod_get()</code>/<code>devm_clk_get()</code> trả <code>-EPROBE_DEFER</code>. Driver A trả mã lỗi này từ <code>probe()</code> để kernel xếp vào hàng đợi thử lại sau khi các driver khác nạp xong.</li>
+<li><strong><code>devm_*</code> (Managed Device Resources)</strong>: Các hàm như <code>devm_kzalloc()</code>, <code>devm_ioremap_resource()</code>, <code>devm_request_threaded_irq()</code>, <code>devm_gpiod_get()</code> gắn vòng đời tài nguyên với <code>struct device</code>. Khi <code>probe()</code> lỗi giữa chừng hoặc <code>remove()</code> hoàn tất, kernel tự động giải phóng toàn bộ, loại bỏ khối <code>goto err_*</code> dài dòng và tránh rò rỉ tài nguyên.</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">static int my_probe(struct platform_device *pdev) {
+    struct my_priv *priv = devm_kzalloc(&amp;pdev-&gt;dev, sizeof(*priv), GFP_KERNEL);
+    if (!priv) return -ENOMEM;
+
+    priv-&gt;base = devm_platform_ioremap_resource(pdev, 0);
+    if (IS_ERR(priv-&gt;base)) return PTR_ERR(priv-&gt;base);
+
+    priv-&gt;rst_gpio = devm_gpiod_get(&amp;pdev-&gt;dev, &quot;reset&quot;, GPIOD_OUT_HIGH);
+    if (IS_ERR(priv-&gt;rst_gpio))
+        return dev_err_probe(&amp;pdev-&gt;dev, PTR_ERR(priv-&gt;rst_gpio), &quot;get reset gpio\n&quot;);
+
+    platform_set_drvdata(pdev, priv);
+    return 0;
+}
+static const struct of_device_id my_of_match[] = {
+    { .compatible = &quot;acme,my-sensor&quot; }, { }
+};
+MODULE_DEVICE_TABLE(of, my_of_match);
+
+static struct platform_driver my_drv = {
+    .probe  = my_probe,
+    .driver = { .name = &quot;my-sensor&quot;, .of_match_table = my_of_match },
+};
+module_platform_driver(my_drv);
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Hầu như 100% driver ngoại vi tích hợp trên SoC ARM/RISC-V (NXP i.MX, TI AM62x, Rockchip, Raspberry Pi) là Platform Driver hoặc client driver gắn trên I2C/SPI bus.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li>Không dùng <code>devm_kzalloc()</code> cho dữ liệu có vòng đời dài hơn <code>struct device</code> (ví dụ struct bị giữ bởi User Space đang mở <code>/dev</code> sau khi thiết bị bị hot-unplug → dùng-after-free).</li>
+<li>Dùng <code>dev_err_probe()</code> thay cho <code>dev_err()</code> để tránh spam log dmesg khi xảy ra <code>-EPROBE_DEFER</code>.</li>
+</ul>
+<hr />
+<h2>4. Device Tree &amp; Các Subsystem Ngoại vi (GPIO, I2C, SPI, UART)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Device Tree</strong>: Cấu trúc dữ liệu dạng cây mô tả phần cứng (địa chỉ thanh ghi, IRQ, pinmux, bus topology) tách biệt hoàn toàn khỏi mã nguồn kernel — thay cho kiểu hardcode địa chỉ trong file board C cũ.
+<ul>
+<li><strong>DTSI</strong> (<code>.dtsi</code>): File include dùng chung cho cả dòng SoC (ví dụ <code>imx8mp.dtsi</code>).</li>
+<li><strong>DTS</strong> (<code>.dts</code>): File cụ thể cho từng board, <code>#include</code> DTSI và ghi đè thuộc tính (<code>status = &quot;okay&quot;</code>).</li>
+<li><strong>DTB</strong> (<code>.dtb</code>): Dạng nhị phân biên dịch bởi <code>dtc</code> (Device Tree Compiler), được U-Boot nạp vào RAM và truyền cho kernel lúc boot.</li>
+<li>Các thuộc tính cốt lõi:
+<ul>
+<li><code>compatible = &quot;vendor,model&quot;</code>: Khóa khớp với <code>of_match_table</code> của driver.</li>
+<li><code>reg = &lt;addr size&gt;</code>: Địa chỉ vật lý MMIO hoặc địa chỉ slave (I2C 7-bit, SPI chip-select).</li>
+<li><code>interrupts</code> + <code>interrupt-parent</code>: Số line ngắt và kiểu kích hoạt (rising/falling/level).</li>
+<li><code>pinctrl-0</code>, <code>pinctrl-names</code>: Cấu hình muxing chân vật lý (pull-up, drive strength, alternate function).</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>Subsystem ngoại vi chuẩn</strong>:
+<ul>
+<li><strong>GPIO Subsystem (<code>gpiod_*</code>)</strong>: API descriptor-based hiện đại thay thế legacy integer <code>gpio_*</code> (đã deprecated). Hàm chính: <code>devm_gpiod_get()</code>, <code>gpiod_set_value_cansleep()</code>, <code>gpiod_get_value()</code>, <code>gpiod_to_irq()</code>. Tự động xử lý cực tính <code>GPIO_ACTIVE_LOW</code> từ DT.</li>
+<li><strong>I2C</strong>: Tách <strong>I2C Adapter</strong> (controller trên SoC) và <strong>I2C Client Driver</strong> (<code>struct i2c_driver</code>, hàm <code>i2c_smbus_read_byte_data()</code>, <code>i2c_transfer()</code>).</li>
+<li><strong>SPI</strong>: Tách <strong>SPI Controller</strong> và <strong>SPI Protocol Driver</strong> (<code>struct spi_driver</code>, <code>spi_sync()</code>, <code>spi_write_then_read()</code>).</li>
+<li><strong>UART</strong>: Quản lý bởi <strong>TTY / Serial Core</strong> (<code>uart_driver</code>, <code>uart_port</code>, hoặc <strong>serdev</strong> khi gắn chip Bluetooth/GPS cố định trên UART trong kernel).</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa (DTS cho cảm biến I2C có chân ngắt &amp; pinctrl)</h3>
+<pre><code class="language-dts">&amp;i2c1 {
+    clock-frequency = &lt;400000&gt;;
+    pinctrl-names = &quot;default&quot;;
+    pinctrl-0 = &lt;&amp;pinctrl_i2c1&gt;;
+    status = &quot;okay&quot;;
+
+    temp_sensor: sensor@48 {
+        compatible = &quot;acme,my-temp&quot;;
+        reg = &lt;0x48&gt;;
+        interrupt-parent = &lt;&amp;gpio1&gt;;
+        interrupts = &lt;12 IRQ_TYPE_EDGE_FALLING&gt;;
+        reset-gpios = &lt;&amp;gpio2 5 GPIO_ACTIVE_LOW&gt;;
+    };
+};
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Board bring-up: một bản kernel Image duy nhất chạy được trên hàng chục biến thể phần cứng khác nhau chỉ bằng cách thay file <code>.dtb</code> tương ứng từng revision PCB.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><code>gpiod_set_value()</code> vs <code>gpiod_set_value_cansleep()</code>: nếu chân GPIO nằm trên <strong>I2C/SPI GPIO Expander</strong>, thao tác set pin phải truyền bus (có thể sleep) → gọi bản không <code>_cansleep</code> trong atomic context sẽ nổ <code>BUG: scheduling while atomic</code>.</li>
+<li>Quên khai báo <code>pinctrl</code> khiến driver <code>probe()</code> thành công nhưng đo oscilloscope không thấy xung ra chân vật lý.</li>
+<li>Quên <code>status = &quot;okay&quot;</code> làm node bị kernel bỏ qua vì mặc định trong <code>.dtsi</code> các ngoại vi thường để <code>status = &quot;disabled&quot;</code>.</li>
+</ul>
+<hr />
+<h2>5. Interrupt Handling, DMA &amp; MMIO</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Interrupt Handling</strong>:
+<ul>
+<li><code>request_irq(irq, handler, flags, name, dev_id)</code>: Đăng ký Hard IRQ handler (chạy trong Interrupt Context — không được sleep, phải cực nhanh).</li>
+<li><code>devm_request_threaded_irq(dev, irq, hard_fn, thread_fn, flags, name, dev_id)</code>: Chia đôi xử lý — <code>hard_fn</code> đọc/xóa cờ ngắt thanh ghi và trả <code>IRQ_WAKE_THREAD</code>; <code>thread_fn</code> chạy trong kernel thread (Process Context — được phép sleep, gọi I2C/SPI/mutex). Nếu <code>hard_fn = NULL</code> và truyền <code>IRQF_ONESHOT</code>, kernel tự mask IRQ đến khi <code>thread_fn</code> chạy xong (chuẩn mực cho ngắt từ chip I2C/SPI).</li>
+</ul>
+</li>
+<li><strong>MMIO (Memory-Mapped I/O) &amp; <code>ioremap()</code></strong>:
+<ul>
+<li>Kernel không truy cập trực tiếp địa chỉ vật lý thanh ghi ngoại vi mà phải ánh xạ sang địa chỉ ảo non-cacheable qua <code>ioremap()</code> / <code>devm_platform_ioremap_resource()</code> (trả về con trỏ đánh dấu <code>__iomem</code>).</li>
+<li>Bắt buộc đọc/ghi qua accessor <strong><code>readl()</code> / <code>writel()</code></strong> (hoặc <code>readl_relaxed()</code>/<code>writel_relaxed()</code>).</li>
+<li><strong>Memory Barrier</strong>: <code>readl()</code>/<code>writel()</code> tích hợp sẵn barrier (<code>mb()</code>/<code>wmb()</code>) để ngăn cả compiler lẫn CPU out-of-order đảo thứ tự ghi thanh ghi (ví dụ: ghi dữ liệu vào DMA descriptor <em>trước</em> khi ghi bit START vào thanh ghi control). Bản <code>_relaxed</code> bỏ barrier để tối ưu tốc độ nhưng chỉ dùng khi chắc chắn không ảnh hưởng thứ tự DMA/memory.</li>
+</ul>
+</li>
+<li><strong>DMA &amp; DMA Mapping</strong>:
+DMA truyền dữ liệu trực tiếp giữa ngoại vi và RAM không qua CPU. Trên hệ thống không có hardware cache coherency (đa số SoC ARM nhúng), CPU đọc/ghi qua L1/L2 Cache còn DMA đọc/ghi thẳng DRAM → phải đồng bộ cache qua DMA API:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Cơ chế DMA</th>
+<th>API tiêu biểu</th>
+<th>Bản chất &amp; Khi nào dùng</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Coherent (Consistent)</strong></td>
+<td><code>dma_alloc_coherent()</code> / <code>dma_free_coherent()</code></td>
+<td>Cấp vùng nhớ vật lý liên tục, thường uncached/write-combining. CPU &amp; thiết bị thấy dữ liệu ngay lập tức không cần flush cache. Dùng cho <strong>ring buffer descriptor</strong> tồn tại suốt vòng đời driver.</td>
+</tr>
+<tr>
+<td><strong>Streaming</strong></td>
+<td><code>dma_map_single()</code> / <code>dma_unmap_single()</code>, <code>dma_sync_single_for_cpu/device()</code></td>
+<td>Ánh xạ buffer tạm có sẵn (cacheable) theo hướng <code>DMA_TO_DEVICE</code> (cache <strong>flush/clean</strong> xuống RAM trước khi DMA đọc) hoặc <code>DMA_FROM_DEVICE</code> (cache <strong>invalidate</strong> trước khi CPU đọc). Tốc độ CPU xử lý buffer cao hơn coherent; dùng cho payload gói tin mạng, khung hình camera.</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* Streaming DMA gửi buffer xuống thiết bị */
+dma_addr_t dma_handle = dma_map_single(dev, tx_buf, len, DMA_TO_DEVICE);
+if (dma_mapping_error(dev, dma_handle)) return -ENOMEM;
+
+writel(lower_32_bits(dma_handle), priv-&gt;base + REG_DMA_ADDR); // có barrier đảm bảo map xong
+writel(len | BIT(0),              priv-&gt;base + REG_DMA_CTRL); // kích hoạt DMA
+
+/* Trong interrupt hoàn tất truyền: */
+dma_unmap_single(dev, dma_handle, len, DMA_TO_DEVICE);
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Ethernet MAC, SPI/UART tốc độ cao, V4L2 camera capture, audio I2S/ALSA đều dùng DMA ring descriptor (coherent) kết hợp payload buffer (streaming / scatter-gather <code>dma_map_sg</code>).</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy Cache Line Sharing với Streaming DMA</strong>: Nếu <code>tx_buf</code> dùng chung cache line (64 byte) với biến khác nằm cạnh trong struct, lệnh cache invalidate sẽ làm mất dữ liệu của biến cạnh bên → luôn cấp riêng buffer hoặc căn chỉnh <code>____cacheline_aligned</code>.</li>
+<li>Dùng sai địa chỉ: <code>virt_to_phys()</code> không phải địa chỉ bus của thiết bị (đặc biệt khi có <strong>IOMMU/SMMU</strong>); luôn truyền <code>dma_addr_t</code> từ DMA API cho thanh ghi thiết bị.</li>
+<li>Trong <code>request_irq</code> với <code>IRQF_SHARED</code>, <code>dev_id</code> bắt buộc khác <code>NULL</code> và handler phải kiểm tra thanh ghi trạng thái xem ngắt có thực sự của mình không (<code>IRQ_NONE</code> vs <code>IRQ_HANDLED</code>).</li>
+</ul>
+<hr />
+<h2>6. Sysfs, Procfs, udev &amp; Power Management</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Sysfs (<code>/sys</code>)</strong>: Hệ thống file ảo phản ánh trực tiếp cây <strong>Linux Device Model</strong> (<code>/sys/bus/</code>, <code>/sys/devices/</code>, <code>/sys/class/</code>). Driver tạo thuộc tính cấu hình/trạng thái bằng <code>DEVICE_ATTR_RW()</code>/<code>ATTRIBUTE_GROUPS()</code>. Quy tắc vàng: <strong>một file sysfs chỉ chứa đúng một giá trị đơn giản</strong> (ASCII).</li>
+<li><strong>Procfs (<code>/proc</code>)</strong>: Hệ thống file ảo ban đầu cho thông tin tiến trình (<code>/proc/&lt;PID&gt;</code>) và thống kê hệ thống (<code>/proc/interrupts</code>, <code>/proc/iomem</code>, <code>/proc/device-tree</code>). Driver hiện đại <strong>không nên</strong> thêm node mới vào <code>/proc</code>; hãy dùng <code>/sys</code> cho cấu hình chuẩn và <code>debugfs</code> (<code>/sys/kernel/debug</code>) cho debug nội bộ.</li>
+<li><strong><code>udev</code> &amp; <code>mdev</code></strong>:
+<ul>
+<li>Khi kernel phát hiện thiết bị mới, nó tạo <code>devtmpfs</code> node và bắn <strong>uevent</strong> qua Netlink socket (<code>KOBJ_ADD</code>/<code>KOBJ_REMOVE</code>).</li>
+<li><strong><code>udev</code></strong> (<code>systemd-udevd</code> trên desktop/Yocto) lắng nghe uevent và thực thi <strong>udev rules</strong> (<code>/etc/udev/rules.d/*.rules</code>): đặt tên symlink cố định, phân quyền <code>chmod</code>/<code>chown</code>, hoặc kích chạy script/nạp firmware.</li>
+<li><strong><code>mdev</code></strong> (tích hợp trong BusyBox) là phiên bản siêu nhẹ cho hệ thống nhúng tối giản (<code>/etc/mdev.conf</code>).</li>
+</ul>
+</li>
+<li><strong>Power Management (<code>dev_pm_ops</code>)</strong>:
+<ul>
+<li><strong>System Suspend/Resume</strong>: Toàn hệ thống ngủ (<code>echo mem &gt; /sys/power/state</code>), kernel gọi <code>.suspend</code> (lưu thanh ghi, tắt clock/nguồn) và <code>.resume</code> (khôi phục phần cứng). Dùng macro <code>DEFINE_SIMPLE_DEV_PM_OPS()</code>.</li>
+<li><strong>Runtime PM</strong>: Tắt nguồn/clock <strong>từng thiết bị riêng lẻ</strong> khi rảnh trong lúc CPU vẫn chạy. Driver bật <code>pm_runtime_enable()</code>, gọi <code>pm_runtime_get_sync()</code> trước khi chạm thanh ghi và <code>pm_runtime_put_autosuspend()</code> khi xong; kernel gọi callback <code>.runtime_suspend</code>/<code>.runtime_resume</code>.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># udev rule (/etc/udev/rules.d/99-gps.rules): tạo symlink cố định /dev/gps0 cho USB-UART theo VID/PID
+SUBSYSTEM==&quot;tty&quot;, ATTRS{idVendor}==&quot;10c4&quot;, ATTRS{idProduct}==&quot;ea60&quot;, MODE=&quot;0660&quot;, GROUP=&quot;dialout&quot;, SYMLINK+=&quot;gps0&quot;
+</code></pre>
+<pre><code class="language-c">/* Runtime PM trong driver */
+static int my_runtime_suspend(struct device *dev) {
+    struct my_priv *p = dev_get_drvdata(dev);
+    clk_disable_unprepare(p-&gt;clk);
+    return 0;
+}
+static int my_runtime_resume(struct device *dev) {
+    struct my_priv *p = dev_get_drvdata(dev);
+    return clk_prepare_enable(p-&gt;clk);
+}
+static DEFINE_RUNTIME_DEV_PM_OPS(my_pm_ops, my_runtime_suspend, my_runtime_resume, NULL);
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Thiết bị IoT chạy pin (camera, gateway công nghiệp) dùng Runtime PM để cắt clock I2C/SPI/Display ngay khi không có giao dịch; udev rules giúp ứng dụng mở <code>/dev/modem_at</code> ổn định thay vì đoán <code>/dev/ttyUSB0</code> hay <code>ttyUSB1</code>.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li>Truy cập thanh ghi MMIO khi clock/power domain của ngoại vi đang bị Runtime PM tắt sẽ gây <strong>External Data Abort / SError (treo cứng bus AXI/APB)</strong> ngay lập tức.</li>
+<li>Tránh đọc/ghi nặng hoặc block lâu trong <code>show</code>/<code>store</code> của sysfs mà không có lock bảo vệ khỏi race condition với <code>remove()</code>.</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ul>
+<li><strong>Tái sử dụng Subsystem có sẵn trước khi viết Char Driver trần</strong>: Linux đã có sẵn khung chuẩn cho gần như mọi phần cứng — cảm biến dùng <strong>IIO</strong> (<code>drivers/iio</code>), cảm biến nhiệt/điện áp dùng <strong>hwmon</strong>, đèn dùng <strong>LED</strong>, nút bấm dùng <strong>Input</strong>, thanh ghi I2C/SPI dùng <strong>Regmap</strong> (tự lo locking, cache thanh ghi và debugfs). Viết đúng subsystem giúp người dùng có sẵn công cụ userspace và dễ upstream.</li>
+<li><strong>Kiểm tra trạng thái bind/defer nhanh trên target</strong>:
+<ul>
+<li>Xem danh sách thiết bị bị kẹt <code>-EPROBE_DEFER</code>: <code>cat /sys/kernel/debug/devices_deferred</code>.</li>
+<li>Xem DT thực tế kernel đang thấy: <code>ls /proc/device-tree/</code> hoặc giải mã lại <code>dtc -I fs /sys/firmware/devicetree/base</code>.</li>
+<li>Unbind/rebind driver không cần reboot: <code>echo &lt;dev-name&gt; &gt; /sys/bus/platform/drivers/&lt;drv&gt;/unbind</code>.</li>
+</ul>
+</li>
+<li><strong>Debug lỗi ngắt và địa chỉ</strong>: Kiểm tra <code>/proc/interrupts</code> xem bộ đếm IRQ có tăng không; kiểm tra <code>/proc/iomem</code> xem dải địa chỉ thanh ghi có bị driver khác chiếm trước không.</li>
+<li><strong>Bật công cụ kiểm tra ngay trong kernel khi phát triển driver</strong>: <code>CONFIG_PROVE_LOCKING</code> (Lockdep phát hiện tiềm năng deadlock), <code>CONFIG_KASAN</code> (phát hiện out-of-bounds/use-after-free trong kernel), <code>CONFIG_DMA_API_DEBUG</code> (bắt lỗi sai hướng hoặc quên unmap DMA).</li>
+</ul>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li>Tại sao truy cập trực tiếp con trỏ buffer từ User Space trong hàm <code>write()</code> của driver lại nguy hiểm dù địa chỉ đó hợp lệ? <code>copy_from_user()</code> xử lý những việc gì bên dưới?</li>
+<li>Khi viết driver cho cảm biến I2C có chân ngắt báo dữ liệu sẵn sàng, vì sao phải dùng <code>devm_request_threaded_irq()</code> với <code>IRQF_ONESHOT</code> thay vì đọc I2C trực tiếp trong Hard IRQ handler?</li>
+<li>So sánh cơ chế hoạt động và trường hợp sử dụng giữa <code>dma_alloc_coherent()</code> và <code>dma_map_single()</code>. Điều gì xảy ra nếu bạn quên <code>dma_unmap_single()</code> (hoặc <code>dma_sync_single_for_cpu()</code>) sau khi DMA nhận xong dữ liệu từ ngoại vi?</li>
+<li>Trong quá trình boot, driver của bạn không chạy <code>probe()</code>, hoặc bị lỗi do phụ thuộc vào regulator chưa sẵn sàng. Bạn kiểm tra ở đâu trong <code>/sys</code> và <code>/proc</code>, và cơ chế <code>-EPROBE_DEFER</code> hoạt động ra sao?</li>
+<li>Tại sao đọc thanh ghi MMIO lại phải dùng <code>readl()</code>/<code>writel()</code> sau <code>ioremap()</code> thay vì ép kiểu trực tiếp <code>(volatile uint32_t *)0x10000000</code> như khi lập trình STM32?</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Embedded Linux và BSP</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../01-build-kernel/README.html">← 06.01</a> · <a href="../03-embedded-linux/README.html">06.03 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

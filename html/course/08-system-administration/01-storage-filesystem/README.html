@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>08.01 · Storage stack và filesystem</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>08.01 · Storage stack và filesystem</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Quản trị hệ thống và SRE</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-lvm-raid-backup/README.html">08.02 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L21</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Xóa log rồi sao đĩa vẫn đầy?</h2>
+<p><img src="diagrams/21.drawio.svg" alt="Gỡ tên log → Dịch vụ còn mở → Khối vẫn được giữ" /></p>
+<p><strong>Cơ chế.</strong> Khi số liên kết về 0, nhân vẫn phải phục vụ các mô tả tệp đang mở. du đi theo tên nên có thể bỏ sót dữ liệu mà df vẫn tính.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Tìm tệp có số liên kết bằng 0 bằng <code>lsof +L1</code> nếu đủ quyền. Đối chiếu thiết bị và dung lượng với phân vùng đầy trước khi kết luận.</p>
+<p><a href="diagrams/21.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../02-linux-fundamentals/04-thu-muc-va-file/README.html">Liên hệ bài 07 — Cây thư mục và các loại file</a></p>
+<h2>Mục tiêu: từ tên file, làm sao biết dữ liệu nằm ở đâu?</h2>
+<p>Tình huống xuyên suốt là lưu <code>a.txt</code>, tạo tên thứ hai cho nó rồi tháo/gắn lại vùng lưu trữ. Bạn sẽ phân biệt thiết bị, phân vùng và filesystem; theo đường tìm tên đến dữ liệu; hiểu inode và hai loại link; đọc mount/UUID/dung lượng; tạo ext4 trên image riêng trong VM rồi tháo dọn đúng thứ tự. Cần nền bài 07, 10 và 17. Phần đọc thông tin có thể làm trên máy hiện tại; phần tạo loop/format/mount chỉ làm trong VM lab, không chọn ổ hệ thống.</p>
+<p><strong>Storage</strong>, lưu trữ, là nơi giữ dữ liệu, thường là SSD, HDD hoặc thiết bị ảo. <strong>Stack</strong> là chồng các lớp xử lý cùng một yêu cầu, mỗi lớp hiểu một kiểu thông tin khác nhau. Tên <code>/home/ban/a.txt</code> là thông tin lớp tên file, chưa phải địa chỉ một sector trên ổ. Nếu ứng dụng nói hết dung lượng, ta cần xác định lớp nào hết trước khi sửa.</p>
+<h2>1. Thiết bị, phân vùng và filesystem có phải cùng một thứ?</h2>
+<p><strong>Block device</strong>, thiết bị truy cập theo khối, cho phép đọc/ghi vùng dữ liệu bằng địa chỉ và độ dài; một SSD và một thiết bị logic LVM đều có thể xuất hiện như block device. <strong>Block</strong> là đơn vị dữ liệu mà một lớp quản lý; block của filesystem không nhất thiết cùng kích thước sector mà thiết bị báo. <strong>Device node</strong>, file thiết bị, là điểm truy cập trong <code>/dev</code>, như <code>/dev/vda</code>; nó không phải file văn bản chứa toàn bộ dữ liệu ổ. <code>lsblk</code> liệt kê quan hệ các block device, còn <code>ls -l /dev/vda</code> thường có ký tự <code>b</code> để chỉ loại này.</p>
+<p><strong>Partition</strong>, phân vùng, là một khoảng của thiết bị được khai báo trong bảng phân vùng. <strong>GPT</strong> và <strong>MBR</strong> là hai kiểu mô tả bảng đó; chúng giúp biết vùng nào bắt đầu/độ dài bao nhiêu, không quyết định cách tổ chức file bên trong. Ví dụ <code>/dev/vda</code> là ổ VM, <code>/dev/vda1</code> có thể là phân vùng đầu. Một thiết bị có thể không chia partition; lab sẽ đặt filesystem trực tiếp lên một thiết bị loop riêng.</p>
+<p><strong>Filesystem</strong>, hệ thống file, là cách tổ chức tên, thư mục, thuộc tính và nội dung file trên vùng lưu trữ hoặc trong bộ nhớ. ext4, XFS và Btrfs là những cách triển khai khác nhau. <strong>Format</strong>, tạo cấu trúc filesystem ban đầu, ghi những cấu trúc quản lý lên vùng đích; nó có thể làm dữ liệu cũ không truy cập được. <code>mkfs.ext4</code> là công cụ format ext4, không phải lệnh “mở một ổ để xem”. Không format một thiết bị chỉ vì nó chưa được mount.</p>
+<pre><code class="language-text">Ổ /dev/vda (block device)
+ ├─ /dev/vda1 (partition) → filesystem FAT → dữ liệu EFI
+ └─ /dev/vda2 (partition) → filesystem ext4 → file Linux
+
+File image của lab → loop device /dev/loopN → filesystem ext4
+                                        (không có partition)
+</code></pre>
+<p>Các mũi tên là “cung cấp vùng cho lớp tiếp theo”, không phải thứ tự copy dữ liệu. Sơ đồ đầu chỉ minh họa một cách bố trí VM. Ở sơ đồ thứ hai, <strong>image</strong> là file thường chứa các byte mô phỏng một vùng lưu trữ; <strong>kernel</strong> là lõi hệ điều hành quản lý tài nguyên; <strong>loop device</strong> là block device kernel tạo để truy cập các byte của file đó như một thiết bị. Loop không biến image thành ổ độc lập: dữ liệu image vẫn phụ thuộc filesystem và ổ chứa nó.</p>
+<p>Tự nhận diện mà chưa sửa gì:</p>
+<pre><code class="language-bash">lsblk -o NAME,TYPE,SIZE,FSTYPE,UUID,MOUNTPOINTS
+findmnt -o TARGET,SOURCE,FSTYPE,OPTIONS /
+</code></pre>
+<p><code>NAME</code> là tên, <code>TYPE</code> phân biệt disk/part/lvm/loop tùy hệ, <code>SIZE</code> là kích thước thiết bị logic, <code>FSTYPE</code> là loại cấu trúc đã nhận diện, <code>UUID</code> là mã nhận diện filesystem/lớp được công cụ nhận biết, <code>MOUNTPOINTS</code> là những vị trí đang gắn. Trống FSTYPE có thể là vùng chưa format, lớp cha của volume, loại chưa nhận diện hoặc thiếu quyền; không phải bằng chứng “ổ rỗng nên được xóa”. Trong container, danh sách thiết bị/mount có thể khác host hoặc bị hạn chế.</p>
+<h2>2. Ứng dụng dùng tên file, kernel chuyển tên ấy thành dữ liệu ra sao?</h2>
+<p><strong>Process</strong>, tiến trình, là một lần chạy chương trình có bộ nhớ và tài nguyên riêng. <strong>Kernel</strong>, phần lõi hệ điều hành, cung cấp cơ chế truy cập tài nguyên cho process. <strong>System call</strong>, lời gọi hệ thống, là điểm chương trình yêu cầu kernel làm việc, như mở/đọc file; bài 16 đã quan sát các lời gọi này. <strong>VFS</strong>, Virtual File System, là lớp giao diện file thống nhất trong kernel để ứng dụng dùng <code>open</code>, <code>read</code>, <code>write</code> trên nhiều filesystem mà không cần biết cách ext4 hay XFS lưu cấu trúc bên trong.</p>
+<p><strong>Metadata</strong> là thông tin mô tả dữ liệu, như chủ file, quyền, kích thước và thời gian, khác nội dung dòng chữ trong file. <strong>Inode</strong> là đối tượng nhận diện một file/thư mục trong filesystem, giữ metadata cùng thông tin tìm nội dung theo thiết kế filesystem. Số inode chỉ có ý nghĩa trong filesystem đó; hai filesystem có thể cùng có inode <code>123</code>. Tên file thường nằm trong thư mục, không phải là trường tên duy nhất của inode.</p>
+<p><strong>Directory</strong>, thư mục, tổ chức các entry ánh xạ tên tới đối tượng file; ví dụ thư mục <code>project</code> có entry <code>a.txt</code> trỏ inode của file ấy. <strong>Dentry</strong>, đối tượng entry tên trong kernel, hỗ trợ biểu diễn/tra cứu quan hệ tên và thư mục trong bộ nhớ. <strong>Cache</strong>, bộ nhớ đệm, giữ thông tin đã dùng để giảm phải đọc lại; dentry cache có thể chứa cả kết quả tên không tồn tại. Dentry không phải một file metadata cố định trên ổ mà bạn cần sao lưu riêng. Xem <a href="https://docs.kernel.org/filesystems/vfs.html">VFS của kernel</a> để phân biệt đối tượng tên, inode và file đang mở.</p>
+<p><strong>File descriptor</strong>, số nhận diện file mở trong process, ví dụ <code>3</code>, cho chương trình tiếp tục đọc/ghi mà không tìm lại từ tên mỗi lần. <strong>Page cache</strong> là bộ nhớ đệm nội dung file do kernel quản lý; một phần dữ liệu đọc có thể đã ở RAM, bộ nhớ làm việc, nên không phải mọi <code>read</code> đều chạm SSD.</p>
+<pre><code class="language-text">Process yêu cầu mở /project/a.txt
+  → VFS lần theo /, project, a.txt và các mount
+  → tìm dentry/inode → kiểm tra quyền và mở → cấp descriptor
+Process read(descriptor)
+  → dùng page cache nếu có
+  → filesystem ánh xạ vùng nội dung khi cần đọc lưu trữ
+  → block layer → lớp ánh xạ nếu có → driver → thiết bị
+</code></pre>
+<p><strong>Permission</strong>, quyền truy cập, cho biết tài khoản nào được đọc/ghi/thực thi; <code>ls -l</code> cho các dấu <code>r/w/x</code>. Đi qua thư mục cần quyền tìm kiếm (<code>x</code>), không chỉ quyền đọc file cuối. <strong>Block layer</strong> là phần kernel tổ chức các yêu cầu tới thiết bị khối. <strong>Driver</strong>, trình điều khiển, là mã giao tiếp với loại thiết bị cụ thể. Các lớp ánh xạ như LVM, RAID hay mã hóa biến địa chỉ khối logic thành yêu cầu ở lớp dưới; bài 22 giải thích từng lớp. Thứ tự các lớp tùy bố trí, không cố định một sơ đồ cho mọi máy; filesystem mạng hoặc tmpfs trong bộ nhớ cũng không đi theo toàn bộ đường tới ổ vật lý này.</p>
+<p>Mũi tên đầu của sơ đồ là tìm tên và kiểm tra điều kiện mở; các mũi tên sau là đường đọc nội dung khi cần. Tên đổi không nhất thiết làm descriptor đang mở đổi sang một file mới: descriptor giữ tham chiếu đối tượng đã mở. Đây là nền để hiểu vì sao xóa tên rồi mà dung lượng có thể chưa được giải phóng.</p>
+<h2>3. Hai tên cho một dữ liệu: hard link và symlink khác gì?</h2>
+<p><strong>Hard link</strong>, liên kết cứng, thêm một entry tên trỏ tới cùng inode. Không có tên nào bắt buộc là “bản gốc” sau khi tạo link. Khi sửa nội dung qua một tên, tên kia nhìn thấy cùng nội dung; xóa một tên chỉ giảm số liên kết, không lập tức xóa dữ liệu nếu còn tên hoặc tham chiếu mở. Thông thường không tạo hard link thư mục và không tạo hard link vượt filesystem.</p>
+<p><strong>Symlink</strong>, liên kết tượng trưng, là file đặc biệt chứa đường dẫn đích; khi truy cập theo link, kernel tiếp tục tìm đường dẫn ấy. Nó có inode riêng, có thể trỏ qua filesystem khác hoặc đến tên chưa tồn tại. Đích tương đối được hiểu từ thư mục chứa symlink, không phải thư mục hiện tại của người dùng. <code>ls -l</code> thường thấy <code>name -&gt; target</code>; <code>readlink name</code> đọc chuỗi đích.</p>
+<p>Lab nhỏ không cần sudo, dùng thư mục mới để không ghi đè file hiện có:</p>
+<pre><code class="language-bash">link_lab=$(mktemp -d &quot;$HOME/link-lab.XXXXXX&quot;)
+printf 'version one\n' &gt; &quot;$link_lab/a.txt&quot;
+ln -- &quot;$link_lab/a.txt&quot; &quot;$link_lab/b.txt&quot;
+ln -s -- a.txt &quot;$link_lab/shortcut&quot;
+ls -li -- &quot;$link_lab/a.txt&quot; &quot;$link_lab/b.txt&quot; &quot;$link_lab/shortcut&quot;
+stat -c 'device=%d inode=%i links=%h size=%s name=%n' \
+    &quot;$link_lab/a.txt&quot; &quot;$link_lab/b.txt&quot; &quot;$link_lab/shortcut&quot;
+rm -- &quot;$link_lab/a.txt&quot;
+cat -- &quot;$link_lab/b.txt&quot;
+cat -- &quot;$link_lab/shortcut&quot;
+</code></pre>
+<p>Kết quả minh họa: <code>a.txt</code> và <code>b.txt</code> cùng device/inode, link count <code>2</code>; symlink có inode khác. <code>stat</code> mặc định báo đối tượng symlink, muốn xem đích có thể dùng <code>stat -L</code> trước khi xóa. Sau xóa <code>a.txt</code>, <code>b.txt</code> vẫn đọc <code>version one</code>, symlink relative <code>a.txt</code> thành <strong>dangling link</strong>, link có đích không tồn tại. Lỗi <code>cat shortcut</code> là kết quả mong đợi của thử nghiệm, không phải lỗi filesystem. Xóa riêng file <code>b.txt</code>, symlink <code>shortcut</code>, rồi <code>rmdir &quot;$link_lab&quot;</code> để dọn; nếu thư mục không rỗng, rmdir sẽ từ chối thay vì xóa thêm dữ liệu.</p>
+<p>Bạn kiểm chứng quan hệ bằng cả số device và inode, không chỉ inode. Các cơ chế copy-on-write/reflink của một số filesystem cho phép hai file chia sẻ block mà vẫn có inode riêng; đừng gọi mọi trường hợp chia sẻ dữ liệu là hard link. Xem <a href="https://man7.org/linux/man-pages/man7/inode.7.html">inode(7)</a> và <code>man ln</code> của máy.</p>
+<h2>4. Mount đưa filesystem vào cây tên, nhưng có chuyển dữ liệu không?</h2>
+<p><strong>Mount</strong> là thao tác gắn nội dung một filesystem vào thư mục gọi là <strong>mount point</strong>. Ví dụ gắn filesystem chứa <code>a.txt</code> vào <code>/mnt/lab</code> làm tên truy cập trở thành <code>/mnt/lab/a.txt</code>. Nó không copy toàn bộ file sang filesystem chứa thư mục <code>/mnt</code>. <strong>Unmount</strong>, tháo gắn, bỏ quan hệ truy cập ấy; dữ liệu lưu trữ không tự bị xóa.</p>
+<p>Nếu mount point đã có file, mount thường che chúng trong cây tên hiện tại. Sau unmount, các file cũ lộ lại; không phải mount đã chuyển hay xóa chúng. Một process giữ thư mục hiện tại/file mở trong mount có thể làm unmount báo busy. <strong>Shell</strong> là chương trình diễn giải lệnh; nếu shell đã <code>cd</code> vào mount point, chính nó có thể giữ tham chiếu. <code>pwd</code> cho biết thư mục hiện tại, <code>cd &quot;$HOME&quot;</code> rời khỏi mount trước dọn.</p>
+<p><strong>UUID</strong> là mã nhận diện lưu cùng cấu trúc ở lớp liên quan; dùng <code>UUID=...</code> trong <code>/etc/fstab</code> thường bền hơn tên <code>/dev/sdX</code> thay theo thứ tự phát hiện. <strong>fstab</strong> là cấu hình các filesystem cần gắn cùng lựa chọn, không phải danh sách chính xác mount hiện tại. Clone một image có thể clone cả UUID; “ổn định” không bảo đảm duy nhất sau sao chép. Đối chiếu <code>lsblk -f</code>, <code>blkid</code> và thiết bị thực, không sửa UUID của ổ đang dùng theo suy đoán.</p>
+<p>Một số <strong>mount option</strong>, lựa chọn khi gắn, có tác dụng giới hạn cụ thể:</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Tác dụng chính</th>
+<th>Giới hạn cần nhớ</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ro</code></td>
+<td>Gắn theo chế độ chỉ đọc</td>
+<td>Một số filesystem có bước phục hồi journal có thể ghi lên nguồn; đọc tài liệu nếu cần giữ nguyên bằng chứng</td>
+</tr>
+<tr>
+<td><code>nodev</code></td>
+<td>Không diễn giải file đặc biệt thiết bị theo cách thông thường ở mount đó</td>
+<td>Không chặn mọi kiểu truy cập thiết bị từ nơi khác</td>
+</tr>
+<tr>
+<td><code>nosuid</code></td>
+<td>Không áp đặc quyền qua bit setuid/setgid và khả năng file theo cơ chế Linux</td>
+<td>Không bỏ mọi quyền mà process đã có</td>
+</tr>
+<tr>
+<td><code>noexec</code></td>
+<td>Không cho thực thi trực tiếp file ở mount đó</td>
+<td>Trình thông dịch có thể vẫn đọc script làm dữ liệu</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Setuid/setgid</strong> là bit đặc biệt có thể làm chương trình thực thi với danh tính chủ/nhóm file theo cơ chế và điều kiện của hệ thống; <strong>file capabilities</strong> chia một số quyền đặc biệt cho file chương trình. Đây là lý do nosuid hữu ích nhưng không biến mount thành một môi trường an toàn toàn diện. <code>findmnt -T /đường/dẫn -o TARGET,SOURCE,FSTYPE,OPTIONS</code> giúp kiểm tra mount áp dụng cho một đường dẫn; option hiển thị phải được diễn giải với loại filesystem/kernel đang dùng. Xem <a href="https://man7.org/linux/man-pages/man8/mount.8.html">mount(8) của util-linux</a>.</p>
+<h2>5. Chọn ext4, XFS, Btrfs: cơ chế nào giải quyết vấn đề nào?</h2>
+<p><strong>Journaling</strong>, ghi nhật ký filesystem, lưu một số thay đổi theo giao thức để sau sự cố có thể phục hồi cấu trúc nhất quán hơn. ext4 và XFS có journal, nhưng phạm vi và cách bảo vệ dữ liệu không giống mọi cấu hình. Trong ext4, chế độ thường dùng không ghi toàn bộ nội dung file qua journal; các lựa chọn <code>data=...</code> có bảo đảm khác nhau. Xem <a href="https://docs.kernel.org/filesystems/ext4/journal.html">journal ext4</a>. Journal filesystem không tự hoàn tất giao dịch database hay bảo vệ trước xóa nhầm.</p>
+<p><strong>Copy-on-write (CoW)</strong>, ghi sang chỗ mới khi thay đổi, tránh ghi đè trực tiếp block cũ trong các trường hợp cơ chế đó áp dụng. <strong>Checksum</strong> là giá trị kiểm tra tính toàn vẹn được tính từ dữ liệu; nó giúp phát hiện thay đổi ngoài mong đợi, không tự luôn có bản đúng để sửa. <strong>Snapshot</strong> là ảnh trạng thái tại một thời điểm của lớp hỗ trợ; nó không phải copy toàn bộ dữ liệu sang thiết bị độc lập. Btrfs thiết kế nhiều chức năng CoW, checksum và snapshot; một số lựa chọn như NOCOW có thể ảnh hưởng checksum dữ liệu. Đọc <a href="https://btrfs.readthedocs.io/en/latest/Introduction.html">tài liệu Btrfs</a> cho các bảo đảm và giới hạn cụ thể.</p>
+<p>Ví dụ bạn cần tăng dung lượng filesystem: ext4 dùng resize2fs theo điều kiện hỗ trợ; XFS dùng công cụ grow riêng và không hỗ trợ shrink thông thường; Btrfs có cách quản lý kích thước/thiết bị riêng. Không lấy lệnh sửa ext4 rồi đổi tên thiết bị XFS. <strong>Repair</strong>, sửa cấu trúc hỏng, cũng phụ thuộc loại filesystem: fsck chung có thể gọi công cụ cụ thể, không phải một thuật toán sửa mọi loại.</p>
+<p><strong>Durability</strong>, độ bền dữ liệu, nghĩa là dữ liệu tồn tại qua loại sự cố mà hệ thống cam kết. <code>write</code> thành công với dữ liệu buffered có thể chỉ mới vào cache; <code>fsync</code> là lời yêu cầu đồng bộ cụ thể, bài 23 sẽ đi sâu. Journal/checksum/snapshot và fsync giải quyết các khía cạnh khác nhau; không có một từ khóa nào thay toàn bộ thiết kế phục hồi.</p>
+<h2>6. Lab VM: tạo ext4 trên image riêng và tháo đúng thứ tự</h2>
+<h3>6.1. Phạm vi và điều kiện trước thao tác</h3>
+<p>Chỉ dùng VM lab có sudo, util-linux, GNU coreutils và e2fsprogs. Không đưa block device thật của host vào VM cho bài này. Giữ cùng terminal để biến còn tồn tại, chạy từng khối và kiểm tra lỗi trước bước sau. <code>sudo</code> cấp quyền quản trị theo chính sách; <code>mktemp</code> tạo đường dẫn mới khó trùng; <code>truncate</code> đặt độ dài file và có thể tạo <strong>sparse file</strong>, file có khoảng trống logic chưa chiếm đủ block lưu trữ. Image 256 MiB không nhất thiết đã chiếm 256 MiB trên ổ host; khi ghi thêm, filesystem bên ngoài vẫn cần đủ chỗ.</p>
+<pre><code class="language-bash">command -v losetup
+command -v mkfs.ext4
+command -v findmnt
+mkdir -p &quot;$HOME/linux-lab/storage&quot;
+cd &quot;$HOME/linux-lab/storage&quot; || exit 1
+image_file=$(mktemp &quot;$PWD/ext4.XXXXXX.img&quot;)
+truncate -s 256M &quot;$image_file&quot;
+ls -lh -- &quot;$image_file&quot;
+du -h -- &quot;$image_file&quot;
+lab_loop=$(sudo losetup --find --show &quot;$image_file&quot;)
+printf 'Image=%s\nLoop=%s\n' &quot;$image_file&quot; &quot;$lab_loop&quot;
+sudo losetup &quot;$lab_loop&quot;
+</code></pre>
+<p><code>--find</code> chọn loop rảnh, <code>--show</code> in tên vừa gắn; nó không format. <code>ls -lh</code> báo kích thước logic, <code>du -h</code> báo block chiếm trên filesystem ngoài, có thể rất nhỏ trước format. Dừng nếu bất kỳ lệnh lỗi hoặc biến rỗng. Không copy tên <code>/dev/loopN</code> từ ví dụ vì số trên VM bạn khác.</p>
+<h3>6.2. Xác nhận đích trước format</h3>
+<pre><code class="language-bash">sudo losetup --list --output NAME,BACK-FILE &quot;$lab_loop&quot;
+sudo losetup --list --noheadings --output BACK-FILE &quot;$lab_loop&quot;
+</code></pre>
+<p>Đọc <code>NAME</code> đúng loop vừa nhận và <code>BACK-FILE</code> đúng đường dẫn <code>$image_file</code> vừa tạo. Cần <strong>đối chiếu bằng mắt</strong> cả hai; nếu không khớp hoặc không hiển thị, dừng, không format. Loop đã gắn image riêng mới tạo, không được thay <code>$lab_loop</code> bằng <code>/dev/sda</code>, <code>/dev/nvme...</code> hay thiết bị bất kỳ trong lsblk. Xem <a href="https://man7.org/linux/man-pages/man8/losetup.8.html">losetup(8)</a> cho option của bản cài.</p>
+<p>Sau khi xác nhận:</p>
+<pre><code class="language-bash">sudo mkfs.ext4 &quot;$lab_loop&quot;
+lab_mount=$(mktemp -d /tmp/linux-fs.XXXXXX)
+sudo mount &quot;$lab_loop&quot; &quot;$lab_mount&quot;
+findmnt -o TARGET,SOURCE,FSTYPE,OPTIONS &quot;$lab_mount&quot;
+</code></pre>
+<p><code>mkfs.ext4</code> ghi cấu trúc mới, output thường có UUID, số block và inode; các con số tùy phiên bản/default. Không dùng <code>-F</code> để vượt cảnh báo nếu công cụ thấy đích đáng ngờ. <code>mount</code> tạo quan hệ truy cập; kiểm tra SOURCE là loop vừa xác nhận, FSTYPE <code>ext4</code>, TARGET đúng thư mục tạm. Nếu mount lỗi, không tiếp tục ghi file vì có thể bạn đang ghi vào thư mục thường trên filesystem ngoài.</p>
+<h3>6.3. Ghi file, tạo hard link và đọc dung lượng</h3>
+<pre><code class="language-bash">printf 'persistent data\n' | sudo tee &quot;$lab_mount/a.txt&quot; &gt;/dev/null
+sudo ln -- &quot;$lab_mount/a.txt&quot; &quot;$lab_mount/b.txt&quot;
+ls -li -- &quot;$lab_mount/a.txt&quot; &quot;$lab_mount/b.txt&quot;
+df -h &quot;$lab_mount&quot;
+df -i &quot;$lab_mount&quot;
+</code></pre>
+<p><code>tee</code> ghi nội dung với quyền sudo; redirection <code>&gt;/dev/null</code> chỉ bỏ bản in lặp trên terminal. Minh họa ls có cùng inode <code>12</code>, link count <code>2</code>, tên khác; inode thật không cố định. <code>df -h</code> có Size/Used/Avail/Use%/Mounted on cho accounting filesystem; usable space nhỏ hơn kích thước image vì metadata và chính sách dự trữ. <code>df -i</code> có Inodes/IUsed/IFree/IUse%: một filesystem có thể còn byte nhưng không còn inode để tạo thêm nhiều file nhỏ. Không mặc định mọi filesystem cấp inode theo cùng mô hình cố định như ext4.</p>
+<h3>6.4. Tháo/gắn lại để kiểm tra nội dung còn tồn tại</h3>
+<pre><code class="language-bash">cd &quot;$HOME&quot;
+sudo umount &quot;$lab_mount&quot;
+sudo mount &quot;$lab_loop&quot; &quot;$lab_mount&quot;
+sudo cat -- &quot;$lab_mount/b.txt&quot;
+sudo umount &quot;$lab_mount&quot;
+sudo losetup -d &quot;$lab_loop&quot;
+rmdir &quot;$lab_mount&quot;
+</code></pre>
+<p>Kết quả mong đợi là <code>persistent data</code> sau gắn lại. Đây là phép thử vòng đời mount sạch, không phải chứng nhận chống mất điện. Unmount thành công rồi mới detach loop; <code>-d</code> ngắt liên hệ loop với image. Với thiết bị còn bị tham chiếu, việc detach có thể được đánh dấu autoclear và hoàn tất sau, hãy kiểm tra <code>sudo losetup -j &quot;$image_file&quot;</code>; chưa được xóa image nếu vẫn đang dùng. Nếu cần đợi sự kiện thiết bị, dùng <code>sudo udevadm settle</code> khi công cụ có sẵn rồi kiểm tra lại.</p>
+<p>Image còn giữ dữ liệu để gắn lại học tiếp. Khi không cần, đã xác nhận không mount/không gắn loop, mới <code>rm -- &quot;$image_file&quot;</code>. Dọn dữ liệu cần kiểm tra đúng đường dẫn, không xóa cả thư mục lab bằng lệnh đệ quy.</p>
+<p>Nếu unmount báo busy, chạy <code>sudo fuser -vm &quot;$lab_mount&quot;</code> hoặc <code>sudo lsof +f -- &quot;$lab_mount&quot;</code> nếu công cụ có. <strong>fuser/lsof</strong> giúp tìm process giữ tài nguyên/file mở; đọc PID và loại sử dụng, rời thư mục/đóng ứng dụng đúng của lab rồi thử lại. Không dùng kill hàng loạt hoặc lazy/force unmount để che nguyên nhân trong bài cơ bản này.</p>
+<h2>7. Vì sao <code>df</code> và <code>du</code> không giống nhau, hoặc máy còn byte vẫn báo đầy?</h2>
+<p><code>df</code> hỏi filesystem về tổng lượng block/inode; <code>du</code> đi qua cây tên mà bạn có quyền nhìn và cộng block của file gặp được. File đã <strong>unlink</strong>, xóa một entry tên, vẫn có thể còn descriptor mở; du không thấy tên đó nhưng filesystem chưa giải phóng block. Mount che file cũ cũng làm du trên đường hiện tại không thấy phần bị che; reserved blocks, snapshot/CoW, quyền đọc và phạm vi filesystem cũng gây khác biệt.</p>
+<p><strong>Reserved blocks</strong>, block dự trữ, có thể dành một phần dung lượng ext4 cho mục tiêu quản trị/giảm tình trạng đầy; con số mặc định thay theo cấu hình. Không giảm dự trữ tùy tiện trên root chỉ để làm Avail đẹp hơn. Kiểm tra <code>df -h</code>, <code>df -i</code>, <code>findmnt -T đường_dẫn</code>; nếu có lsof, <code>sudo lsof +L1</code> giúp tìm file mở đã mất link, nhưng dữ liệu trên host có thể nhiều và cần hiểu process nào đang giữ.</p>
+<table>
+<thead>
+<tr>
+<th>Dấu hiệu</th>
+<th>Kiểm tra trước</th>
+<th>Kết luận cần tránh</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No space left, df byte còn</td>
+<td><code>df -i</code>, quota nếu có</td>
+<td>Mọi lỗi đầy đều do ổ vật lý hết byte</td>
+</tr>
+<tr>
+<td>Unmount busy</td>
+<td>pwd, fuser/lsof, process của lab</td>
+<td>Loop hỏng nên phải force detach</td>
+</tr>
+<tr>
+<td>Sau mount không thấy file cũ ở mount point</td>
+<td>SOURCE/TARGET trong findmnt</td>
+<td>Dữ liệu cũ chắc đã bị xóa</td>
+</tr>
+<tr>
+<td>UUID lặp sau clone</td>
+<td>lsblk/blkid và đường thiết bị</td>
+<td>UUID luôn duy nhất trong mọi tình huống</td>
+</tr>
+<tr>
+<td>Filesystem có lỗi</td>
+<td>Loại FS, log, dữ liệu cần bảo toàn</td>
+<td>Chạy fsck sửa trên filesystem mounted</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Quota</strong> là hạn mức cho tài khoản/nhóm hoặc lớp quản lý khác; filesystem còn tổng dung lượng nhưng user đã chạm hạn mức vẫn có thể không ghi được. <code>fsck</code> sửa phải dùng đúng công cụ, đúng thiết bị và trạng thái phù hợp; mounted chỉ đọc vẫn là mounted, không mặc định sửa an toàn. Với dữ liệu quan trọng, bảo toàn ảnh/bản sao trước khi repair; bài lab không yêu cầu tạo hỏng rồi sửa.</p>
+<h2>8. Tự kiểm tra và mô hình ghi nhớ</h2>
+<ol>
+<li>Một ổ có một filesystem trực tiếp, không partition. Có sai mô hình Linux không? <strong>Tiêu chí:</strong> không, phân vùng là lớp tùy bố trí; block device có thể cấp vùng trực tiếp.</li>
+<li>Hai file cùng inode nhưng khác filesystem. Có phải hard link không? <strong>Tiêu chí:</strong> cần cùng device/filesystem và inode; số inode không toàn cục.</li>
+<li>Xóa a.txt, b.txt hard link vẫn đọc được. Dữ liệu “bản gốc” đã mất chưa? <strong>Tiêu chí:</strong> tên a mất, inode còn liên kết b; không có tên gốc đặc quyền.</li>
+<li>Mount /data rồi không thấy file cũ dưới /data. Bạn kiểm tra gì? <strong>Tiêu chí:</strong> findmnt và việc che nội dung, không kết luận xóa.</li>
+<li>Image 256 MiB và df báo nhỏ hơn. Những lớp nào làm chênh lệch? <strong>Tiêu chí:</strong> kích thước thiết bị, metadata/dự trữ filesystem và block ngoài cho sparse file khác nhau.</li>
+<li>Tháo/gắn sạch đọc lại đúng. Đã chứng minh chống mất điện chưa? <strong>Tiêu chí:</strong> chưa; durability và ứng dụng cần giao thức riêng.</li>
+<li>Đủ byte, hết inode: xóa một file lớn có nhất thiết giải quyết nhiều file mới? <strong>Tiêu chí:</strong> nó giải phóng inode theo số file thực sự bỏ, không theo số byte của file.</li>
+</ol>
+<p>Bạn đạt khi nộp sơ đồ storage của <code>/</code> có bằng chứng lsblk/findmnt, kết quả link, vòng tháo/gắn và xác nhận detach; mọi output minh họa phải tách khỏi dữ liệu máy thật. Tự nhắc: tên → đối tượng file → filesystem → vùng khối → lớp ánh xạ → driver/thiết bị; mount chỉ nối cây tên vào vùng dữ liệu. Bài 22 thêm LVM/RAID/mã hóa và đặt ranh giới giữa khả dụng với backup.</p>
+<h2>Nguồn và đối chiếu môi trường</h2>
+<ul>
+<li><a href="https://docs.kernel.org/filesystems/vfs.html">VFS</a>, <a href="https://man7.org/linux/man-pages/man7/inode.7.html">inode(7)</a>: mô hình tên/đối tượng file.</li>
+<li><a href="https://man7.org/linux/man-pages/man8/mount.8.html">mount(8)</a>, <a href="https://man7.org/linux/man-pages/man8/losetup.8.html">losetup(8)</a>: thao tác, option và vòng đời thiết bị loop.</li>
+<li><a href="https://man7.org/linux/man-pages/man8/mke2fs.8.html">mke2fs</a>, <a href="https://man7.org/linux/man-pages/man8/e2fsck.8.html">e2fsck</a>: tạo/kiểm tra ext4 theo công cụ e2fsprogs.</li>
+<li><a href="https://btrfs.readthedocs.io/en/latest/Introduction.html">Btrfs introduction</a>, <a href="https://man7.org/linux/man-pages/man8/xfs_growfs.8.html">XFS grow</a>: không áp cùng resize/repair cho mọi filesystem.</li>
+</ul>
+<p>Tài liệu trực tuyến có thể mới hơn bản cài: xem <code>mount --version</code>, <code>losetup --version</code>, <code>mkfs.ext4 -V</code>, <code>man fstab</code> và help địa phương. Lab có tác động format/mount chỉ dành cho VM riêng và image được xác nhận, không khẳng định đã chạy trên host của người học.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Quản trị hệ thống và SRE</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-lvm-raid-backup/README.html">08.02 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

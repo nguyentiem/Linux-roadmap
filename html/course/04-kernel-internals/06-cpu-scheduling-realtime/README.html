@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04.06 · CPU Scheduling &amp; Real-time Linux</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>04.06 · CPU Scheduling &amp; Real-time Linux</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Cơ chế bên trong kernel</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../05-real-time-linux/README.html">← 04.05</a> · <a href="../07-dong-thoi-va-khoa/README.html">04.07 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B09</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · Chính sách lập lịch, độ trễ (bài <a href="../03-ly-thuyet-lap-lich/README.html">18</a>, <a href="../04-scheduler-linux/README.html">19</a>, <a href="../05-real-time-linux/README.html">20</a>). <strong>Trọng tâm thực hành</strong> · Đo độ trôi của tác vụ định kỳ.</p>
+<h2>Vì sao chu kỳ 10 ms lại dần thành 12 ms?</h2>
+<p>Nếu tính toán 2 ms rồi ngủ tương đối 10 ms, mỗi vòng mất ít nhất 12 ms. Sau 100 vòng đã lệch ít nhất 200 ms. Đặt mốc tuyệt đối theo CLOCK_MONOTONIC giúp tránh cộng dồn thời gian xử lý, vẫn cần đo độ trễ đánh thức.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Hiểu cơ chế bộ lập lịch Linux từ bình đẳng thông lượng (CFS/EEVDF) đến thời gian thực xác định (<code>SCHED_FIFO</code>, <code>SCHED_DEADLINE</code>, <code>PREEMPT_RT</code>), cách tối ưu độ trễ trên hệ thống đa nhân (SMP).
+<strong>Liên hệ FreeRTOS</strong>: FreeRTOS dùng fixed-priority preemptive scheduler (chỉ 1 policy duy nhất tương đương <code>SCHED_RR</code>/<code>SCHED_FIFO</code> trên 1 lõi); Linux phải phục vụ đồng thời cả workload throughput (CFS/EEVDF) lẫn hard real-time (<code>PREEMPT_RT</code>), kết hợp cân bằng tải đa nhân và phân cấp <code>sched_class</code>.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Phân tầng Linux Scheduler (EEVDF / RT / Deadline) &amp; Cấu trúc Độ trễ PREEMPT_RT</h2>
+<p><img src="diagrams/09-scheduler-realtime-preempt.drawio.svg" alt="Phân tầng Linux Scheduler (EEVDF / RT / Deadline) &amp; Cấu trúc Độ trễ PREEMPT_RT" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/09-scheduler-realtime-preempt.drawio.svg"><code>diagrams/09-scheduler-realtime-preempt.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Nửa trên (Thứ tự ưu tiên cứng giữa các <code>sched_class</code>)</strong>: Mọi tác vụ <code>SCHED_DEADLINE</code> chạy trước <code>SCHED_FIFO/RR</code>, và cả hai đều đoạt quyền tuyệt đối của nhóm <code>SCHED_OTHER</code> (CFS → <strong>EEVDF</strong> từ Linux 6.6).</li>
+<li><strong>Nửa dưới (Chuỗi độ trễ từ IRQ → RT Task)</strong>: Tổng độ trễ phản hồi = <strong>Interrupt Latency</strong> + <strong>Scheduling Latency</strong>. Bản vá <strong><code>PREEMPT_RT</code></strong> chuyển spinlock thành sleeping RT-Mutex (có PI) và chuyển IRQ thành Threaded IRQ; kết hợp <strong>CPU Isolation</strong> (<code>isolcpus</code>, <code>nohz_full</code>, <code>rcu_nocbs</code>) giúp giữ max latency ở mức vài chục microsecond.</li>
+</ul>
+<hr />
+<details>
+<summary>Ôn lại kiến thức nền nếu cần</summary>
+<h2>1. Linux Scheduler: Preemptive Scheduling, CFS &amp; EEVDF</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Linux Scheduler</strong> hoạt động theo kiến trúc <strong>scheduling classes</strong> có thứ tự ưu tiên tuyệt đối (class cao hơn luôn giành CPU trước):<pre><code>stop_sched_class &gt; dl_sched_class (DEADLINE) &gt; rt_sched_class (FIFO/RR) &gt; fair_sched_class (CFS/EEVDF) &gt; idle_sched_class
+</code></pre>
+</li>
+<li><strong>Preemptive Scheduling</strong> (lập lịch trưng dụng): Kernel có thể ngắt task đang chạy bất kỳ lúc nào khi task ưu tiên cao hơn thức dậy (<code>wakeup</code>), hoặc khi hết lát thời gian (<code>tick</code> timer), bằng cách đặt cờ <code>TIF_NEED_RESCHED</code> và gọi <code>schedule()</code> tại điểm preemption.</li>
+<li><strong>CFS (Completely Fair Scheduler — Linux 2.6.23 → 6.5)</strong>:
+<ul>
+<li>Mô phỏng CPU đa nhiệm lý tưởng bằng <strong><code>vruntime</code></strong> (virtual runtime): thời gian chạy thực tế được chia trọng số <code>weight</code> (tính từ giá trị <code>nice</code>). Task có priority cao hơn (<code>nice</code> âm) có <code>weight</code> lớn hơn → <code>vruntime</code> tăng chậm hơn → được chọn chạy nhiều hơn.</li>
+<li>Quản lý runqueue bằng <strong>Red-Black Tree</strong> (tự cân bằng, tìm <code>min_vruntime</code> ở node ngoài cùng bên trái trong O(1) nhờ cache con trỏ <code>rb_leftmost</code>, chèn/xóa O(log N)).</li>
+</ul>
+</li>
+<li><strong>EEVDF (Earliest Eligible Virtual Deadline First — mặc định từ Linux 6.6)</strong>:
+<ul>
+<li>Khắc phục nhược điểm của CFS (không phân biệt task cần độ trễ thấp với task chạy dài CPU-bound).</li>
+<li>Mỗi task có thêm <strong>virtual lag</strong> (mức độ &quot;thiệt thòi&quot; so với thời gian lẽ ra được chạy) và <strong>slice</strong> (độ dài lát chạy yêu cầu).</li>
+<li><strong>Eligible</strong>: task đủ điều kiện chạy khi <code>lag &gt;= 0</code> (<code>vruntime &lt;= avg_vruntime</code>). Trong các task eligible, EEVDF chọn task có <strong>virtual deadline</strong> (<code>vruntime + slice / weight</code>) <strong>nhỏ nhất</strong> (dùng augmented Red-Black Tree để tìm O(log N)). Task cần phản hồi nhanh có <code>slice</code> nhỏ → virtual deadline sớm → độ trễ giảm mạnh mà không cần hack <code>sysctl_sched_latency</code>.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Kiểm tra kernel dùng EEVDF hay CFS và các tham số scheduler
+uname -r
+cat /sys/kernel/debug/sched/features | tr ' ' '\n' | grep -E &quot;EEVDF|DELAY_DEBIT&quot;
+cat /proc/sched_debug | head -n 40   # Xem runqueue, vruntime, vdeadline từng CPU
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Hệ thống Embedded chạy đồng thời GUI/Web server, logging, và dịch vụ điều khiển nền: nâng cấp lên Linux 6.6+ (EEVDF) giúp giảm jitter cho luồng I/O/UI mà không cần đẩy tất cả lên <code>SCHED_FIFO</code>.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><code>vruntime</code> <strong>không phải</strong> thời gian thực tính bằng ns; chỉ có ý nghĩa so sánh tương đối trong cùng runqueue của 1 CPU.</li>
+<li>Các tham số tuning CFS cũ (<code>sched_min_granularity_ns</code>, <code>sched_wakeup_granularity_ns</code>) đã bị loại bỏ hoặc thay đổi ý nghĩa khi chuyển sang EEVDF (thay bằng <code>sched_base_slice_ns</code>).</li>
+</ul>
+<hr />
+<h2>2. Scheduling Policy: <code>SCHED_OTHER</code>, <code>SCHED_FIFO</code>, <code>SCHED_RR</code>, <code>SCHED_DEADLINE</code></h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<table>
+<thead>
+<tr>
+<th>Policy</th>
+<th>Class</th>
+<th>Priority</th>
+<th>Cơ chế lập lịch</th>
+<th>Khi nào bị nhường CPU?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SCHED_OTHER</code> (NORMAL)</td>
+<td>Fair (CFS/EEVDF)</td>
+<td>Static 0, Nice <code>-20..+19</code></td>
+<td>Công bằng theo <code>vruntime</code> / virtual deadline</td>
+<td>Hết slice, bị preempt bởi task khác, hoặc block I/O</td>
+</tr>
+<tr>
+<td><code>SCHED_FIFO</code></td>
+<td>Real-Time (RT)</td>
+<td>RT <code>1..99</code> (99 cao nhất)</td>
+<td>Không có time slice; chạy đến khi tự nhường</td>
+<td>Block I/O, <code>sched_yield()</code>, hoặc task RT ưu tiên <strong>cao hơn</strong> thức dậy</td>
+</tr>
+<tr>
+<td><code>SCHED_RR</code></td>
+<td>Real-Time (RT)</td>
+<td>RT <code>1..99</code></td>
+<td>Giống FIFO nhưng có quantum (mặc định 100ms trong <code>/proc/sys/kernel/sched_rr_timeslice_ms</code>)</td>
+<td>Như FIFO + hết quantum (xoay vòng với task <strong>cùng</strong> priority)</td>
+</tr>
+<tr>
+<td><code>SCHED_DEADLINE</code></td>
+<td>Deadline (EDF)</td>
+<td>Không dùng static prio</td>
+<td><strong>EDF + CBS</strong> (Constant Bandwidth Server) với 3 tham số: <code>runtime</code> ≤ <code>deadline</code> ≤ <code>period</code></td>
+<td>Hết <code>runtime</code> (bị throttle đến kỳ tiếp theo) hoặc có task deadline gần hơn</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>CBS (Constant Bandwidth Server)</strong> trong <code>SCHED_DEADLINE</code> đảm bảo <strong>temporal isolation</strong>: một task lỗi vòng lặp vô hạn cũng chỉ được dùng tối đa <code>runtime</code> trong mỗi <code>period</code>, không làm chết hệ thống như <code>SCHED_FIFO</code>. Kernel kiểm tra điều kiện chấp nhận (admission control): tổng băng thông <code>∑(runtime_i / period_i) &lt;= số_CPU * rt_runtime_ratio</code>.</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">#define _GNU_SOURCE
+#include &lt;pthread.h&gt;
+#include &lt;sched.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;sys/syscall.h&gt;
+#include &lt;unistd.h&gt;
+#include &lt;stdint.h&gt;
+
+// 1. Thiết lập SCHED_FIFO (prio 80) cho thread hiện tại
+int set_rt_fifo(int prio) {
+    struct sched_param sp = { .sched_priority = prio };
+    return pthread_setschedparam(pthread_self(), SCHED_FIFO, &amp;sp);
+}
+
+// 2. Thiết lập SCHED_DEADLINE qua syscall sched_setattr() (glibc chưa có wrapper trực tiếp)
+struct sched_attr {
+    uint32_t size, sched_policy;
+    uint64_t sched_flags;
+    int32_t  sched_nice;
+    uint32_t sched_priority;
+    uint64_t sched_runtime, sched_deadline, sched_period;
+};
+
+int set_deadline(uint64_t runtime_ns, uint64_t deadline_ns, uint64_t period_ns) {
+    struct sched_attr attr = {
+        .size           = sizeof(attr),
+        .sched_policy   = SCHED_DEADLINE,
+        .sched_runtime  = runtime_ns,   // vd: 2ms  (2000000)
+        .sched_deadline = deadline_ns,  // vd: 5ms  (5000000)
+        .sched_period   = period_ns,    // vd: 10ms (10000000)
+    };
+    return syscall(SYS_sched_setattr, 0, &amp;attr, 0);
+}
+</code></pre>
+<pre><code class="language-bash"># Đổi policy từ shell bằng chrt (cần quyền root hoặc CAP_SYS_NICE)
+chrt -f 80 ./motor_control_daemon      # Chạy SCHED_FIFO priority 80
+chrt -p &lt;PID&gt;                          # Kiểm tra policy và priority hiện tại
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><code>SCHED_FIFO</code>: Vòng điều khiển PID công nghiệp (1 kHz), thu thập frame CAN/EtherCAT, audio DSP.</li>
+<li><code>SCHED_DEADLINE</code>: Task định kỳ cần đảm bảo deadline toán học mà vẫn cách ly lỗi (ví dụ decoder video thời gian thực, sensor fusion chu kỳ cố định).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy RT Throttling</strong>: Mặc định Linux giới hạn toàn bộ task RT chỉ được chiếm tối đa 95% CPU mỗi giây (<code>/proc/sys/kernel/sched_rt_runtime_us = 950000</code>, <code>sched_rt_period_us = 1000000</code>) để tránh khóa chết shell SSH. Nếu thiết kế hard RT, task sẽ đột ngột bị khựng <strong>50 ms</strong> nếu vi phạm! Ghi <code>-1</code> vào <code>sched_rt_runtime_us</code> để tắt (chỉ làm khi đã kiểm soát chắc chắn CPU budget).</li>
+<li>Cần capability <code>CAP_SYS_NICE</code> hoặc giới hạn <code>RLIMIT_RTPRIO</code> (<code>/etc/security/limits.conf</code>), nếu không <code>pthread_setschedparam</code> trả về <code>EPERM</code>.</li>
+</ul>
+<hr />
+<h2>3. Priority, Nice, CPU Affinity, SMP, Multicore &amp; Load Balancing</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Priority trong Kernel</strong> (<code>task_struct-&gt;prio</code>, thang <code>0..139</code>, <strong>số càng nhỏ ưu tiên càng cao</strong>):
+<ul>
+<li><code>0..99</code>: Real-time tasks (<code>prio = 99 - rt_priority</code>). Do đó <code>SCHED_FIFO 99</code> có kernel prio = <code>0</code>.</li>
+<li><code>100..139</code>: Fair tasks (<code>prio = 120 + nice</code>), với <strong>Nice</strong> từ <code>-20</code> (ưu tiên cao nhất trong <code>SCHED_OTHER</code>, kernel prio <code>100</code>) đến <code>+19</code> (thấp nhất, kernel prio <code>139</code>). Mỗi bước <code>nice</code> chênh lệch ~10% thời gian CPU (weight nhân/chia <code>1.25</code>).</li>
+</ul>
+</li>
+<li><strong>SMP (Symmetric Multiprocessing) &amp; Multicore</strong>: Mọi nhân CPU dùng chung RAM và 1 bản kernel duy nhất, nhưng mỗi CPU có <strong>runqueue riêng (<code>struct rq</code>)</strong> để tránh tranh chấp khóa toàn cục.</li>
+<li><strong>Load Balancing</strong>: Định kỳ (hoặc khi 1 CPU rảnh - idle balancing), kernel di chuyển task giữa các <code>rq</code> dựa trên <strong>Scheduling Domains</strong> (SMT/HyperThread → Core cùng L2/L3 cache → NUMA node) để tối ưu <strong>cache locality</strong> và cân bằng tải. Với hệ thống ARM <strong>big.LITTLE / DynamIQ</strong>, kernel dùng <strong>EAS (Energy Aware Scheduling)</strong> và capacity-aware placement.</li>
+<li><strong>CPU Affinity</strong>: Mặt nạ bit (<code>cpu_set_t</code>) quy định tập CPU mà thread được phép chạy. Ghim thread vào 1 core cố định giúp giữ nóng L1/L2 cache và ngăn migration latency.</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">#define _GNU_SOURCE
+#include &lt;pthread.h&gt;
+#include &lt;sched.h&gt;
+
+void pin_current_thread_to_cpu(int cpu_id) {
+    cpu_set_t cpuset;
+    CPU_ZERO(&amp;cpuset);
+    CPU_SET(cpu_id, &amp;cpuset);
+    // Dùng sched_setaffinity(0, ...) cho thread/process hiện tại,
+    // hoặc pthread_setaffinity_np(pthread_self(), ...)
+    sched_setaffinity(0, sizeof(cpuset), &amp;cpuset);
+}
+</code></pre>
+<pre><code class="language-bash">nice -n -10 ./vision_pipeline         # Khởi chạy với nice -10
+renice -n 15 -p &lt;PID&gt;                 # Hạ ưu tiên tiến trình log đang chạy
+taskset -cp 2,3 &lt;PID&gt;                 # Ghim PID chỉ chạy trên CPU 2 và 3
+taskset -c 3 ./rt_app                 # Chạy trực tiếp trên CPU 3
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Trên SoC 4 lõi (ví dụ i.MX8MP, Raspberry Pi 4/5): ghim Ethernet RX IRQ + network parser vào CPU 1, vòng điều khiển RT vào CPU 2-3, toàn bộ OS/GUI/logging ở CPU 0.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li>Nếu dùng <code>SCHED_DEADLINE</code>, <strong>không thể</strong> đặt <code>sched_setaffinity</code> hẹp hơn tập CPU mặc định của <code>cpuset</code> cgroup (syscall trả về <code>EINVAL</code>); phải tạo <code>cpuset</code> partition riêng trong cgroup v2.</li>
+<li>Ghim quá nhiều task vào cùng 1 core làm vô hiệu hóa Load Balancing → gây nghẽn cục bộ trong khi core khác nhàn rỗi.</li>
+</ul>
+<hr />
+</details>
+<h2>4. Context Switching, Interrupt Latency &amp; Scheduling Latency</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Đường đi độ trễ từ lúc sự kiện phần cứng xảy ra đến khi code userspace thực thi:</p>
+<pre><code>[Hardware IRQ] ──(1)──► [ISR / Top Half] ──(2)──► [Wakeup RT Task] ──(3)──► [Context Switch] ──► [Userspace chạy]
+               ◄─ Interrupt Latency ─►            ◄────────── Scheduling Latency ───────────►
+</code></pre>
+<ul>
+<li><strong>Interrupt Latency</strong>: Thời gian từ lúc chân IRQ tích cực đến khi dòng lệnh đầu tiên của ISR thực thi. Bị kéo dài khi kernel tắt ngắt (<code>local_irq_disable()</code>, <code>spin_lock_irqsave()</code>), chế độ tiết kiệm điện sâu (C-states), hoặc SMI (System Management Interrupt trên x86).</li>
+<li><strong>Scheduling Latency</strong>: Thời gian từ lúc task chuyển sang trạng thái <code>TASK_RUNNING</code> (được đánh thức) đến khi thực sự chạy trên CPU. Bị kéo dài bởi non-preemptible critical sections (spinlock, RCU read-side, SoftIRQ dài) và chi phí chọn task.</li>
+<li><strong>Context Switching</strong>: Kernel lưu trạng thái CPU (thanh ghi đa dụng, <code>PC</code>, <code>SP</code>, FPU/NEON registers) của task cũ và nạp trạng thái task mới (<code>switch_to()</code>). Nếu đổi sang <strong>process khác</strong> (khác <code>mm_struct</code>), còn phải đổi Page Table base register (<code>TTBR0</code> trên ARM64 / <code>CR3</code> trên x86) → làm nguội <strong>TLB</strong> và <strong>L1/L2 Cache</strong> (chi phí gián tiếp lớn gấp nhiều lần chi phí trực tiếp ~1–5 µs).</li>
+</ul>
+<h3>Ví dụ minh họa — Đo Scheduling Latency bằng <code>cyclictest</code></h3>
+<pre><code class="language-bash"># Chạy cyclictest (gói rt-tests): 1 thread FIFO prio 80 ghim trên CPU 3,
+# chu kỳ 1000us, mlockall (-m), đo 100,000 vòng, đồng hồ CLOCK_MONOTONIC (-c 0)
+sudo cyclictest -t 1 -p 80 -a 3 -i 1000 -m -n -l 100000 -h 200 -q
+
+# Kết quả mẫu:
+# T: 0 ( 1421) P:80 I:1000 C:100000 Min:  3 Act:  6 Avg:  7 Max:  28 (us)
+</code></pre>
+<p>Kết hợp tạo tải giả (stress) song song để tìm <strong>Worst-Case Latency (Max)</strong>:</p>
+<pre><code class="language-bash">stress-ng --cpu 4 --io 2 --vm 1 --vm-bytes 128M --timeout 60s
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Đánh giá board Embedded Linux mới sau khi bring-up BSP: trước khi giao cho team điều khiển robot/PLC, kỹ sư BSP phải chạy <code>cyclictest</code> 24h dưới tải nặng (<code>hackbench</code>, <code>iperf3</code>, <code>dd</code>) để xác nhận <strong>Max Latency</strong> đạt SLA (ví dụ <code>&lt; 50 µs</code> trên <code>PREEMPT_RT</code>).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Không bao giờ tin <code>Avg</code> latency cho hệ thống Real-Time</strong>: chỉ <strong>Max latency</strong> mới quyết định hệ thống có lỡ deadline hay không.</li>
+<li>Quên gọi <code>mlockall(MCL_CURRENT | MCL_FUTURE)</code> trong ứng dụng RT sẽ gây <strong>Page Fault</strong> ngay trong vòng lặp RT → latency vọt lên hàng mili-giây!</li>
+</ul>
+<hr />
+<h2>5. <code>PREEMPT_RT</code>, Tickless Kernel &amp; CPU Isolation</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong><code>PREEMPT_RT</code> (Real-Time Linux — đã chính thức merge vào mainline Linux 6.12)</strong>: Biến Linux từ general-purpose thành <strong>hard real-time OS</strong> có độ trễ xác định (bounded latency ~15–50 µs):
+<ol>
+<li><strong>Threaded IRQs</strong>: Hầu hết trình phục vụ ngắt phần cứng chạy như một kernel thread (<code>irq/XX-dev</code>) có thể lập lịch và ưu tiên hóa, tránh ngắt thấp làm trễ task RT cao. (Chỉ <code>IRQF_NO_THREAD</code> như timer cơ bản chạy ở hardirq).</li>
+<li><strong>Sleeping Spinlocks (<code>rt_mutex</code>)</strong>: Chuyển <code>spinlock_t</code> thông thường thành khóa có thể ngủ và bị preempt (<code>rt_mutex</code>). Chỉ <code>raw_spinlock_t</code> (cho phần siêu lõi như scheduler) mới thực sự busy-wait + tắt preemption.</li>
+<li><strong>Priority Inheritance (PI)</strong>: Tích hợp sẵn vào <code>rt_mutex</code> (và <code>PTHREAD_PRIO_INHERIT</code> ở userspace). Nếu task ưu tiên thấp giữ lock khiến task ưu tiên cao phải chờ, task thấp tạm thời thừa hưởng ưu tiên cao để thoát critical section nhanh nhất → triệt tiêu <strong>Priority Inversion</strong> không giới hạn.</li>
+</ol>
+</li>
+<li><strong>Tickless Kernel (Dynamic Ticks)</strong>:
+<ul>
+<li>Truyền thống: timer tick (100/250/1000 Hz) bắn liên tục trên mọi CPU, làm gián đoạn ứng dụng và tốn điện.</li>
+<li><strong><code>CONFIG_NO_HZ_IDLE</code></strong>: Tắt timer tick khi CPU ở trạng thái idle (tiết kiệm pin cho thiết bị nhúng/di động).</li>
+<li><strong><code>CONFIG_NO_HZ_FULL</code></strong>: Tắt timer tick <strong>ngay cả khi CPU đang chạy</strong> (điều kiện: chỉ có duy nhất <strong>1 task runnable</strong> trên CPU đó). Bắt buộc cho workload RT siêu nhạy jitter (còn gọi là adaptive-ticks).</li>
+</ul>
+</li>
+<li><strong>CPU Isolation</strong>: Cô lập hoàn toàn một hoặc vài core (ví dụ CPU 2, 3) dành riêng cho RT app, đẩy mọi nhiễu OS (scheduler, timer tick, RCU callbacks, IRQ) sang housekeeping core (CPU 0, 1):
+<ul>
+<li><code>isolcpus=managed_irq,domain,2,3</code>: Tách CPU 2, 3 khỏi SMP load balancer và managed IRQs.</li>
+<li><code>nohz_full=2,3</code>: Kích hoạt tickless khi đang chạy trên CPU 2, 3.</li>
+<li><code>rcu_nocbs=2,3</code>: Offload các RCU callbacks sang kernel thread chạy ở CPU khác.</li>
+<li><strong>IRQ Affinity</strong>: Chuyển toàn bộ ngắt thiết bị ra khỏi core cô lập qua <code>/proc/irq/&lt;IRQ&gt;/smp_affinity_list</code>.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># 1. Tham số kernel command line (trong U-Boot bootargs hoặc GRUB)
+# Cô lập CPU 2,3; tắt C-states sâu để tránh wakeup latency
+isolcpus=managed_irq,domain,2,3 nohz_full=2,3 rcu_nocbs=2,3 irqaffinity=0,1 processor.max_cstate=1 idle=poll
+
+# 2. Kiểm tra và ép IRQ thủ công về CPU 0-1 tại runtime
+cat /proc/interrupts
+echo 0-1 | sudo tee /proc/irq/42/smp_affinity_list
+</code></pre>
+<pre><code class="language-c">// Mẫu khởi tạo chuẩn cho ứng dụng Real-Time trên Linux
+#include &lt;sys/mman.h&gt;
+#include &lt;pthread.h&gt;
+#include &lt;string.h&gt;
+
+void rt_init_process(void) {
+    // 1. Khóa toàn bộ RAM, cấm swap/demand paging trong lúc chạy
+    mlockall(MCL_CURRENT | MCL_FUTURE);
+
+    // 2. Pre-fault stack để cấp phát sẵn physical pages
+    unsigned char dummy_stack[128 * 1024];
+    memset(dummy_stack, 0, sizeof(dummy_stack));
+
+    // 3. Dùng mutex hỗ trợ Priority Inheritance
+    pthread_mutexattr_t attr;
+    pthread_mutex_t mtx;
+    pthread_mutexattr_init(&amp;attr);
+    pthread_mutexattr_setprotocol(&amp;attr, PTHREAD_PRIO_INHERIT);
+    pthread_mutex_init(&amp;mtx, &amp;attr);
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Bộ điều khiển cánh tay robot 6 trục (EtherCAT 2–4 kHz), trạm phát sóng 5G RAN (O-RAN DU), hệ thống ADAS ô tô chạy Linux <code>PREEMPT_RT</code> + CPU Isolation.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><code>PREEMPT_RT</code> <strong>không làm tăng tốc độ (throughput)</strong>; ngược lại, overhead của threaded IRQ và <code>rt_mutex</code> làm giảm throughput ~5–15% để đánh đổi lấy <strong>tính xác định (determinism)</strong>.</li>
+<li>Với kernel hiện đại, <code>isolcpus</code> đang dần được khuyến nghị thay thế bằng <strong>cgroup v2 <code>cpuset.cpus.partition=isolated</code></strong> để cô lập động mà không cần reboot.</li>
+<li>Đừng quên tắt <strong>CPU frequency scaling</strong> (chọn governor <code>performance</code> qua <code>/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor</code>) và kiểm tra nhiệt độ throttling khi benchmark RT.</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ol>
+<li><strong>Truy tìm nguồn gốc latency spike bằng <code>ftrace</code> + <code>hwlatdetect</code></strong>:
+<ul>
+<li>Nếu <code>cyclictest</code> vẫn có đỉnh &gt; 100 µs dù đã bật <code>PREEMPT_RT</code> + isolation, hãy dùng <code>cyclictest --breaktrace=100</code> để tự động dừng <code>ftrace</code> ngay tại khoảnh khắc vượt ngưỡng và đọc <code>/sys/kernel/tracing/trace</code>.</li>
+<li>Dùng <code>hwlatdetect</code> để tách lỗi <strong>phần cứng/firmware</strong> (SMI trên x86, Secure Monitor Call / PSCI / DRAM refresh / bus contention trên ARM) khỏi lỗi Linux kernel.</li>
+</ul>
+</li>
+<li><strong>Tránh <code>malloc()</code> và <code>printf()</code> trong RT loop</strong>:
+<ul>
+<li><code>malloc()</code> gọi <code>brk()</code>/<code>mmap()</code> và tranh chấp arena lock nội bộ của glibc; <code>printf()</code> gọi <code>write()</code> vào terminal/disk gây block. Hãy cấp phát sẵn memory pool lúc khởi động và dùng <strong>lock-free ring buffer</strong> đẩy log sang một thread <code>SCHED_OTHER</code> chạy ở housekeeping core.</li>
+</ul>
+</li>
+<li><strong>DMA &amp; Cache Interference trên SoC nhúng</strong>:
+<ul>
+<li>Ngay cả khi cô lập hoàn toàn CPU 3, một core khác (CPU 0) chạy nén video hoặc GPU/DMA đọc ghi nặng vẫn chia sẻ <strong>L3 Cache</strong> và <strong>DDR Memory Controller</strong>, có thể gây kéo dài WCET (Worst-Case Execution Time) lên 2–5x. Trên phần cứng hỗ trợ, kết hợp <strong>Cache Partitioning</strong> (Intel CAT / ARM MPAM) hoặc đặt code/data RT vào <strong>TCM/OCRAM</strong> nội bộ.</li>
+</ul>
+</li>
+</ol>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li><strong>EEVDF so với CFS</strong>: Điểm hạn chế cốt lõi nào của CFS được EEVDF giải quyết bằng khái niệm <em>eligible</em> và <em>virtual deadline</em>?</li>
+<li><strong>An toàn hệ thống RT</strong>: Vì sao một vòng lặp <code>while(1);</code> trong <code>SCHED_FIFO</code> có thể làm treo hoàn toàn thiết bị (nếu tắt RT throttling), còn trong <code>SCHED_DEADLINE</code> thì không?</li>
+<li><strong><code>PREEMPT_RT</code> nội tại</strong>: Kể tên 3 thay đổi kiến trúc lớn nhất của <code>PREEMPT_RT</code> so với kernel tiêu chuẩn và giải thích tại sao spinlock thường không được giữ quá lâu ở kernel thường nhưng vẫn phải tránh giữ <code>raw_spinlock_t</code> trong <code>PREEMPT_RT</code>.</li>
+<li><strong>Thực chiến tối ưu</strong>: Bạn đo <code>cyclictest</code> trên CPU 3 thấy <code>Avg = 8 us</code> nhưng <code>Max = 1400 us</code> xuất hiện rải rác. Liệt kê 4 nguyên nhân phổ biến nhất cần kiểm tra trước tiên.</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Cơ chế bên trong kernel</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../05-real-time-linux/README.html">← 04.05</a> · <a href="../07-dong-thoi-va-khoa/README.html">04.07 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

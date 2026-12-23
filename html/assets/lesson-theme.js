@@ -48,7 +48,8 @@
     'Bai_36_Container_Namespace_Cgroups_v2_Full.html',
     'Bai_37_Virtualization_Thiet_ke_tai_nguyen.html',
     'Bai_38_Build_Linux_Kernel_QEMU_Day_Du.html',
-    'Bai_39_Thiet_ke_va_xu_ly_su_co_Senior.html'
+    'Bai_39_Thiet_ke_va_xu_ly_su_co_Senior.html',
+    'Bai_40_Do_an_tong_hop.html'
   ];
   const currentFile = decodeURIComponent(location.pathname.split('/').pop());
   const currentIndex = lessonFiles.indexOf(currentFile);
@@ -58,7 +59,7 @@
 
   const home = document.createElement('a');
   home.className = 'lesson-home';
-  home.href = 'index.html';
+  home.href = 'interactive.html';
   home.textContent = '← Tất cả bài học';
   home.setAttribute('aria-label', 'Trở về mục lục tất cả bài học');
   navigation.appendChild(home);

@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>08.08 · Backup, recovery và quản lý thay đổi</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>08.08 · Backup, recovery và quản lý thay đổi</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Quản trị hệ thống và SRE</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../07-observability/README.html">← 08.07</a> · <a href="../09-container-cgroups/README.html">08.09 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L30</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Backup thành công thì mất tối đa bao nhiêu dữ liệu?</h2>
+<p><img src="diagrams/30.drawio.svg" alt="Bản tốt lúc 08h → Sự cố lúc 11h → Có thể mất 3 giờ" /></p>
+<p><strong>Cơ chế.</strong> Nếu chỉ phục hồi được trạng thái lúc 08h và không có nhật ký để phát lại, mọi thay đổi sau đó có nguy cơ mất. Thời gian dựng lại là đại lượng khác.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Nếu dịch vụ hoạt động lại lúc 11h40, thời gian gián đoạn là 40 phút. Với RPO 1 giờ và RTO 60 phút, lần diễn tập đạt mục tiêu thời gian nhưng vượt cửa sổ mất dữ liệu.</p>
+<p><a href="diagrams/30.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../09-projects/02-do-an-tong-hop/README.html">Liên hệ bài 40 — Đồ án tổng hợp và bảo vệ quyết định kỹ thuật</a></p>
+<h2>Mục tiêu: khi máy hỏng, bạn lấy lại dịch vụ bằng cách nào?</h2>
+<p>Giả sử dịch vụ nhận đơn hàng vẫn trả lời bình thường vào buổi sáng. Buổi chiều, một thay đổi cấu hình làm dịch vụ không khởi động; hoặc một thao tác nhầm xóa bảng đơn hàng. Cài lại chương trình có thể giải quyết tình huống đầu, nhưng không tự tạo lại dữ liệu đã mất trong tình huống sau. Bài này nối dữ liệu, bản sao và quy trình thay đổi thành một đường phục hồi có thể kiểm chứng.</p>
+<p>Sau bài này, bạn cần xác định phạm vi bản sao, chọn điểm dữ liệu có thể phục hồi, khôi phục vào đích độc lập, kiểm tra dữ liệu và dịch vụ, đo phần mất dữ liệu/thời gian phục hồi, viết kế hoạch quay lại một phiên bản trước. Cần nền tảng bài 13, 22, 29; mỗi thuật ngữ quan trọng vẫn được nhắc tại đây. Lab bắt buộc chỉ dùng Bash, Python 3 và công cụ GNU <code>tar</code>, <code>sha256sum</code>, <code>diff</code> với dữ liệu giả trong thư mục riêng. Lab PostgreSQL là nhánh tùy chọn trên máy thử nghiệm đã chuẩn bị database riêng.</p>
+<h2>1. Bản sao, khôi phục và quay lại phiên bản khác nhau thế nào?</h2>
+<p><strong>File — tệp</strong> chứa dữ liệu có tên trong hệ thống lưu trữ; ví dụ <code>orders.txt</code> lưu danh sách đơn. <strong>Directory — thư mục</strong> tổ chức các tên tệp, như <code>source/</code>. <strong>Ứng dụng</strong> là chương trình dùng dữ liệu để thực hiện công việc; <strong>service — dịch vụ</strong> là chương trình cung cấp chức năng đang hoạt động, như nhận yêu cầu đặt hàng. Khôi phục một tệp và khôi phục cả dịch vụ là hai phạm vi khác nhau.</p>
+<p><strong>Backup — bản sao lưu</strong> giữ dữ liệu để có thể lấy lại sau mất mát hoặc hỏng. Phải nói bản sao của cái gì, tại thời điểm nào, lưu ở đâu, ai có thể đọc/xóa nó. <strong>Restore — thao tác khôi phục</strong> dựng lại dữ liệu từ bản sao vào một đích. <strong>Recovery — phục hồi khả năng hoạt động</strong> rộng hơn: có thể gồm dựng máy, lấy khóa, restore, cấu hình, khởi động và xác nhận chức năng nghiệp vụ.</p>
+<p><strong>Rollback — quay lại trạng thái trước một thay đổi</strong> là quy trình đưa những thành phần được chỉ định về phiên bản/trạng thái trước. <strong>Release — phiên bản phát hành</strong> là bộ phần mềm và cấu hình đưa vào sử dụng. Nếu release mới chỉ sai cấu hình, rollback cấu hình có thể đủ. Nếu release mới đã đổi dữ liệu, thay file chương trình cũ chưa chắc đọc được dữ liệu mới.</p>
+<pre><code class="language-text">Dữ liệu nguồn tại điểm A ── tạo bản sao ──&gt; kho bản sao + thông tin điểm A
+                                                |
+                                                v
+                                    restore vào đích độc lập
+                                                |
+                                                v
+                             kiểm tra dữ liệu + cấu hình + phụ thuộc
+                                                |
+                                                v
+                               chạy dịch vụ và kiểm tra nghiệp vụ
+</code></pre>
+<p>Đọc từ hàng đầu xuống: bản sao là đầu vào cho restore; restore là một bước trong recovery. Mũi tên cuối đòi hỏi chương trình thực sự đọc được dữ liệu đúng. Ví dụ <code>tar</code> giải nén thành công nhưng thiếu mật khẩu kết nối database thì dịch vụ vẫn chưa phục hồi.</p>
+<p><strong>Dependency — thành phần phụ thuộc</strong> là thứ dịch vụ cần để hoạt động, chẳng hạn database, <strong>DNS — cơ chế tra cứu tên máy/thông tin tên miền</strong> — hoặc <strong>chứng thư — dữ liệu gắn danh tính máy với khóa công khai để bên kết nối xác minh</strong>. DNS giúp tìm địa chỉ từ tên; chứng thư có thể cần để client chấp nhận kết nối <strong>HTTPS — trao đổi web HTTP qua TLS</strong>. HTTP quy định yêu cầu/phản hồi web; TLS bảo vệ kết nối bằng cơ chế mã hóa và xác minh danh tính theo cấu hình. <strong>Database — cơ sở dữ liệu</strong> tổ chức dữ liệu và điều khiển truy cập/cập nhật, ví dụ bảng đơn hàng trong PostgreSQL. Vì vậy danh sách phục hồi phải chứa phần mềm, cấu hình, dữ liệu, thông tin kết nối và các phụ thuộc cần thiết; đừng chỉ liệt kê thư mục chứa chương trình.</p>
+<h2>2. Chấp nhận mất bao nhiêu dữ liệu và dừng bao lâu?</h2>
+<p><strong>RPO — Recovery Point Objective</strong>, mục tiêu điểm phục hồi, là mức mất dữ liệu theo thời gian mà nghiệp vụ chấp nhận. <strong>RTO — Recovery Time Objective</strong>, mục tiêu thời gian phục hồi, là khoảng dừng cho phép trước khi chức năng đã định hoạt động trở lại. Hai mục tiêu này là yêu cầu, không phải số liệu tự có từ lịch backup.</p>
+<p>Ví dụ minh họa: sự cố lúc 10:00, điểm dữ liệu mới nhất có thể phục hồi là 09:45; phần dữ liệu sau điểm đó không có trong đường phục hồi đang dùng. Khoảng cách điểm dữ liệu là 15 phút. Nếu mục tiêu RPO là 5 phút thì không đạt, dù <strong>job backup — một lần chạy tác vụ sao lưu</strong> gần nhất đã báo thành công. Nếu dịch vụ hoạt động đúng trở lại lúc 10:40 và mốc bắt đầu tính là 10:00, thời gian gián đoạn là 40 phút; với RTO 30 phút thì cũng không đạt.</p>
+<pre><code class="language-text">09:45                    10:00                       10:40
+điểm dữ liệu phục hồi     sự cố                       dịch vụ dùng được
+  |&lt;-- 15 phút dữ liệu --&gt;|&lt;---- 40 phút phục hồi ----&gt;|
+</code></pre>
+<p>Mũi tên trái nói phần thời gian dữ liệu không được phục hồi; mũi tên phải nói thời gian dịch vụ mất khả năng sử dụng. Phải thống nhất mốc đo: từ sự cố hay từ lúc tuyên bố sự cố, phục hồi toàn dịch vụ hay một chức năng tối thiểu. Trong bài dùng từ sự cố đến chức năng đã định phục hồi; nếu lab chỉ đo restore, hãy gọi đúng là thời gian restore.</p>
+<p><strong>Recovery point — điểm phục hồi</strong> là trạng thái dữ liệu mà bộ bản sao và nhật ký đủ điều kiện dựng lại. Lịch backup mỗi 5 phút chưa chắc đảm bảo RPO 5 phút: một lần lỗi, dữ liệu chưa nhất quán hoặc bản sao chưa đến kho độc lập đều có thể làm điểm dùng được cũ hơn. Tự kiểm tra bằng diễn tập chọn bản sao, dựng lại và xác định bản ghi cuối thực sự có mặt.</p>
+<h2>3. Vì sao copy các file đang chạy có thể tạo bản sao sai?</h2>
+<p><strong>Filesystem — hệ thống tệp</strong> tổ chức tên, nội dung và thông tin tệp trên lưu trữ; nó không tự biết “đơn hàng phải khớp số dư” của ứng dụng. <strong>Transaction — giao dịch</strong> là nhóm cập nhật được database quản lý như một đơn vị theo các tính chất mà hệ đó cung cấp. Ví dụ giảm hàng tồn và ghi đơn cần được xử lý nhất quán theo nghiệp vụ.</p>
+<p>Một ứng dụng cập nhật hai file: <code>orders.txt</code> rồi <code>stock.txt</code>. Nếu copy file thứ nhất trước cập nhật và file thứ hai sau cập nhật, bản sao có thể chứa trạng thái chưa từng cùng tồn tại. Copy từng file đều thành công vẫn không chứng minh bộ dữ liệu đúng.</p>
+<p><strong>Snapshot — ảnh chụp trạng thái</strong> ghi nhận một điểm của lớp lưu trữ theo cơ chế sản phẩm. <strong>Crash-consistent — nhất quán như sau sự cố mất điện</strong> chỉ cho ứng dụng một trạng thái tương tự lúc bị dừng đột ngột; ứng dụng có thể cần chạy cơ chế phục hồi riêng. <strong>Application-consistent — nhất quán theo ứng dụng</strong> sử dụng giao thức backup hoặc phối hợp với ứng dụng để tạo bộ dữ liệu hợp lệ. Snapshot nhiều volume cần phối hợp nếu dữ liệu trải trên nhiều nơi; chụp từng volume ở thời điểm khác nhau không tự có tính nhất quán chung.</p>
+<p>Với dữ liệu tĩnh, không ai ghi trong suốt lúc lập manifest và đóng gói, lab <code>tar</code> dưới đây có phạm vi rõ. Với database đang chạy, dùng phương pháp được database hỗ trợ. PostgreSQL mô tả các điều kiện riêng của backup cấp filesystem, gồm dừng server hoặc snapshot nhất quán đầy đủ theo phương án hỗ trợ; không lấy việc <code>cp</code> hoàn tất làm chứng cứ backup hợp lệ. <a href="https://www.postgresql.org/docs/current/backup-file.html">PostgreSQL: backup cấp filesystem</a>.</p>
+<p><strong>Giới hạn của việc tạm dừng ghi:</strong> phải biết tất cả bên ghi, kể cả tác vụ chạy nền và dịch vụ khác. Dừng một giao diện web chưa chứng minh database hết cập nhật. Kiểm tra quy trình ứng dụng, và xác nhận phục hồi trên đích thử nghiệm thay vì đoán từ tên phương pháp.</p>
+<h2>4. Full, incremental và retention ảnh hưởng đường phục hồi thế nào?</h2>
+<p><strong>Full backup — bản sao đầy đủ</strong> chứa toàn bộ phạm vi dữ liệu đã chọn tại điểm đó. <strong>Incremental backup — bản sao gia tăng</strong> ghi phần thay đổi theo mốc/bản trước mà công cụ quy định. <strong>Differential backup — bản sao chênh lệch từ bản đầy đủ</strong> thường chứa thay đổi từ full gần nhất. Các sản phẩm có thể tổ chức lưu trữ bên trong khác nhau; phải đọc cách phục hồi của đúng công cụ.</p>
+<p>Ví dụ mô hình chuỗi đơn giản:</p>
+<pre><code class="language-text">Full thứ Hai → incremental thứ Ba → incremental thứ Tư → điểm thứ Tư
+</code></pre>
+<p>Muốn dựng điểm thứ Tư trong mô hình này cần full và các mắt xích liên quan. Mất mắt xích thứ Ba có thể làm điểm thứ Tư không dùng được, dù file thứ Tư còn nguyên. Bản gia tăng nhỏ hơn không có nghĩa phục hồi nhanh hơn; phải tính việc lấy và áp dụng đủ chuỗi. GNU <code>tar</code> có cơ chế gia tăng riêng với file trạng thái và cách extract riêng; lab này dùng full thường, không trộn các archive gia tăng như những file tar độc lập. <a href="https://www.gnu.org/software/tar/manual/html_node/Incremental-Dumps.html">GNU tar: backup gia tăng</a>.</p>
+<p><strong>Retention — thời hạn/chính sách giữ bản sao</strong> quy định giữ những điểm nào và xóa khi nào. Nếu dữ liệu hỏng âm thầm từ đầu tháng nhưng cuối tháng mới phát hiện, chỉ giữ bảy ngày có thể còn toàn bản đã hỏng. Ngoài lịch sử cần giữ, tính cả lượng dữ liệu mới/thay đổi mỗi ngày, dung lượng kho và quy định lưu giữ của nghiệp vụ áp dụng; số ngày giữ phải phù hợp với các điều kiện ấy. Khi xóa cần giữ nguyên phụ thuộc phục hồi, không xóa full chỉ vì incremental mới hơn vẫn tồn tại.</p>
+<p><strong>Failure domain — phạm vi có thể hỏng cùng nhau</strong> là nhóm tài nguyên cùng chịu một sự cố: một ổ, một máy, một tài khoản quản trị hoặc một vùng hạ tầng. <strong>Replication — sao chép liên tục giữa các nơi</strong> giúp giảm gián đoạn một số lỗi, nhưng xóa nhầm có thể được sao chép sang máy kia. <strong>RAID — ghép nhiều ổ theo cơ chế phân bố/dự phòng</strong> có thể giữ hệ hoạt động khi một số ổ hỏng; nó không tự giữ lịch sử trước khi người dùng xóa dữ liệu.</p>
+<p>Do đó cần bản sao ngoài phạm vi hỏng muốn chống, đủ lịch sử và đủ kiểm soát truy cập. Snapshot cùng máy hữu ích để quay nhanh trước thay đổi, nhưng mất máy có thể mất cả snapshot. Một kho khác mà cùng quyền quản trị có thể vẫn bị xóa bởi cùng tài khoản bị chiếm; hãy thiết kế quyền xóa và cơ chế bảo vệ theo công cụ, rồi diễn tập cả việc truy xuất bản sao.</p>
+<p><strong>Encryption — mã hóa</strong> biến dữ liệu thành dạng cần khóa để đọc. <strong>Key — khóa giải mã</strong> là thông tin cho phép lấy lại nội dung; mất khóa có thể khiến bản sao còn đủ byte nhưng không dùng được. Kế hoạch phải nêu nơi lấy khóa, quyền lấy và quy trình kiểm tra. Không đặt khóa chỉ trong chính máy cần phục hồi.</p>
+<h2>5. Lab bắt buộc: tạo bản sao và restore vào nơi riêng</h2>
+<h3>5.1. Tạo môi trường không đè dữ liệu cũ</h3>
+<p><strong>Shell — trình nhận lệnh</strong> như Bash chạy các công cụ; <strong>archive — tệp đóng gói</strong> chứa nhiều tệp và thông tin liên quan. <code>tar</code> đóng gói; <code>gzip</code> nén để giảm kích thước. Đuôi <code>.tar.gz</code> là quy ước tên, không tự chứng minh định dạng hay bản sao hợp lệ.</p>
+<p>Chạy các khối trong <strong>cùng phiên Bash</strong>, với dữ liệu tự tạo. <code>mktemp -d</code> tạo thư mục mới có tên riêng; không dùng nguồn thật. Không cần <code>sudo</code> — chạy lệnh với quyền quản trị — trong lab này.</p>
+<pre><code class="language-bash">lab_recovery=$(mktemp -d &quot;${TMPDIR:-/tmp}/linux-recovery.XXXXXX&quot;)
+printf 'Thu muc lab: %s\n' &quot;$lab_recovery&quot;
+cd &quot;$lab_recovery&quot; || exit 1
+mkdir source
+printf 'order-001\n' &gt; source/orders.txt
+printf 'release=1\n' &gt; source/config.txt
+(cd source &amp;&amp; sha256sum config.txt orders.txt) &gt; manifest.sha256
+tar -czf backup.tar.gz -C source .
+tar -tzf backup.tar.gz
+</code></pre>
+<p><code>$lab_recovery</code> giữ đường dẫn lab; <code>cd ... || exit 1</code> không tiếp tục nếu đổi thư mục lỗi. <code>&gt;</code> ghi file của lab, ghi đè nếu đã có tên đó; thư mục mới tránh ảnh hưởng lần trước. <code>tar -c</code> tạo, <code>-z</code> nén gzip, <code>-f</code> chọn archive; <code>-C source</code> đổi nơi đọc nguồn trước khi lấy <code>.</code>. Archive và manifest nằm ngoài nguồn nên không tự chui vào bản sao. <code>-t</code> liệt kê, chưa khôi phục.</p>
+<p><strong>Checksum — giá trị kiểm tra nội dung</strong> được tính từ byte. <code>sha256sum</code> dùng SHA-256 để tạo dấu kiểm tra; <strong>manifest — danh sách mô tả</strong> ở đây ghi checksum và tên hai tệp cần đối chiếu. Nguồn phải giữ tĩnh từ lúc tính checksum đến lúc đóng gói. Tên fixture cố định, không có ký tự xuống dòng; với tên bất kỳ, phải dùng định dạng tên và quy trình kiểm chứng mà công cụ hỗ trợ, không tùy tiện ghép dòng bằng shell.</p>
+<p>Đầu ra liệt kê <strong>minh họa</strong> gồm <code>./</code>, <code>./config.txt</code>, <code>./orders.txt</code>; thứ tự có thể khác. File tồn tại và <code>tar -t</code> đọc được mới cho biết archive có thể đọc/liệt kê, chưa chứng minh nội dung đúng hay dịch vụ hoạt động.</p>
+<h3>5.2. Khôi phục và đối chiếu</h3>
+<pre><code class="language-bash">mkdir restore
+python3 - &lt;&lt;'PY'
+import subprocess
+import time
+start = time.monotonic()
+subprocess.run(['tar', '-xzf', 'backup.tar.gz', '-C', 'restore'], check=True)
+subprocess.run(['sha256sum', '-c', '../manifest.sha256'], cwd='restore', check=True)
+subprocess.run(['diff', '-r', 'source', 'restore'], check=True)
+print('restore_va_kiem_tra_giay=%.6f' % (time.monotonic() - start))
+PY
+cat restore/orders.txt
+cat restore/config.txt
+</code></pre>
+<p><code>tar -x</code> extract — lấy nội dung ra — vào thư mục đích mới. Chỉ dùng archive do chính lab tạo; nội dung và đường dẫn trong archive khác cần được kiểm tra trước khi extract vào nơi có dữ liệu. Python dùng <strong>monotonic clock — đồng hồ đo khoảng không nhảy khi chỉnh ngày giờ</strong> để đo giải nén và kiểm tra. <code>check=True</code> làm dừng nếu một lệnh báo lỗi; không in thời gian “thành công” sau một bước thất bại.</p>
+<p>Cách đọc kết quả:</p>
+<ul>
+<li><code>config.txt: OK</code> và <code>orders.txt: OK</code>: hai checksum khớp manifest; đây là điều cần nhìn, không chỉ mã thoát của <code>tar</code>.</li>
+<li><code>diff -r</code> không in gì và thành công: nội dung/cấu trúc được <code>diff</code> so ở hai cây không có khác biệt. Lệnh này không xác nhận mọi metadata như quyền, chủ sở hữu hoặc ACL đã khớp.</li>
+<li><code>restore_va_kiem_tra_giay=...</code>: thời gian đoạn lab đã ghi; không phải RTO của dịch vụ gồm dựng máy, khóa, mạng và nghiệp vụ.</li>
+<li><code>cat</code> cho thấy <code>order-001</code>, <code>release=1</code>: kiểm tra ý nghĩa fixture. Với ứng dụng thật cần truy vấn/đọc qua ứng dụng và kiểm tra các bất biến nghiệp vụ.</li>
+</ul>
+<p><strong>Metadata — thông tin mô tả tệp</strong>, ví dụ quyền/chủ sở hữu/thời gian, có thể cần để ứng dụng hoạt động. <strong>ACL — danh sách quyền bổ sung</strong> và <strong>extended attributes — thuộc tính mở rộng</strong> có thể chứa thông tin quan trọng; archive mặc định và quyền người restore không tự bảo toàn tất cả trên mọi hệ. Nếu dữ liệu thật cần chúng, chọn tùy chọn công cụ, filesystem đích và kiểm tra sau restore phù hợp. Lab chỉ cam kết kiểm tra hai nội dung fixture.</p>
+<p>Checksum tự tính không tự chứng minh bản sao có nguồn đáng tin: ai thay được cả archive và manifest có thể thay cả hai. Lưu/kiểm soát manifest theo yêu cầu chống sửa dữ liệu; với mục tiêu lab, nó dùng để phát hiện khác nội dung, không đóng vai trò chữ ký xác thực.</p>
+<h3>5.3. Tạo dữ liệu sau backup và thấy điểm phục hồi</h3>
+<pre><code class="language-bash">printf 'order-002\n' &gt;&gt; source/orders.txt
+mkdir restore_after
+tar -xzf backup.tar.gz -C restore_after
+printf 'Nguon hien tai:\n'
+cat source/orders.txt
+printf 'Ban phuc hoi:\n'
+cat restore_after/orders.txt
+if diff -r source restore_after; then
+    printf 'Khong thay khac biet: kiem tra lai buoc tao order-002\n'
+else
+    lab_diff_status=$?
+    printf 'diff status=%s\n' &quot;$lab_diff_status&quot;
+fi
+</code></pre>
+<p><code>&gt;&gt;</code> thêm dòng vào nguồn. Nguồn có hai đơn, bản phục hồi có một đơn vì archive không chứa cập nhật sau điểm backup. <code>diff</code> status 1 là có khác biệt, phù hợp thí nghiệm; status 2 là lỗi đọc/so sánh cần xử lý. Đừng coi mọi mã khác 0 là cùng một loại thất bại.</p>
+<p>Đây là mô phỏng mất một bản ghi sau điểm sao lưu; chưa đo RPO theo phút vì fixture không chứa thời điểm ghi đáng tin. Để đo trên ứng dụng thử, ghi mốc sự cố và mốc giao dịch cuối được phục hồi, kiểm tra khoảng cách và so với mục tiêu đã đặt.</p>
+<h3>5.4. Chủ động làm hỏng đích thử và phát hiện</h3>
+<pre><code class="language-bash">printf 'noi dung sai\n' &gt; restore/config.txt
+if (cd restore &amp;&amp; sha256sum -c ../manifest.sha256); then
+    printf 'Bat ngo: kiem tra lai file da sua\n'
+else
+    printf 'Da phat hien checksum khong khop; chua chap nhan ban restore nay\n'
+fi
+</code></pre>
+<p>Một dòng <code>FAILED</code> cho <code>config.txt</code> là dấu phát hiện đúng; <code>orders.txt</code> vẫn có thể <code>OK</code>. Điều này cho thấy bản phục hồi phải được kiểm tra trước khi đưa vào sử dụng. Cách chữa lab là tạo <strong>đích mới</strong> rồi extract lại archive gốc và chạy đủ phép kiểm tra; không chỉnh checksum để ép hiện <code>OK</code>.</p>
+<p>Giữ thư mục để nộp kết quả. Sau khi không cần nữa, kiểm tra đường dẫn in ở bước đầu rồi xóa <strong>đúng thư mục lab ấy</strong> bằng công cụ bạn quen dùng; không có bước tự động xóa nguồn thật trong bài.</p>
+<h2>6. Nhánh database: vì sao pg_dump khác tar một thư mục?</h2>
+<h3>6.1. Chọn phương pháp theo mục tiêu</h3>
+<p><strong>Logical backup — sao lưu mức logic</strong> xuất các cấu trúc và dữ liệu theo giao diện database, ví dụ câu lệnh tạo bảng và các hàng. <strong>Physical backup — sao lưu mức vật lý</strong> giữ bộ dữ liệu ở dạng lưu trữ của database theo giao thức được hỗ trợ. Hai cách có phạm vi, yêu cầu phiên bản và đường phục hồi khác nhau.</p>
+<p><strong>SQL — ngôn ngữ truy vấn/cập nhật dữ liệu quan hệ</strong> cho phép đọc và sửa bảng. <strong>Schema — cấu trúc dữ liệu</strong> ở đây là định nghĩa bảng/cột/ràng buộc của ứng dụng; trong PostgreSQL từ schema còn chỉ không gian tên chứa các đối tượng. Khi viết kế hoạch phải nói nghĩa đang dùng.</p>
+<p>PostgreSQL cung cấp <code>pg_dump</code> để tạo bản xuất nhất quán của một database trong khi có cập nhật đồng thời theo cơ chế của nó. Nó không sao lưu tất cả đối tượng chung của toàn <strong>cluster — cụm database do một server PostgreSQL quản lý</strong>, chẳng hạn các role; cần kế hoạch riêng cho phạm vi chung. <strong>Role — danh tính/quyền trong database</strong> không đồng nhất với user Linux. <a href="https://www.postgresql.org/docs/current/app-pgdump.html">Tài liệu pg_dump</a>.</p>
+<p>Bảng dưới giúp chọn đúng công cụ đọc bản sao:</p>
+<table>
+<thead>
+<tr>
+<th>Định dạng/phương pháp</th>
+<th>Cách phục hồi thông thường</th>
+<th>Giới hạn cần nhớ</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_dump</code> SQL thuần</td>
+<td><code>psql</code> đọc script SQL</td>
+<td>Phải dừng/báo lỗi phù hợp, chuẩn bị đối tượng chung và môi trường</td>
+</tr>
+<tr>
+<td><code>pg_dump -Fc</code> custom archive</td>
+<td><code>pg_restore</code></td>
+<td>Không phải file SQL để đưa thẳng vào <code>psql</code>; cần công cụ tương thích</td>
+</tr>
+<tr>
+<td>Base backup vật lý + chuỗi WAL</td>
+<td>Quy trình recovery của server</td>
+<td>Phải có đầy đủ thành phần và cấu hình, không dùng <code>pg_restore</code> cho thư mục data</td>
+</tr>
+</tbody>
+</table>
+<p><strong>WAL — Write-Ahead Log</strong>, nhật ký ghi trước, ghi thông tin thay đổi theo giao thức database để hỗ trợ phục hồi. <strong>Base backup — bản nền</strong> là điểm bắt đầu vật lý cho việc áp dụng nhật ký. <strong>PITR — Point-In-Time Recovery</strong>, phục hồi đến một thời điểm được chọn, cần bản nền và WAL phù hợp/đầy đủ cùng quy trình cấu hình. Một file dump logic đơn lẻ không cho phép tùy ý phục hồi đến từng giây sau lúc dump. <a href="https://www.postgresql.org/docs/current/continuous-archiving.html">PostgreSQL: continuous archiving và PITR</a>.</p>
+<p>Chọn manual đúng phiên bản server và bộ công cụ. <code>pg_dump</code> không đọc server thuộc major mới hơn nó; khả năng đọc bản cũ có phạm vi hỗ trợ được manual nêu. <strong>Major version — thế hệ phiên bản lớn</strong> có thể đổi định dạng/hành vi tương thích. <code>pg_dump --version</code> là phiên bản công cụ, còn <code>SHOW server_version</code> hỏi server thực kết nối; không được thay lẫn nhau. Nhánh lab dùng công cụ cùng major với server để giảm biến số.</p>
+<h3>6.2. Lab tùy chọn trên PostgreSQL thử nghiệm</h3>
+<p>Chỉ làm nếu đã có PostgreSQL thử nghiệm, các công cụ <code>psql</code>, <code>createdb</code>, <code>pg_dump</code>, <code>pg_restore</code> và danh tính có quyền tạo database. Những lệnh sau tạo <strong>hai database mới</strong>, không thao tác database thật. Nếu một tên đã tồn tại, dừng và chọn tên riêng; không <code>drop</code> database đó để làm theo bài. Các biến kết nối <code>PGHOST</code>, <code>PGPORT</code>, <code>PGUSER</code> nếu cần phải chỉ đúng server thử nghiệm, không mặc định rằng kết nối local là an toàn.</p>
+<p><strong>Credential — thông tin xác thực</strong>, như mật khẩu, phải được cung cấp theo cơ chế bảo vệ phù hợp; đừng đưa mật khẩu vào command line hoặc bài nộp. File <code>.pgpass</code> trên Unix cần quyền 0600 để được sử dụng theo quy tắc libpq; chỉ dùng fixture kết nối của bạn và giữ bí mật. <a href="https://www.postgresql.org/docs/current/libpq-pgpass.html">PostgreSQL password file</a>.</p>
+<pre><code class="language-bash">pg_dump --version
+pg_restore --version
+psql -X -v ON_ERROR_STOP=1 -d postgres -c 'SHOW server_version;'
+createdb linux_recovery_source
+createdb linux_recovery_restored
+</code></pre>
+<p>Chạy từng bước, dừng ngay nếu lỗi. <code>-X</code> bỏ cấu hình cá nhân <code>psqlrc</code> để giảm ảnh hưởng ngoài bài; <code>ON_ERROR_STOP=1</code> yêu cầu dừng khi lỗi SQL. <code>postgres</code> ở đây là database quản trị dùng để hỏi phiên bản; môi trường có thể cung cấp tên khác.</p>
+<p>Tạo hai đơn trong database nguồn:</p>
+<pre><code class="language-bash">psql -X -v ON_ERROR_STOP=1 -d linux_recovery_source &lt;&lt;'SQL'
+CREATE TABLE orders (
+    id integer PRIMARY KEY,
+    amount integer NOT NULL CHECK (amount &gt;= 0)
+);
+INSERT INTO orders VALUES (1, 100), (2, 250);
+SELECT count(*) AS orders, sum(amount) AS total FROM orders;
+SQL
+</code></pre>
+<p><strong>Primary key — khóa chính</strong> xác định mỗi hàng không trùng theo cột <code>id</code>. <strong>Constraint — ràng buộc</strong> là quy tắc database kiểm tra, như số tiền không âm. Kết quả minh họa là <code>orders=2</code>, <code>total=350</code>; kiểm tra cả tổng tiền có ích hơn chỉ thấy bảng tồn tại.</p>
+<p>Trong thư mục lab riêng đã tạo ở mục 5:</p>
+<pre><code class="language-bash">pg_dump -Fc -f orders.dump linux_recovery_source
+pg_restore --list orders.dump
+pg_restore --exit-on-error --single-transaction \
+    --no-owner --no-privileges -d linux_recovery_restored orders.dump
+psql -X -v ON_ERROR_STOP=1 -d linux_recovery_restored \
+    -c 'SELECT count(*) AS orders, sum(amount) AS total FROM orders;'
+</code></pre>
+<p><code>--list</code> đọc danh mục archive, không restore. <code>--exit-on-error</code> yêu cầu báo dừng khi lỗi; <code>--single-transaction</code> gom restore thành một giao dịch trong phạm vi công cụ hỗ trợ, giúp tránh một phần nội dung đã áp dụng khi lỗi. <code>--no-owner --no-privileges</code> bỏ phục hồi chủ sở hữu và quyền từ nguồn để đơn giản hóa lab dùng một danh tính; <strong>đây là thay đổi phạm vi</strong>, không phải cách giữ nguyên quyền của hệ thật. Sau restore hệ thật phải dựng đúng role/quyền và xác nhận ứng dụng với đúng danh tính. <a href="https://www.postgresql.org/docs/current/app-pgrestore.html">Tài liệu pg_restore</a>.</p>
+<p>Tiêu chí lab là truy vấn đích trả hai đơn/tổng 350, không có lỗi restore, và dữ liệu nguồn không bị sửa. Thêm đơn thứ ba ở nguồn sau dump rồi truy vấn cả hai để thấy điểm dữ liệu khác nhau. Đích đã có đối tượng khi chạy lại có thể báo lỗi “already exists”; dùng database đích mới. Không thêm <code>--clean</code> chỉ để bỏ qua việc đích đang chứa dữ liệu cần giữ.</p>
+<p>Giữ hai database để đối chiếu. Khi không cần nữa, chỉ khi đã xác nhận cả hai được tạo thành công bởi lần lab này, đúng server thử nghiệm và không chứa dữ liệu cần giữ, có thể dọn bằng <code>dropdb linux_recovery_restored</code> rồi <code>dropdb linux_recovery_source</code>. <code>dropdb</code> xóa database và dữ liệu bên trong, không phải ngắt kết nối tạm; không dùng bước này cho một tên đã tồn tại trước lab. Giữ nguyên cấu hình kết nối và kiểm tra danh sách bằng <code>psql -X -d postgres -c &quot;\\l&quot;</code> trước/sau. Nếu không chắc nguồn gốc, giữ lại để kiểm tra thay vì xóa.</p>
+<p>Lab này không thử PITR, dữ liệu lớn, mở rộng nhiều database, quyền thật, phần mở rộng hoặc phục hồi trên server bị mất. Không suy ra chiến lược cho hệ phục vụ thật từ vài hàng; cần quy trình chính thức theo phiên bản, tải, RPO/RTO và diễn tập đầy đủ.</p>
+<h2>7. Thay đổi dịch vụ thế nào để có đường quay lại rõ ràng?</h2>
+<p><strong>Runbook — hướng dẫn thao tác vận hành</strong> ghi người làm, đầu vào, từng bước, tiêu chí và xử lý khi lỗi. <strong>Artifact — sản phẩm phát hành</strong> là thứ có thể lấy lại chính xác, như gói chương trình phiên bản cụ thể; “cài lại bản cũ” chưa đủ nếu không biết bản nào và kho nào còn giữ.</p>
+<p><strong>Baseline — trạng thái mốc trước thay đổi</strong> gồm phiên bản, cấu hình và kết quả kiểm tra đang được chấp nhận. <strong>Health check — phép kiểm tra sức khỏe chức năng</strong> phải nói đang kiểm tra gì, ví dụ yêu cầu đọc danh sách đơn thành công. Một process tồn tại không chứng minh chức năng đọc database đúng.</p>
+<p>Một runbook cho dịch vụ đơn hàng nên trả lời theo thứ tự:</p>
+<table>
+<thead>
+<tr>
+<th>Bước</th>
+<th>Nội dung cần ghi</th>
+<th>Bằng chứng để đi tiếp</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Trước thay đổi</td>
+<td>Phiên bản ứng dụng/config/cấu trúc dữ liệu, người phụ trách, phạm vi</td>
+<td>Đã biết trạng thái đang hoạt động và đường quản trị dự phòng</td>
+</tr>
+<tr>
+<td>Chuẩn bị recovery</td>
+<td>Điểm backup, nơi lấy, khóa/quyền, quy trình restore</td>
+<td>Đã thử khôi phục vào đích độc lập và kiểm tra nghiệp vụ</td>
+</tr>
+<tr>
+<td>Áp dụng phạm vi nhỏ</td>
+<td>Đích thử, phiên bản chính xác, thời gian quan sát</td>
+<td>Các kiểm tra chức năng thành công</td>
+</tr>
+<tr>
+<td>Quyết định mở rộng</td>
+<td>Ngưỡng lỗi/độ trễ và điều kiện dừng</td>
+<td>Số đo đúng phạm vi và đủ cửa sổ quan sát đã định</td>
+</tr>
+<tr>
+<td>Khi dừng/rollback</td>
+<td>Lệnh/artefact/cấu hình cụ thể, xử lý dữ liệu phát sinh</td>
+<td>Phiên bản trước đọc được dữ liệu hiện tại hoặc có kế hoạch phục hồi được duyệt</td>
+</tr>
+<tr>
+<td>Sau thay đổi</td>
+<td>Kiểm tra lại chức năng, dữ liệu, log và người xác nhận</td>
+<td>Dịch vụ đáp ứng tiêu chí, không chỉ lệnh triển khai có mã thoát 0</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Canary — triển khai thăm dò trên phạm vi nhỏ</strong> đưa phiên bản mới đến một phần workload trước khi mở rộng. <strong>Workload — lượng/cách công việc được hệ xử lý</strong> cần đại diện cho hành vi muốn kiểm chứng. Với một VM lab, có thể thử trên bản sao độc lập; nó giúp phát hiện lỗi cơ bản nhưng không thay thế kiểm chứng tải thật.</p>
+<p><strong>Error rate — tỷ lệ yêu cầu lỗi</strong> và <strong>latency — thời gian phản hồi</strong> cần định nghĩa mẫu số, cửa sổ và điểm đo như bài 29. Ngưỡng minh họa “không có lỗi trong 20 yêu cầu đọc thử” dùng cho lab nhỏ, không phải điều kiện universal cho sản phẩm. Quyết định dừng phải ghi trước để tránh thấy lỗi rồi tùy ý đổi tiêu chí cho qua.</p>
+<h3>7.1. Vì sao rollback chương trình không tự rollback dữ liệu?</h3>
+<p><strong>Migration — chuyển đổi cấu trúc/dữ liệu</strong> thay đổi cách ứng dụng lưu/đọc dữ liệu. Ví dụ bản mới đổi <code>amount</code> từ số nguyên sang cấu trúc khác và xóa cột cũ; bản cũ quay lại có thể không đọc được nữa. Restore bản sao trước thay đổi cũng có thể mất các đơn mới đã được nhận sau đó.</p>
+<p><strong>Expand/contract — mở rộng trước, thu gọn sau</strong> là cách tổ chức chuyển đổi để có giai đoạn tương thích: thêm trường mới, hỗ trợ giai đoạn hai cách đọc/ghi theo thiết kế, chuyển dữ liệu và xác nhận, chỉ xóa phần cũ khi không còn cần. Nó không là mẹo tự động áp dụng được cho mọi migration; logic ghi đôi, đồng bộ và kiểm tra phải được thiết kế theo ứng dụng.</p>
+<p>Ví dụ an toàn để thảo luận: thêm cột mới cho tính năng chưa bắt buộc; phiên bản cũ vẫn dùng cột cũ, bản mới chịu được hàng chưa có dữ liệu mới. Sau khi toàn bộ dữ liệu được chuyển và không cần quay lại bản cũ mới xét bỏ cột cũ. Tự kiểm tra bằng chạy cả hai phiên bản với dữ liệu đại diện trong môi trường thử, không chỉ thấy migration kết thúc.</p>
+<h3>7.2. Bài tập runbook không cần triển khai lên hệ thật</h3>
+<p>Viết kế hoạch giả định release 1→2 cho dịch vụ đã làm ở bài 15/25. Ghi cấu hình/phiên bản trước, backup nào đã restore được, một yêu cầu đọc hợp lệ, ngưỡng dừng, thứ tự quay lại chương trình/cấu hình và cách xử lý đơn mới. Nếu chỉ sửa file tĩnh, nêu rõ không có migration database; nếu có đổi cấu trúc, chứng minh khả năng đọc của bản cũ hoặc giải thích vì sao cần recovery khác.</p>
+<p>Bản kế hoạch phải đủ để một người khác biết lấy artefact ở đâu, chạy kiểm tra nào, nhìn dấu nào và khi nào dừng. Chưa diễn tập thì ghi “kế hoạch chưa diễn tập”; đừng ghi “rollback bảo đảm” vì đã có checklist.</p>
+<h2>8. Những lỗi thường gặp và cách kiểm tra lại</h2>
+<table>
+<thead>
+<tr>
+<th>Hiện tượng/suy luận</th>
+<th>Điều cần kiểm tra</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Job xanh nên backup tốt</td>
+<td>Có đúng phạm vi? Bản sao có đến kho? Restore và kiểm tra nghiệp vụ đã chạy chưa?</td>
+</tr>
+<tr>
+<td>Archive tồn tại nhưng checksum sai</td>
+<td>Nguồn có đổi lúc backup? Archive/manifest có bị sửa? Đang dùng đúng cặp và đúng đích không?</td>
+</tr>
+<tr>
+<td>Giải nén đúng nhưng dịch vụ không đọc</td>
+<td>Quyền, chủ sở hữu, nhãn bảo mật, cấu hình, đường dẫn và phụ thuộc; thử bằng đúng danh tính dịch vụ</td>
+</tr>
+<tr>
+<td>Backup mã hóa còn nguyên nhưng không đọc được</td>
+<td>Khóa đúng, định dạng/công cụ đúng, người phục hồi có quyền và đường lấy khóa hoạt động không?</td>
+</tr>
+<tr>
+<td>RPO tốt nhưng restore rất lâu</td>
+<td>Thời gian lấy kho/chuỗi bản sao, băng thông, dung lượng, áp dụng nhật ký và kiểm tra; đo cả đường recovery</td>
+</tr>
+<tr>
+<td>Replica cũng mất hàng vừa xóa</td>
+<td>Xóa hợp lệ có thể được nhân bản; cần lịch sử backup/điểm PITR phù hợp</td>
+</tr>
+<tr>
+<td>Quay lại file chương trình đã biên dịch nhưng vẫn lỗi</td>
+<td>Cấu hình/dữ liệu đã đổi gì? Bản cũ có tương thích không? Đừng restore đè trước khi có phương án dữ liệu mới</td>
+</tr>
+<tr>
+<td>Restore thử làm mất dữ liệu đang dùng</td>
+<td>Đích không độc lập; dừng và thiết kế lại. Tên gần giống không chứng minh đúng máy/database</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Permission — quyền truy cập</strong> quyết định ai đọc/sửa dữ liệu; khi restore bằng user khác, nội dung có thể đúng nhưng quyền sai. <strong>MAC — kiểm soát truy cập bắt buộc</strong> như SELinux/AppArmor còn có chính sách riêng; kiểm tra bằng hướng dẫn bài 26. Không tăng quyền toàn bộ cây hoặc tắt bảo vệ để che lỗi phục hồi.</p>
+<h2>9. Tự kiểm tra và phần nộp lab</h2>
+<ol>
+<li>Backup mỗi 5 phút, nhưng hai lần gần nhất hỏng. RPO thực tế có chắc 5 phút? <strong>Đối chiếu:</strong> không; cần điểm mới nhất phục hồi được, không chỉ lịch.</li>
+<li><code>sha256sum -c</code> báo OK cho hai fixture. Có chứng minh ứng dụng chạy được? <strong>Đối chiếu:</strong> chỉ chứng minh nội dung được đối chiếu khớp, chưa kiểm tra phụ thuộc/quyền/nghiệp vụ.</li>
+<li>Full thứ Hai bị xóa, incremental thứ Ba/Tư vẫn còn. Có chắc restore được thứ Tư? <strong>Đối chiếu:</strong> không; phải xét chuỗi phụ thuộc của công cụ.</li>
+<li>Giải nén mất 2 giây, dựng máy và lấy khóa mất 40 phút. RTO 10 phút đã đạt? <strong>Đối chiếu:</strong> chưa, phải đo toàn chức năng phục hồi theo mốc thống nhất.</li>
+<li><code>pg_dump -Fc</code> có đưa thẳng vào <code>psql</code> không? <strong>Đối chiếu:</strong> dùng <code>pg_restore</code>; plain SQL mới là đầu vào script cho <code>psql</code>.</li>
+<li>Release mới xóa cột mà bản cũ cần. Thay binary cũ có đủ rollback? <strong>Đối chiếu:</strong> không; cần thiết kế tương thích hoặc phương án dữ liệu, tính cả dữ liệu mới.</li>
+<li>Bản sao ở máy khác nhưng khóa chỉ ở máy đã mất. Có đủ recovery? <strong>Đối chiếu:</strong> chưa; phải lấy được khóa và kiểm chứng giải mã.</li>
+</ol>
+<p>Nộp đường dẫn lab, manifest, kết quả kiểm tra đích đầu tiên, khác biệt sau <code>order-002</code>, dấu phát hiện dữ liệu sai, thời gian <strong>đoạn restore và kiểm tra</strong> cùng phạm vi. Thêm một bảng RPO/RTO giả định có mốc và một runbook thay đổi release. Nhánh PostgreSQL nếu làm: ghi phiên bản client/server, format, kết quả truy vấn nguồn/đích và các phần chưa được backup. Không nộp mật khẩu/khóa.</p>
+<p><strong>Tự nhắc lại:</strong> bản sao phải dẫn đến điểm dữ liệu dùng được; restore phải dẫn đến dịch vụ dùng được. RPO nói phần dữ liệu mất, RTO nói thời gian dừng theo phạm vi đã chọn. Rollback cần cả phần mềm, cấu hình và tương thích dữ liệu. Bài 31 sẽ dùng phương pháp đo để tìm nguyên nhân hiệu năng thay vì đổi cấu hình theo cảm giác.</p>
+<h2>Nguồn đối chiếu</h2>
+<ul>
+<li><a href="https://www.gnu.org/software/tar/manual/tar.html">GNU tar manual</a>, <a href="https://www.gnu.org/software/tar/manual/html_node/Incremental-Dumps.html">backup gia tăng</a>: đóng gói và phụ thuộc của quy trình phục hồi; đối chiếu với <code>tar --version</code>/<code>man tar</code> trên máy.</li>
+<li><a href="https://www.gnu.org/software/coreutils/manual/html_node/sha2-utilities.html">GNU sha256sum</a>, <a href="https://docs.python.org/3/library/time.html">Python time</a>: kiểm tra byte và đo khoảng thời gian.</li>
+<li><a href="https://www.postgresql.org/docs/current/backup.html">PostgreSQL Backup and Restore</a>, <a href="https://www.postgresql.org/docs/current/backup-file.html">backup cấp filesystem</a>, <a href="https://www.postgresql.org/docs/current/continuous-archiving.html">continuous archiving/PITR</a>: chọn phương pháp và điều kiện nhất quán. Đường dẫn <code>current</code> thay đổi theo bản ổn định; chọn nhánh phiên bản đúng hệ của bạn.</li>
+<li><a href="https://www.postgresql.org/docs/current/app-pgdump.html">pg_dump</a>, <a href="https://www.postgresql.org/docs/current/app-pgrestore.html">pg_restore</a>, <a href="https://www.postgresql.org/docs/current/libpq-pgpass.html">password file</a>: định dạng, phạm vi, lỗi và kết nối.</li>
+</ul>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Quản trị hệ thống và SRE</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../07-observability/README.html">← 08.07</a> · <a href="../09-container-cgroups/README.html">08.09 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

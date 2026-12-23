@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06.03 · Embedded Linux</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>06.03 · Embedded Linux</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Embedded Linux và BSP</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-linux-device-driver/README.html">← 06.02</a> · <a href="../04-track-b-embedded-linux-bsp/README.html">06.04 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B14</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · Boot, init và rootfs (bài <a href="../../02-linux-fundamentals/11-boot-va-shutdown/README.html">14</a>, <a href="../../02-linux-fundamentals/12-systemd-va-cuu-ho/README.html">15</a>, <a href="../01-build-kernel/README.html">38</a>). <strong>Trọng tâm thực hành</strong> · Tích hợp ảnh cho bo mạch.</p>
+<h2>Đã có /init sao vẫn báo thiếu tệp?</h2>
+<p>Nếu /init là script bắt đầu bằng #!/bin/sh, nhân còn phải mở trình thông dịch. Trong thư mục giải nén initramfs, kiểm tra cả /bin/sh và đích liên kết BusyBox. Thiếu đích khiến script tồn tại nhưng không chạy được.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Làm chủ toàn bộ vòng đời một hệ thống Embedded Linux từ lúc cấp nguồn (Boot ROM → SPL → U-Boot → Kernel → RootFS/Init), cách xây dựng ảnh hệ điều hành bằng Buildroot/Yocto, quản lý bộ nhớ Flash, cho tới thiết kế sản phẩm bền bỉ thực tế (OTA A/B, Secure Boot, Watchdog). Nếu MCU boot trực tiếp từ Flash nội vào <code>main()</code> trong vài mili-giây, thì SoC Embedded Linux phải trải qua chuỗi nạp nhiều tầng để khởi tạo DDR, nạp Kernel, giải nén RootFS và khởi chạy Userspace.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Chuỗi Boot Embedded Linux (Boot ROM → PID 1) &amp; Kiến trúc OTA A/B + Secure Boot</h2>
+<p><img src="diagrams/14-embedded-boot-sequence-ota.drawio.svg" alt="Chuỗi Boot Embedded Linux (Boot ROM → PID 1) &amp; Kiến trúc OTA A/B + Secure Boot" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/14-embedded-boot-sequence-ota.drawio.svg"><code>diagrams/14-embedded-boot-sequence-ota.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Hàng trên (6 chặng khởi động + Chain of Trust)</strong>: <strong>Boot ROM</strong> đọc boot-strap nạp <strong>SPL</strong> vào SRAM nội để khởi tạo <strong>DDR</strong> → nạp <strong>U-Boot</strong> vào RAM → nạp <strong>Kernel + DTB (FIT ký số)</strong> → chạy <strong>Initramfs</strong> kiểm tra toàn vẹn → <code>switch_root</code> sang <strong>RootFS / PID 1</strong> (<code>BusyBox</code>/<code>systemd</code>).</li>
+<li><strong>Góc dưới trái (OTA A/B + Watchdog Rollback)</strong>: Bản cập nhật ghi vào Slot dự phòng (B) trong khi Slot A đang chạy; khi thử boot Slot B nếu treo/lỗi, <strong>Hardware Watchdog</strong> tự reset và U-Boot phát hiện <code>bootcount</code> vượt ngưỡng sẽ quay về Slot A an toàn.</li>
+<li><strong>Góc dưới phải (Raw NAND vs eMMC)</strong>: Raw NAND <em>bắt buộc</em> đi qua tầng <strong>MTD → UBI → UBIFS</strong> để xử lý bad block &amp; wear leveling; eMMC có sẵn FTL nên dùng trực tiếp <strong>SquashFS (RO) + ext4 (<code>/data</code>)</strong>.</li>
+</ul>
+<hr />
+<details>
+<summary>Ôn lại kiến thức nền nếu cần</summary>
+<h2>1. Boot Sequence, Bootloader, Kernel Image &amp; Device Tree</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Chuỗi khởi động chuẩn trên SoC ARM/RISC-V gồm 4 giai đoạn nối tiếp (mỗi giai đoạn chỉ làm nhiệm vụ tối thiểu để nạp giai đoạn kế tiếp):</p>
+<pre><code>[Power On] -&gt; Boot ROM (On-chip ROM, immutable)
+                 | Đọc boot pins/eFuse, nạp SPL vào SRAM nội (vài chục KB)
+                 v
+              SPL / TPL (Secondary/Tertiary Program Loader)
+                 | Khởi tạo clock, PMIC, DDR Controller -&gt; có hàng trăm MB RAM
+                 v
+              U-Boot (Main Bootloader trong DDR)
+                 | Khởi tạo eMMC/Flash/Ethernet, đọc env, nạp Kernel + DTB vào DDR
+                 v
+              Linux Kernel -&gt; Mount RootFS -&gt; PID 1 (Init)
+</code></pre>
+<ul>
+<li><strong>Boot ROM</strong>: Mã nạp cứng trong silicon SoC. Đọc chân bootstrap hoặc eFuse để chọn nguồn boot (eMMC, SD, SPI NOR, NAND, USB DFU), xác thực chữ ký bước đầu (nếu bật Secure Boot) và nạp SPL vào <strong>Internal SRAM</strong> (vì lúc này DRAM ngoài chưa dùng được).</li>
+<li><strong>SPL (Secondary Program Loader) / TPL</strong>: Phiên bản thu gọn cực nhỏ của U-Boot (hoặc TF-A BL2 trên ARM64). Do SRAM quá nhỏ (~32–256 KB) không chứa nổi U-Boot đầy đủ, SPL chỉ cấu hình Clock + DDR timing rồi nạp U-Boot chính vào DDR. Nếu SRAM quá nhỏ hơn nữa, thêm tầng <strong>TPL</strong> trước SPL.</li>
+<li><strong>Bootloader (U-Boot)</strong>: Hỗ trợ shell tương tác qua UART, nạp ảnh từ Flash/eMMC/TFTP/NFS, thiết lập <code>bootargs</code> (kernel command line), cập nhật phân vùng và nhảy vào Kernel.</li>
+<li><strong>Kernel Image</strong>:
+<ul>
+<li><code>Image</code>: Ảnh kernel thô không nén (phổ biến trên ARM64; có thể nén thành <code>Image.gz</code>).</li>
+<li><code>zImage</code>: Ảnh tự giải nén (phổ biến trên ARM32).</li>
+<li><code>uImage</code>: Định dạng cũ có header 64-byte của U-Boot (<code>mkimage</code>).</li>
+<li><strong>FIT (Flattened Image Tree, <code>.itb</code>)</strong>: Định dạng hiện đại dùng cú pháp giống Device Tree để đóng gói chung <strong>Kernel + nhiều DTB + Initramfs + chữ ký RSA/ECDSA</strong> trong một file duy nhất.</li>
+</ul>
+</li>
+<li><strong>Device Tree (DTB)</strong>: U-Boot nạp file <code>.dtb</code> vào RAM, có thể chỉnh sửa động (thêm <code>bootargs</code>, địa chỉ MAC, dung lượng RAM vào node <code>/chosen</code> và <code>/memory</code>), rồi truyền <strong>địa chỉ vật lý của DTB qua thanh ghi CPU</strong> cho Kernel (ARM32: <code>r2</code>, ARM64: <code>x0</code>, RISC-V: <code>a1</code>).</li>
+</ul>
+<h3>Ví dụ minh họa (Lệnh boot trên U-Boot console)</h3>
+<pre><code class="language-bash"># Đặt kernel command line (serial console + rootfs trên phân vùng 2 của eMMC)
+setenv bootargs &quot;console=ttymxc0,115200 root=/dev/mmcblk0p2 rootwait rw&quot;
+# Nạp FIT image từ phân vùng 1 vào DDR rồi boot (tự chọn kernel + DTB trong FIT)
+ext4load mmc 0:1 0x48000000 /boot/fitImage
+bootm 0x48000000
+# Hoặc boot riêng Image + DTB trên ARM64:
+# booti &lt;kernel_addr&gt; &lt;initrd_addr|'-'&gt; &lt;fdt_addr&gt;
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Trong quá trình bring-up board, kỹ sư BSP dùng U-Boot nạp Kernel/DTB qua mạng (<strong>TFTP</strong>) và mount RootFS qua <strong>NFS</strong> để lặp chu kỳ sửa–build–test trong vài giây thay vì flash lại eMMC liên tục.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Trùng vùng nhớ nạp (Memory Overlap)</strong>: Đặt <code>kernel_addr_r</code> quá sát <code>fdt_addr_r</code> khiến Kernel khi tự giải nén ghi đè lên DTB → kernel treo câm lặng ngay sau <code>Starting kernel ...</code>.</li>
+<li>Thiếu <code>earlycon</code> trong <code>bootargs</code> làm không thấy log trước khi driver UART đầy đủ khởi tạo, rất khó chẩn đoán lỗi kernel crash sớm.</li>
+</ul>
+<hr />
+</details>
+<h2>2. Root Filesystem (RootFS), Initramfs &amp; Init Process (PID 1)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Root Filesystem (RootFS)</strong>: Hệ thống file gốc (<code>/</code>) chứa thư mục chuẩn FHS (<code>/bin</code>, <code>/sbin</code>, <code>/lib</code>, <code>/etc</code>, <code>/dev</code>, <code>/proc</code>, <code>/sys</code>, ứng dụng và thư viện C). Kernel không có RootFS hợp lệ sẽ <code>Kernel panic - not syncing: VFS: Unable to mount root fs</code>.</li>
+<li><strong>Initramfs</strong>: Một kho lưu trữ <strong>cpio</strong> (thường nén gzip/zstd) được nạp thẳng vào RAM (<code>tmpfs</code>/<code>rootfs</code>) ngay khi kernel khởi động. Dùng làm môi trường trung gian để nạp driver lưu trữ/mã hóa (LUKS/dm-verity), sửa lỗi đĩa, hoặc chọn phân vùng OTA trước khi chuyển sang RootFS thật bằng <strong><code>switch_root</code></strong> (cho initramfs) hoặc <strong><code>pivot_root</code></strong> (cho initrd block-based cũ).</li>
+<li><strong>Init Process (PID 1)</strong>: Tiến trình User Space đầu tiên do kernel khởi chạy (mặc định tìm <code>/sbin/init</code>, có thể đổi bằng <code>init=/bin/sh</code>). Nếu PID 1 thoát, kernel lập tức <strong>Panic</strong>. PID 1 chịu trách nhiệm mount pseudo-FS (<code>/proc</code>, <code>/sys</code>, <code>/dev</code>), khởi chạy dịch vụ và dọn tiến trình orphan/zombie.</li>
+<li><strong>BusyBox</strong>: &quot;Con dao Thụy Sĩ&quot; gộp hơn 300 tiện ích UNIX (<code>sh</code>, <code>ls</code>, <code>mount</code>, <code>ip</code>, <code>init</code>, <code>mdev</code>...) vào <strong>một binary duy nhất</strong> (~500 KB–1 MB) phân biệt lệnh qua <code>argv[0]</code> (symlink). Kết hợp tốt với SysVinit nhẹ cho hệ thống Flash/RAM hạn chế (boot &lt; 2 giây).</li>
+<li><strong><code>systemd</code></strong>: Hệ thống init &amp; service manager hiện đại: khởi chạy song song dịch vụ theo dependency (<code>.service</code>), quản lý socket activation, cgroups, watchdog, logging (<code>journald</code>), mạng (<code>systemd-networkd</code>). Nặng hơn BusyBox init nhưng chuẩn hóa mạnh mẽ việc quản lý sản phẩm phức tạp.</li>
+</ul>
+<h3>Ví dụ minh họa (Script <code>/init</code> tối giản trong Initramfs)</h3>
+<pre><code class="language-sh">#!/bin/sh
+mount -t proc none /proc
+mount -t sysfs none /sys
+mount -t devtmpfs none /dev
+# Kiểm tra chữ ký / mở khóa phân vùng mã hóa hoặc mount root thật
+mount -o ro /dev/mmcblk0p2 /mnt/root
+# Giải phóng initramfs khỏi RAM và chuyển quyền PID 1 sang /sbin/init của RootFS thật
+exec switch_root /mnt/root /sbin/init
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Camera IP, router Wi-Fi (Flash 16–32 MB) dùng <strong>BusyBox + SquashFS</strong> cho tối giản và boot cực nhanh. Gateway công nghiệp, IVI ô tô, robot dùng <strong>systemd</strong> để quản lý hàng chục microservice, restart policy tự động và giới hạn tài nguyên bằng cgroups.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><code>switch_root</code> sẽ xóa toàn bộ file trên initramfs để thu hồi RAM; phải dùng <code>exec switch_root</code> để tiến trình init mới giữ đúng <strong>PID 1</strong>.</li>
+<li>Quên thiết lập quyền thực thi (<code>chmod +x</code>) cho <code>/sbin/init</code> hoặc thiếu dynamic linker (<code>/lib/ld-linux-*.so</code>) làm kernel báo lỗi gây hiểu nhầm: <code>No working init found</code> (dù file <code>/sbin/init</code> tồn tại!).</li>
+</ul>
+<hr />
+<h2>3. Hệ thống Build (Buildroot, Yocto), BSP, Toolchain &amp; Kernel Config</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>BSP (Board Support Package)</strong>: Tập hợp các thành phần đặc thù phần cứng để Linux chạy được trên một board cụ thể: patch/config cho Bootloader (SPL, U-Boot), Kernel, Device Tree (<code>.dts</code>), firmware ngoại vi (Wi-Fi/GPU/DSP) và công cụ tạo ảnh flash.</li>
+<li><strong>Cross Toolchain</strong>: Bộ biên dịch chạy trên máy host (x86_64) tạo mã máy cho target (ARM/RISC-V), gồm compiler (<code>gcc</code>), <code>binutils</code>, kernel headers và <strong>C Library</strong>:
+<ul>
+<li><strong><code>glibc</code></strong>: Đầy đủ nhất, tương thích cao với phần mềm mã nguồn mở, tối ưu hiệu năng cao, nhưng kích thước lớn (~2–4 MB).</li>
+<li><strong><code>musl</code></strong>: Gọn nhẹ (~600 KB), tuân thủ chuẩn POSIX chặt chẽ, liên kết tĩnh (static linking) rất tốt, tối ưu cho container/nhúng nhỏ.</li>
+<li><strong><code>uClibc-ng</code></strong>: Siêu nhỏ cho hệ thống không có MMU (<code>uClinux</code>) hoặc Flash cực hạn chế; hiện dần nhường chỗ cho <code>musl</code>.</li>
+</ul>
+</li>
+<li><strong>Kernel Configuration (Kconfig)</strong>: Hệ thống chọn tính năng kernel theo cây phụ thuộc:
+<ul>
+<li><code>make defconfig</code> (hoặc <code>&lt;board&gt;_defconfig</code>): nạp cấu hình mặc định chuẩn cho kiến trúc/board.</li>
+<li><code>make menuconfig</code>: giao diện ncurses bật/tắt tính năng (<code>y</code> = built-in vào Kernel, <code>m</code> = biên dịch thành <code>.ko</code> LKM, <code>n</code> = tắt).</li>
+<li><code>make savedefconfig</code>: xuất file <code>defconfig</code> tối giản (chỉ lưu các tùy chọn khác mặc định) để đưa vào Git.</li>
+</ul>
+</li>
+<li><strong>Buildroot vs Yocto Project</strong>:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Tiêu chí</th>
+<th>Buildroot</th>
+<th>Yocto Project (OpenEmbedded / Poky)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Kiến trúc</strong></td>
+<td>Hệ thống <strong>Makefile + Kconfig</strong> đơn giản</td>
+<td>Engine <strong>BitBake</strong> (Python) + <strong>Layers</strong> (<code>meta-*</code>) + <strong>Recipes</strong> (<code>.bb</code>, <code>.bbappend</code>)</td>
+</tr>
+<tr>
+<td><strong>Sản phẩm đầu ra</strong></td>
+<td>Ảnh RootFS nguyên khối (không có package manager mặc định)</td>
+<td>Bản phân phối Linux tùy chỉnh đầy đủ (xuất <code>.ipk</code>/<code>.deb</code>/<code>.rpm</code>, SDK, SBOM, license manifest)</td>
+</tr>
+<tr>
+<td><strong>Độ dốc học &amp; tốc độ build</strong></td>
+<td>Dễ học (vài giờ), build lần đầu nhanh (~15–30 phút)</td>
+<td>Đường cong học cao, build lần đầu chậm (1–3 giờ, có <code>sstate-cache</code> dùng lại)</td>
+</tr>
+<tr>
+<td><strong>Khi nào chọn</strong></td>
+<td>Sản phẩm nhỏ/đơn giản, firmware cố định, làm prototype/bring-up nhanh</td>
+<td>Dự án thương mại dài hạn, nhiều biến thể sản phẩm, team lớn, cần quản lý CVE/License chặt chẽ</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa (Cross-compile kernel &amp; tạo defconfig sạch)</h3>
+<pre><code class="language-bash">export ARCH=arm64
+export CROSS_COMPILE=aarch64-linux-gnu-
+make imx_v8_defconfig       # nạp cấu hình nền của SoC
+make menuconfig             # bật thêm driver cần thiết
+make -j$(nproc) Image dtbs modules
+make savedefconfig          # lưu gọn vào file ./defconfig để commit Git
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Chip vendor (NXP, TI, ST, Rockchip) phát hành BSP chính thức dưới dạng <strong>Yocto Layer</strong> (<code>meta-freescale</code>, <code>meta-ti</code>, <code>meta-st-stm32mp</code>). Công ty sản phẩm tạo thêm 1 layer riêng (<code>meta-myproduct</code>) chứa <code>.bbappend</code> đè cấu hình mà không sửa trực tiếp mã nguồn vendor.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li>Trong Buildroot, sửa cấu hình một package xong chạy <code>make</code> đơn thuần <strong>không tự rebuild</strong> package đó (phải chạy <code>make &lt;pkg&gt;-rebuild</code> hoặc <code>make clean</code> khi đổi tùy chọn toolchain/global).</li>
+<li>Trong Yocto, không copy trực tiếp file <code>.config</code> đầy đủ vào recipe; hãy dùng <strong>config fragments</strong> (<code>.cfg</code>) để dễ nâng cấp phiên bản kernel về sau.</li>
+</ul>
+<hr />
+<h2>4. Bộ nhớ Flash, MTD, UBI &amp; UBIFS</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Cần phân biệt rạch ròi 2 họ bộ nhớ lưu trữ trong Embedded Linux:</p>
+<ul>
+<li><strong>Managed Flash (eMMC, SD, UFS, NVMe)</strong>: Có vi điều khiển <strong>FTL (Flash Translation Layer)</strong> tích hợp sẵn trong chip lo wear leveling và bad block → Linux nhìn thấy như <strong>Block Device</strong> bình thường (<code>/dev/mmcblk0</code>), dùng trực tiếp <code>ext4</code>, <code>SquashFS</code>, <code>F2FS</code>.</li>
+<li><strong>Raw Flash (SPI NOR, Raw NAND)</strong>: Không có FTL; đặc thù vật lý là <strong>chỉ ghi chuyển bit 1→0</strong>, muốn ghi lại phải xóa cả <strong>Erase Block (PEB)</strong> (64 KB–256 KB), có giới hạn số chu kỳ xóa (~10k–100k lần), và NAND có <strong>Bad Block</strong> ngay từ nhà máy hoặc phát sinh khi dùng.</li>
+<li><strong>Ngăn xếp Raw Flash trong Linux</strong>:</li>
+</ul>
+<pre><code>[ User Space ]  -&gt;  UBIFS (Filesystem chịu mất điện, hỗ trợ nén LZO/ZSTD)
+                       |
+                    UBI (Unsorted Block Images: Wear Leveling toàn cục,
+                       |  Bad Block Management, ánh xạ LEB -&gt; PEB, Dynamic Volumes)
+                       v
+                    MTD (Memory Technology Device: /dev/mtd0, /dev/mtdblock0)
+                       |  Flash Partitions (khai báo trong Device Tree hoặc mtdparts=)
+                       v
+                [ Raw NAND / SPI NOR Hardware ]
+</code></pre>
+<ul>
+<li><strong>Flash Partition</strong>: Chia chip flash thành các vùng cố định (bootloader, env, kernel, rootfs, data) qua node <code>partitions</code> trong DTS hoặc tham số <code>mtdparts=</code> trên <code>bootargs</code>.</li>
+<li><strong>MTD</strong>: Subsystem trừu tượng hóa thao tác thô <code>read</code>, <code>write</code>, <code>erase</code> (khác hoàn toàn Block Device).</li>
+<li><strong>UBI</strong>: Lớp quản lý volume trên MTD, ánh xạ Logical Erase Block (<strong>LEB</strong>) sang Physical Erase Block (<strong>PEB</strong>), tự động dời dữ liệu từ block ghi nhiều sang block ít ghi (<strong>wear leveling</strong>) và cách ly block hỏng (<strong>bad block management</strong>).</li>
+<li><strong>UBIFS</strong>: Filesystem chạy trực tiếp trên UBI volume (thay thế JFFS2 cũ vốn mount rất chậm trên NAND lớn), ghi kiểu log-structured/journaling nên chịu mất nguồn đột ngột rất tốt.</li>
+</ul>
+<h3>Ví dụ minh họa (Phân vùng Flash trong DTS &amp; gắn UBIFS)</h3>
+<pre><code class="language-dts">&amp;qspi_flash {
+    partitions {
+        compatible = &quot;fixed-partitions&quot;;
+        #address-cells = &lt;1&gt;; #size-cells = &lt;1&gt;;
+        partition@0       { label = &quot;bootloader&quot;; reg = &lt;0x000000 0x100000&gt;; read-only; };
+        partition@100000  { label = &quot;ubi_root&quot;;   reg = &lt;0x100000 0x7f00000&gt;; };
+    };
+};
+</code></pre>
+<pre><code class="language-bash"># Attach phân vùng MTD vào UBI và mount UBIFS
+ubiattach -p /dev/mtd1
+mount -t ubifs ubi0:rootfs /mnt/root
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Router, camera, thiết bị đo công nghiệp giá thành thấp dùng SPI NOR (lưu U-Boot/env) kết hợp Raw SLC NAND (lưu Kernel + UBIFS) thay cho eMMC đắt tiền hơn.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>CẤM mount <code>ext4</code> lên <code>/dev/mtdblockX</code> của Raw NAND</strong>: <code>mtdblock</code> không làm wear leveling và không xử lý bad block → chip NAND sẽ nhanh chóng hỏng vùng superblock và mất toàn bộ dữ liệu.</li>
+<li>Nếu cần rootfs <strong>chỉ đọc (read-only)</strong> trên Raw NAND, đặt <strong>SquashFS trên <code>ubiblock</code></strong> (read-only block layer nằm trên UBI) để vẫn hưởng lợi bad-block management của UBI.</li>
+</ul>
+<hr />
+<h2>5. OTA Update, A/B Partition, Secure Boot &amp; Watchdog</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>A/B Partition (Symmetric Dual-Slot) &amp; Rollback</strong>:
+Chia lưu trữ thành 2 bản sao đầy đủ <strong>Slot A</strong> và <strong>Slot B</strong> (mỗi slot chứa Kernel + DTB + RootFS) cộng thêm 1 phân vùng <code>/data</code> dùng chung.
+<ol>
+<li>Đang chạy Slot A → tải và ghi bản mới vào Slot B (nền, không gián đoạn dịch vụ).</li>
+<li>Đánh dấu U-Boot boot thử Slot B với bộ đếm <code>bootcount</code> / <code>upgrade_available = 1</code>.</li>
+<li>Nếu Slot B boot thành công và ứng dụng chính xác nhận khỏe mạnh → xóa cờ <code>bootcount</code> (commit Slot B).</li>
+<li>Nếu Slot B crash/treo (hoặc bị Watchdog reset) quá <code>bootlimit</code> (ví dụ 3 lần) → U-Boot tự động chạy <code>altbootcmd</code> <strong>rollback về Slot A</strong>.</li>
+</ol>
+</li>
+<li><strong>OTA Frameworks tiêu chuẩn</strong>:
+<ul>
+<li><strong>RAUC</strong>: Nhẹ, viết bằng C, dùng bundle SquashFS có chữ ký X.509, tích hợp mượt với U-Boot/GRUB/systemd.</li>
+<li><strong>SWUpdate</strong>: Rất linh hoạt (hỗ trợ cả A/B lẫn single-copy recovery, cập nhật MCU phụ qua UART/CAN, hỗ trợ streaming không cần lưu file trung gian).</li>
+<li><strong>Mender</strong>: Có sẵn giải pháp server–client hoàn chỉnh quản lý đội thiết bị lớn (fleet management), hỗ trợ delta update.</li>
+</ul>
+</li>
+<li><strong>Secure Boot (Chuỗi tin cậy — Chain of Trust)</strong>:
+Đảm bảo chỉ phần mềm có chữ ký số hợp lệ mới được chạy ở mọi tầng:
+<ol>
+<li><strong>Root of Trust (RoT)</strong>: Hash của khóa công khai (SRK) được đốt vĩnh viễn vào <strong>OTP eFuse</strong> trong SoC.</li>
+<li><strong>Boot ROM xác thực SPL/U-Boot</strong>: Cơ chế phần cứng đặc thù hãng như <strong>NXP HAB/AHAB</strong> (High Assurance Boot), TI HS-SE, ARM Trusted Firmware.</li>
+<li><strong>U-Boot xác thực Kernel + DTB</strong>: Dùng <strong>FIT Image signature</strong> (kiểm tra chữ ký RSA/ECDSA gắn trong <code>.itb</code> bằng khóa công khai nhúng trong DTB của U-Boot).</li>
+<li><strong>Kernel bảo vệ RootFS</strong>: Dùng <strong><code>dm-verity</code></strong> (Device Mapper tạo cây Merkle Hash kiểm tra từng block 4 KB khi đọc từ RootFS read-only; phát hiện sửa trái phép lập tức báo I/O error hoặc panic).</li>
+</ol>
+</li>
+<li><strong>Watchdog</strong>:
+<ul>
+<li><strong>Hardware Watchdog</strong>: Bộ đếm phần cứng độc lập (trong SoC hoặc chip ngoài); nếu hết thời gian timeout mà không được &quot;vỗ&quot; (kick/pet), nó tự kéo chân RESET toàn mạch.</li>
+<li><strong><code>/dev/watchdog</code></strong>: Giao diện chuẩn từ Userspace (ghi bất kỳ byte nào hoặc <code>ioctl(WDIOC_KEEPALIVE)</code> để gia hạn; systemd hỗ trợ sẵn qua <code>RuntimeWatchdogSec=15s</code>).</li>
+<li><strong>Magic Close</strong>: Nếu đóng <code>/dev/watchdog</code> bình thường, watchdog <strong>vẫn tiếp tục đếm</strong> (phòng trường hợp app crash khiến kernel đóng FD). Muốn dừng watchdog có chủ đích, phải ghi đúng ký tự <code>'V'</code> trước khi <code>close()</code> (hoặc bật <code>CONFIG_WATCHDOG_NOWAYOUT</code> để cấm dừng vĩnh viễn trên máy production).</li>
+<li><strong>Boot-time Watchdog</strong>: Bật watchdog ngay từ <strong>U-Boot</strong> trước khi nhảy vào Kernel để đảm bảo nếu Kernel treo sớm trước khi PID 1 kịp mở <code>/dev/watchdog</code>, mạch vẫn tự reset và kích hoạt rollback A/B.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa (Bật Watchdog từ Userspace với Magic Close)</h3>
+<pre><code class="language-c">int fd = open(&quot;/dev/watchdog&quot;, O_WRONLY);
+int timeout = 15;
+ioctl(fd, WDIOC_SETTIMEOUT, &amp;timeout);
+while (app_healthy()) {
+    ioctl(fd, WDIOC_KEEPALIVE, 0); // hoặc write(fd, &quot;\0&quot;, 1);
+    sleep(5);
+}
+write(fd, &quot;V&quot;, 1); // Magic close: tắt watchdog có chủ đích khi shutdown sạch
+close(fd);
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Thiết bị triển khai ngoài thực địa (trạm sạc, router công nghiệp, gateway IoT) bắt buộc có <strong>A/B OTA + Boot-time Watchdog</strong> để tránh &quot;brick&quot; máy từ xa khi cập nhật lỗi hoặc mất điện giữa chừng; <strong>Secure Boot + dm-verity</strong> chống thay firmware giả mạo hoặc rút thẻ nhớ sửa file cấu hình.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Hỏng bảo mật do bỏ sót lỗ hổng U-Boot</strong>: Đã bật HAB + FIT signature nhưng quên tắt <strong>U-Boot CLI prompt</strong> (<code>CONFIG_BOOTDELAY=-2</code>) hoặc không kiểm soát <code>bootargs</code> (<code>init=/bin/sh</code>) → kẻ tấn công chỉ cần cắm UART là chiếm được quyền root!</li>
+<li><strong>Watchdog kick sai cách</strong>: Tạo một thread riêng chỉ làm mỗi việc <code>while(1) { kick(); sleep(5); }</code> sẽ vô dụng nếu logic chính bị deadlock — phải chỉ kick khi toàn bộ luồng nghiệp vụ chính xác nhận còn hoạt động (liveness check).</li>
+<li><strong>eFuse là một chiều (One-Time Programmable)</strong>: Luôn test Secure Boot ở chế độ <strong>open/non-closed</strong> (chỉ log lỗi xác thực, chưa khóa chip) trước khi đốt bit <code>SEC_CONFIG</code> đóng thiết bị production.</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ul>
+<li><strong>Tối ưu thời gian Boot (Boot Time Optimization)</strong>: Dùng <code>grabserial</code> (đo mốc thời gian từng dòng UART từ lúc bật nguồn) và <code>initcall_debug</code> trên kernel command line để tìm driver chiếm nhiều thời gian <code>probe()</code>. Kỹ thuật thực chiến: tắt log serial (<code>quiet</code>), chuyển U-Boot sang <strong>Falcon Mode</strong> (SPL nhảy thẳng vào Kernel, bỏ qua U-Boot), dùng <code>SquashFS</code> nén <code>LZ4</code> (giải nén cực nhanh) và tắt các dịch vụ systemd không cần thiết (<code>systemd-analyze blame</code> / <code>critical-chain</code>).</li>
+<li><strong>Tách rạch ròi Read-Only RootFS và Read-Write Data</strong>: Trong sản phẩm nhúng công nghiệp, luôn mount RootFS dạng <strong>Read-Only</strong> (SquashFS hoặc ext4 <code>ro</code>) để chống hỏng filesystem khi mất điện đột ngột; cấu hình động đặt ở phân vùng riêng (<code>/data</code> dùng ext4 với <code>data=journal</code> hoặc OverlayFS nếu cần ghi đè tạm).</li>
+<li><strong>Kiểm soát vòng đời Flash (eMMC Health)</strong>: Đọc thông số tuổi thọ eMMC (<code>EXT_CSD</code> Pre-EOL &amp; Life Time Estimation) qua lệnh <code>mmc extcsd read /dev/mmcblk0</code>. Giảm ghi thừa bằng cách đẩy log tạm vào <code>tmpfs</code> (RAM) và gom ghi theo lô (batching).</li>
+<li><strong>Quản trị lỗ hổng &amp; Tuân thủ bản quyền</strong>: Trong Yocto bật <code>INHERIT += &quot;cve-check create-spdx&quot;</code> để tự sinh báo cáo CVE và SBOM (SPDX) phục vụ kiểm định an toàn sản phẩm (EU CRA, IEC 62443).</li>
+</ul>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li>Vì sao chuỗi boot trên SoC Embedded Linux thường cần có <strong>SPL</strong> đứng giữa Boot ROM và U-Boot đầy đủ? U-Boot truyền địa chỉ DTB cho Kernel bằng cách nào?</li>
+<li>Khi kernel khởi động báo <code>Kernel panic - not syncing: No working init found</code> dù file <code>/sbin/init</code> có tồn tại trong RootFS, những nguyên nhân phổ biến nào gây ra lỗi này?</li>
+<li>So sánh kiến trúc ngăn xếp lưu trữ giữa <strong>eMMC</strong> và <strong>Raw NAND</strong>. Vì sao dùng <code>ext4</code> trên <code>/dev/mtdblock</code> của Raw NAND lại là thảm họa?</li>
+<li>Trong hệ thống OTA A/B, nếu bản firmware mới trên Slot B bị <strong>Kernel Panic</strong> trước khi vào Userspace, điều gì sẽ kích hoạt việc tự động rollback về Slot A?</li>
+<li>Giải thích chuỗi tin cậy (Chain of Trust) từ eFuse phần cứng đến file thực thi trong RootFS. <code>dm-verity</code> giải quyết mắt xích nào mà FIT signature chưa giải quyết được?</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Embedded Linux và BSP</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-linux-device-driver/README.html">← 06.02</a> · <a href="../04-track-b-embedded-linux-bsp/README.html">06.04 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

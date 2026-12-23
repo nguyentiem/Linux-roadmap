@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02.09 · Shell scripting có kiểm soát lỗi</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>02.09 · Shell scripting có kiểm soát lỗi</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../08-package-va-thu-vien/README.html">← 02.08</a> · <a href="../10-process-thread-signal/README.html">02.10 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L13</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Lệnh đầu lỗi mà cả pipeline vẫn thành công?</h2>
+<p><img src="diagrams/13.drawio.svg" alt="false trả 1 → true trả 0 → Pipeline trả 0" /></p>
+<p><strong>Cơ chế.</strong> Theo mặc định Bash dùng trạng thái lệnh cuối. Một bộ lọc có thể xử lý thành công đầu vào rỗng dù bước tạo dữ liệu đã thất bại.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> So sánh <code>(false | true; echo $?)</code> và <code>(set -o pipefail; false | true; echo $?)</code>. Kết quả lần lượt là 0 và 1. Ngoặc tròn giữ thay đổi trong shell con.</p>
+<p><a href="diagrams/13.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../05-file-va-luong-du-lieu/README.html">Liên hệ bài 08 — Thao tác file, pipe và redirect</a></p>
+<h2>Mục tiêu: làm sao biết một script thực sự hoàn thành?</h2>
+<p>Sau bài 06–12, bạn đã chạy từng lệnh. Bài này nối chúng thành một công việc: sao lưu thư mục bài tập, chỉ công bố bản sao khi tạo thành công và biết phục hồi khi có lỗi. Bạn cần giải thích được đầu vào, đầu ra, mã kết thúc; giữ nguyên tên file có khoảng trắng; kiểm tra lỗi có chủ đích; dùng hàm, khóa và dọn file tạm; cuối cùng phục hồi bản sao để đối chiếu. Lab dành cho Bash cùng GNU coreutils, GNU tar và util-linux trên Linux; không coi các lệnh này là cú pháp tương đương trên mọi <code>/bin/sh</code> hoặc BusyBox.</p>
+<h2>1. Shell, script và chương trình đang chạy khác nhau thế nào?</h2>
+<p><strong>Shell</strong> là chương trình đọc câu lệnh rồi quyết định chạy chương trình nào, truyền dữ liệu gì và nối các luồng dữ liệu ra sao. Ví dụ Bash hiểu <code>printf 'hello\n' &gt; note.txt</code>: <code>printf</code> tạo văn bản, còn Bash mở file và chuyển văn bản vào đó. <code>printf '%s\n' &quot;$BASH_VERSION&quot;</code> cho biết phiên bản Bash hiện tại nếu bạn đang dùng Bash; <code>$SHELL</code> thường mô tả shell đăng nhập, không đảm bảo là shell đang đọc lệnh.</p>
+<p><strong>Script</strong> là file văn bản chứa các câu lệnh để shell đọc theo thứ tự và theo các điều kiện. File <code>backup.sh</code> nằm trên đĩa chưa phải <strong>process</strong>, tức một lần thực thi có tài nguyên và mã số PID riêng. <code>bash backup.sh</code> tạo lần thực thi của Bash đọc file; Bash có thể tạo thêm process <code>tar</code> để đóng gói dữ liệu. Kernel, phần lõi hệ điều hành, quản lý các process và việc đọc/ghi; Bash chịu trách nhiệm diễn giải ngôn ngữ script, không trở thành kernel.</p>
+<p>Dòng <code>#!/usr/bin/env bash</code> là <strong>shebang</strong>: khi chạy trực tiếp file có quyền thực thi, nó chỉ ra trình thông dịch cần dùng. <code>env</code> tìm Bash theo <strong>PATH</strong>, danh sách thư mục tìm chương trình như <code>/usr/bin</code>. Với <code>bash backup.sh</code>, bạn đã chọn Bash nên shebang không quyết định trình thông dịch. Không chạy <code>sh backup.sh</code> rồi mặc định có các tính năng riêng của Bash.</p>
+<p><strong>Permission</strong>, hay quyền truy cập, quyết định tài khoản nào được đọc, ghi và thực thi file. <code>ls -l backup.sh</code> cho thấy các ký tự <code>r</code>, <code>w</code>, <code>x</code>; <code>chmod u+x backup.sh</code> thêm quyền thực thi cho chủ file. Lab dùng <code>bash ...</code> nên chỉ cần Bash đọc được script; không cần thêm quyền thực thi.</p>
+<h2>2. Trước khi viết lệnh, hợp đồng của công việc là gì?</h2>
+<p><strong>Argument</strong> là một đối số, tức giá trị truyền cho chương trình khi gọi. Trong <code>bash backup.sh source backups</code>, <code>source</code> và <code>backups</code> là hai argument của script. Bash gọi chúng là <code>$1</code>, <code>$2</code>; <code>$#</code> là số argument; <code>&quot;$@&quot;</code> giữ từng argument riêng biệt khi chuyển tiếp. <strong>Biến</strong> giữ một giá trị có tên, như <code>src</code>; gán <code>src='source folder'</code> không đặt khoảng trắng quanh dấu <code>=</code>.</p>
+<p><strong>Exit status</strong> là mã kết thúc mà chương trình trả cho bên gọi: <code>0</code> thường biểu thị thành công, khác <code>0</code> biểu thị lỗi hoặc trạng thái khác theo quy ước của chương trình. <code>$?</code> chỉ giữ mã của lệnh gần nhất, nên phải lấy ngay. Không suy ra thành công chỉ vì màn hình không có chữ đỏ.</p>
+<p>Ta chọn hợp đồng sau; mã <code>2</code> và <code>3</code> là quy ước của script này, không phải nghĩa bắt buộc của mọi công cụ:</p>
+<table>
+<thead>
+<tr>
+<th>Phần hợp đồng</th>
+<th>Quyết định trong lab</th>
+<th>Vì sao cần</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Đầu vào</td>
+<td>Chính xác hai thư mục: nguồn và đích</td>
+<td>Giảm suy đoán và tránh sao lưu nhầm</td>
+</tr>
+<tr>
+<td>Nguồn</td>
+<td>Tồn tại, là thư mục, không phải <code>/</code></td>
+<td>Lab chỉ xử lý dữ liệu nhỏ, không gom toàn bộ hệ thống</td>
+</tr>
+<tr>
+<td>Đích</td>
+<td>Nằm ngoài nguồn</td>
+<td>Tránh archive chứa chính archive đang tạo</td>
+</tr>
+<tr>
+<td>Thành công</td>
+<td>Mã <code>0</code>, một đường dẫn archive trên stdout</td>
+<td>Chương trình khác lấy được kết quả</td>
+</tr>
+<tr>
+<td>Sai đầu vào</td>
+<td>Mã <code>2</code>, thông báo trên stderr</td>
+<td>Tách lỗi gọi lệnh khỏi kết quả</td>
+</tr>
+<tr>
+<td>Thao tác thất bại</td>
+<td>Mã <code>1</code>; khóa thất bại mã <code>3</code></td>
+<td>Bên gọi biết việc chưa hoàn tất</td>
+</tr>
+<tr>
+<td>Chạy lại</td>
+<td>Tạo bản mới, không thay dữ liệu nguồn</td>
+<td>Đây là thiết kế chạy lại an toàn, không phải không tạo thêm file</td>
+</tr>
+</tbody>
+</table>
+<p><strong>stdout</strong> là luồng kết quả thông thường; <strong>stderr</strong> là luồng báo lỗi độc lập. <code>&gt;&amp;2</code> chuyển thông báo vào stderr. <strong>Command substitution</strong>, viết <code>result=$(command)</code>, thu stdout của lệnh vào biến và bỏ các dấu xuống dòng cuối; stderr vẫn hiện ra. Vì thế thông báo lỗi không được trộn vào đường dẫn archive. Shell không thể lưu byte NUL trong biến; lab giới hạn đường dẫn không có dấu xuống dòng cuối vì các lệnh <code>realpath</code> và <code>date</code> được thu bằng cách này.</p>
+<h2>3. Vì sao dấu nháy quyết định tính đúng đắn?</h2>
+<p><strong>Expansion</strong> là bước shell thay biểu thức bằng giá trị, ví dụ <code>&quot;$src&quot;</code> thành tên thư mục. Khi không có nháy kép, Bash còn có thể tách thành nhiều từ và mở rộng ký tự mẫu <code>*</code>, <code>?</code>, <code>[...]</code> theo tên file. Hai bước đó có thể biến một đường dẫn thành nhiều argument.</p>
+<pre><code class="language-bash">folder='source folder'
+printf '&lt;%s&gt;\n' $folder
+printf '&lt;%s&gt;\n' &quot;$folder&quot;
+</code></pre>
+<p>Kết quả minh họa của lệnh đầu là hai dòng <code>&lt;source&gt;</code> và <code>&lt;folder&gt;</code>, lệnh sau là một dòng <code>&lt;source folder&gt;</code>. Tự chạy ví dụ để thấy số argument thay đổi. Quote giá trị không vô hiệu hóa mọi ý nghĩa của công cụ nhận nó: giá trị bắt đầu <code>-</code> vẫn có thể bị công cụ hiểu là option. <strong>Option</strong> là tham số điều khiển hành vi như <code>-p</code>; nhiều công cụ chấp nhận <code>--</code> để kết thúc phần option. Bởi vậy lab viết <code>mkdir -p -- &quot;$dst&quot;</code> và <code>rm -f -- &quot;$tmp&quot;</code>.</p>
+<p><strong>Mảng Bash</strong> giữ danh sách nhiều giá trị tách biệt, thay vì ghép một chuỗi rồi cố tách lại. Ví dụ này chưa tạo archive, chỉ in các argument sẽ dùng:</p>
+<pre><code class="language-bash">src='/tmp/source folder'
+args=(-C &quot;$src&quot; .)
+printf '&lt;%s&gt;\n' &quot;${args[@]}&quot;
+</code></pre>
+<p>Bạn phải thấy ba dòng: <code>-C</code>, <code>/tmp/source folder</code>, <code>.</code>. Khi thực thi, dùng <code>tar ... &quot;${args[@]}&quot;</code>; <code>&quot;${args[*]}&quot;</code> thường ghép thành một argument. Tránh <code>eval</code> với đầu vào: nó diễn giải một chuỗi thành mã shell lần nữa; dữ liệu như dấu <code>;</code> có thể trở thành câu lệnh. Mảng và quote chuyển dữ liệu trực tiếp, không cần vòng diễn giải đó.</p>
+<h2>4. Có phải bật <code>set -e</code> là hết lỗi?</h2>
+<p>Không. <code>set</code> đổi tùy chọn của Bash. <code>set -u</code> báo lỗi khi mở rộng nhiều biến chưa gán; không kiểm tra một biến đã gán nhưng rỗng. <code>set -o pipefail</code> đổi mã của <strong>pipeline</strong>, chuỗi lệnh nối stdout lệnh trước vào stdin lệnh sau bằng <code>|</code>: thay vì chỉ lấy mã của lệnh cuối, pipeline trả mã lỗi của lệnh thất bại ngoài cùng bên phải, hoặc <code>0</code> khi tất cả thành công.</p>
+<pre><code class="language-bash">bash -c 'false | cat &gt;/dev/null; printf &quot;status=%s\n&quot; &quot;$?&quot;'
+bash -o pipefail -c 'false | cat &gt;/dev/null; printf &quot;status=%s\n&quot; &quot;$?&quot;'
+</code></pre>
+<p><code>false</code> cố ý trả <code>1</code>, <code>cat</code> đọc hết đầu vào rồi trả <code>0</code>. Bạn cần thấy <code>status=0</code> rồi <code>status=1</code>: nếu không có pipefail, lỗi ở đầu pipeline bị che bởi lệnh cuối. Đây là thử nghiệm mã trạng thái, không phải lỗi sao lưu thật.</p>
+<p><code>set -e</code> yêu cầu thoát trong nhiều tình huống lệnh thất bại, nhưng có ngoại lệ: lệnh đang được kiểm tra bởi <code>if</code>, các vị trí trong <code>&amp;&amp;</code>/<code>||</code>, và những ngữ cảnh khác. Đặc biệt một hàm gọi trong điều kiện có thể chịu các ngoại lệ đó bên trong hàm. Vì vậy lab không dùng <code>-e</code> làm cơ chế chính; từng lệnh quan trọng có kiểm tra và đường thoát rõ ràng. Đọc chính xác quy tắc trong <a href="https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html">Bash: The Set Builtin</a> và đối chiếu <code>help set</code> của máy.</p>
+<p><code>if ! tar ...; then</code> thích hợp khi chỉ cần biết thất bại. Nhưng <code>$?</code> ngay bên trong nhánh là mã của biểu thức đã đảo bởi <code>!</code>, không còn mã gốc của <code>tar</code>. Nếu cần mã gốc, dùng <code>if tar ...; then ...; else status=$?; ...; fi</code>.</p>
+<p><strong>SIGPIPE</strong> là tín hiệu kernel gửi khi một process ghi vào pipe nhưng bên đọc đã đóng. Ví dụ <code>yes | head -n 1</code>: <code>head</code> chỉ cần một dòng nên kết thúc sớm; <code>yes</code> có thể bị SIGPIPE. Bash thường biểu diễn kết thúc bởi tín hiệu bằng <code>128 + số tín hiệu</code>, trên Linux SIGPIPE thường thành <code>141</code>. Có pipefail, pipeline này có thể báo khác <code>0</code> dù bạn đã nhận đúng một dòng; phải xét mục tiêu công việc trước khi coi đó là hỏng dữ liệu.</p>
+<p><strong>Function</strong>, hay hàm, nhóm một trách nhiệm để gọi lại, như báo lỗi và thoát. <code>local</code> giới hạn biến trong phạm vi hàm giúp tránh ghi đè biến của nơi gọi. Hàm <code>die</code> bên dưới lấy mã ở <code>$1</code>, dùng <code>shift</code> bỏ argument đầu, in thông báo còn lại rồi thoát cả script. Không dùng <code>exit</code> trong hàm nếu ý định chỉ là trả lại cho nơi gọi; trường hợp đó dùng <code>return</code>.</p>
+<h2>5. Làm sao tránh công bố một bản sao đang viết dở?</h2>
+<p><strong>Archive</strong> là file gộp nhiều file cùng thông tin tên và một phần thuộc tính. GNU tar tạo archive; gzip nén dữ liệu để giảm dung lượng. Đuôi <code>.tar.gz</code> trong lab thể hiện cả hai lớp. Đóng gói không tự chứng minh có thể phục hồi đúng: phải thử giải nén và so sánh.</p>
+<p><strong>Filesystem</strong>, tức hệ thống tổ chức lưu trữ, quản lý tên file, thư mục và dữ liệu trên một vùng lưu trữ; ext4 là một ví dụ. Thư mục nguồn và đích có thể cùng filesystem hoặc khác nhau; <code>findmnt -T &quot;$HOME&quot;</code> cho biết filesystem chứa một đường dẫn. Lab tạo file tạm ngay trong thư mục đích: việc chuyển tên sang tên cuối bằng <code>mv</code> thông thường dùng rename trên cùng filesystem, tránh phải copy qua filesystem rồi để lộ file đích chưa ghi hết. Điều này giúp công bố tên file nguyên vẹn cho người đọc, không phải cam kết dữ liệu đã bền vững sau mất điện; script không có giao thức <code>fsync</code> để ép dữ liệu và thư mục xuống thiết bị.</p>
+<p><strong>Lock</strong>, hay khóa phối hợp, ngăn hai bản script cùng làm ở một đích tại một thời điểm. <code>flock</code> gắn khóa vào file đang mở; <code>exec 9&gt;...</code> mở file và giữ <strong>file descriptor</strong> số <code>9</code>, một số nhận diện kênh file của process. <code>flock -n 9</code> thử lấy khóa độc quyền mà không đợi. Khóa được giải phóng khi các descriptor giữ nó đóng; không xóa file khóa khi đang sử dụng vì bản khác có thể khóa một file khác cùng tên. Đây là khóa hợp tác: một chương trình không dùng flock vẫn ghi được vào thư mục. Khóa trên NFS/CIFS phụ thuộc hỗ trợ và cấu hình, xem <a href="https://man7.org/linux/man-pages/man1/flock.1.html">tài liệu flock của util-linux</a>.</p>
+<p><strong>Trap</strong> là quy tắc Bash chạy đoạn dọn dẹp khi nhận một số tín hiệu hoặc sự kiện. <code>trap ... EXIT</code> dọn file tạm khi Bash kết thúc bình thường hay thoát do lỗi được xử lý. <code>INT</code> thường đến từ Ctrl+C; <code>TERM</code> là yêu cầu kết thúc. Nó không chạy được sau SIGKILL, sự cố kernel hay mất điện. Khi Bash đang đợi lệnh ngoài như tar, thời điểm chạy trap cũng chịu cơ chế đợi lệnh; không coi đây là bộ điều khiển dừng tức thì.</p>
+<pre><code class="language-text">Hai đường dẫn đầu vào
+  → kiểm tra và chuẩn hóa → mở khóa đích
+  → tạo file tạm → tar ghi archive → tar đọc thử
+  → đổi tên thành bản sao chính thức → in đường dẫn
+Lỗi ở bước trước đổi tên → thoát khác 0 → trap dọn file tạm
+</code></pre>
+<p>Đọc từ trái sang phải: mỗi mũi tên chỉ bước chỉ được thực hiện khi bước trước thành công. Khóa bao phủ các bước từ tạo file tạm đến công bố. Dọn file tạm không xóa bản sao đã có từ trước. <strong>UTC</strong> là mốc giờ phối hợp chung, giúp tên không phụ thuộc múi giờ địa phương; <code>date -u</code> in theo mốc đó. Tên cuối có thời gian UTC và PID để giảm đụng tên trong lab; chưa là một giao thức đặt tên chống mọi va chạm qua nhiều máy/lần khởi động.</p>
+<h2>6. Lab: viết và chạy bản sao lưu có hợp đồng</h2>
+<h3>6.1. Chuẩn bị gì trước khi chạy?</h3>
+<p>Dùng dữ liệu tĩnh: không chương trình nào sửa thư mục nguồn trong lúc sao lưu. Không dùng database đang hoạt động vì nhiều file có thể phản ánh những thời điểm khác nhau. Thư mục đích thuộc tài khoản của bạn và không cho người khác tùy ý thay file/link trong lúc chạy; đây không phải script chống đối thủ có quyền ghi vào cây thư mục.</p>
+<pre><code class="language-bash">for tool in bash tar realpath mktemp flock date mv diff; do
+    command -v &quot;$tool&quot; || printf 'Missing: %s\n' &quot;$tool&quot; &gt;&amp;2
+done
+bash --version
+tar --version
+flock --version
+mkdir -p &quot;$HOME/linux-lab&quot;
+</code></pre>
+<p><code>command -v</code> kiểm tra tìm thấy công cụ trong PATH; nó không chứng minh phiên bản có option cần dùng. Nếu thiếu, dùng trình quản lý gói của distro đã học ở bài 11, rồi xem <code>--help</code>. Tạo file <code>~/linux-lab/backup.sh</code> trong trình soạn thảo và lưu nguyên nội dung:</p>
+<pre><code class="language-bash">#!/usr/bin/env bash
+set -u
+set -o pipefail
+
+die() {
+    local status=$1
+    shift
+    printf '%s\n' &quot;$*&quot; &gt;&amp;2
+    exit &quot;$status&quot;
+}
+
+if (( $# != 2 )); then
+    printf 'Usage: %s SOURCE_DIR DEST_DIR\n' &quot;$0&quot; &gt;&amp;2
+    exit 2
+fi
+src=$(realpath -e -- &quot;$1&quot;) || exit 2
+[[ -d &quot;$src&quot; ]] || { printf 'Source is not a directory\n' &gt;&amp;2; exit 2; }
+umask 077
+mkdir -p -- &quot;$2&quot; || exit 1
+dst=$(realpath -e -- &quot;$2&quot;) || exit 2
+if [[ &quot;$src&quot; == / || &quot;$dst&quot; == &quot;$src&quot; || &quot;$dst&quot; == &quot;$src/&quot;* ]]; then
+    printf 'Destination must be outside source; source cannot be /\n' &gt;&amp;2
+    exit 2
+fi
+exec 9&gt;&quot;$dst/.backup.lock&quot; || exit 1
+flock -n 9 || { die 3 'Backup already running or lock unavailable'; }
+tmp=$(mktemp &quot;$dst/.archive.XXXXXX&quot;) || exit 1
+trap 'rm -f -- &quot;$tmp&quot;' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if ! tar -czf &quot;$tmp&quot; -C &quot;$src&quot; .; then
+    printf 'Archive failed\n' &gt;&amp;2
+    exit 1
+fi
+tar -tzf &quot;$tmp&quot; &gt;/dev/null || exit 1
+timestamp=$(date -u +%Y%m%dT%H%M%SZ) || exit 1
+target=&quot;$dst/backup-$timestamp-$$.tar.gz&quot;
+mv -- &quot;$tmp&quot; &quot;$target&quot; || exit 1
+printf '%s\n' &quot;$target&quot;
+</code></pre>
+<p><strong>Liên kết tượng trưng</strong> là tên file chỉ sang một đường dẫn khác, như <code>source-link -&gt; source folder</code>; <code>ls -l</code> giúp nhìn đích được trỏ tới. <code>realpath -e</code> chuẩn hóa đường dẫn đã tồn tại, giải các liên kết ấy; kiểm tra trên đường dẫn chuẩn hóa giúp phát hiện đích đi vào nguồn qua một link. <code>[[ ... ]]</code> là biểu thức kiểm tra riêng của Bash; <code>(( ... ))</code> kiểm tra số học. <code>umask 077</code> hạn chế quyền mặc định cho file/thư mục mới để các tài khoản khác không được đọc; nó không sửa quyền của thư mục đích đã có. <code>mktemp</code> tạo tên tạm khó đoán và file thật, tránh kiểu tự chọn <code>/tmp/backup.tmp</code> rồi bị dùng trùng.</p>
+<p><code>tar -czf</code> có <code>c</code> là tạo, <code>z</code> là gzip, <code>f</code> là tên file archive; <code>-C &quot;$src&quot;</code> đổi thư mục làm việc của tar và <code>.</code> chọn cây nguồn. Bởi vậy archive lưu đường dẫn tương đối, không cần giải nén lên đường dẫn gốc. <code>tar -tzf</code> có <code>t</code> là liệt kê: thử đọc cấu trúc archive, nhưng chưa xác nhận dữ liệu ứng dụng nhất quán. <code>&gt;/dev/null</code> bỏ kết quả liệt kê, vẫn giữ báo lỗi.</p>
+<h3>6.2. Tạo dữ liệu có khoảng trắng, chạy và lấy kết quả</h3>
+<pre><code class="language-bash">mkdir -p &quot;$HOME/linux-lab/source folder&quot; &quot;$HOME/linux-lab/backups&quot;
+printf 'version one\n' &gt; &quot;$HOME/linux-lab/source folder/data file.txt&quot;
+bash -n &quot;$HOME/linux-lab/backup.sh&quot;
+if archive=$(bash &quot;$HOME/linux-lab/backup.sh&quot; \
+    &quot;$HOME/linux-lab/source folder&quot; &quot;$HOME/linux-lab/backups&quot;); then
+    printf 'Created: %s\n' &quot;$archive&quot;
+else
+    status=$?
+    printf 'Backup failed: status=%s\n' &quot;$status&quot; &gt;&amp;2
+fi
+</code></pre>
+<p>Chỉ tiếp tục phục hồi nếu nhánh <code>Created</code> chạy. <code>bash -n</code> đọc cú pháp mà không thực thi; không chứng minh logic đúng. Đường dẫn minh họa có dạng <code>/home/ban/linux-lab/backups/backup-20260101T120000Z-12345.tar.gz</code>; thời gian, PID, tên home trên máy bạn sẽ khác. Kiểm tra <code>tar -tzf &quot;$archive&quot;</code>: phải thấy <code>./</code> và <code>./data file.txt</code>. stdout chỉ có đường dẫn nên command substitution lấy được trực tiếp.</p>
+<h3>6.3. Phục hồi vào thư mục mới, không đè dữ liệu nguồn</h3>
+<pre><code class="language-bash">restore_dir=$(mktemp -d &quot;$HOME/linux-lab/restore.XXXXXX&quot;)
+tar -xzf &quot;$archive&quot; -C &quot;$restore_dir&quot;
+diff -r -- &quot;$HOME/linux-lab/source folder&quot; &quot;$restore_dir&quot;
+status=$?
+printf 'diff status=%s\n' &quot;$status&quot;
+</code></pre>
+<p>Kiểm tra mỗi lệnh thành công trước lệnh kế tiếp; nếu <code>mktemp</code> hoặc <code>tar</code> lỗi, dừng để đọc stderr. <code>x</code> là giải nén; thư mục đích trống mới tạo giúp không ghi đè dữ liệu hiện có. <code>diff -r</code> đối chiếu cây thư mục: mã <code>0</code> và không có nội dung khác biệt cho biết dữ liệu văn bản lab giống nhau; <code>1</code> là có khác biệt; lớn hơn <code>1</code> thường là lỗi đọc/so sánh. Không suy ra quyền, chủ sở hữu, các thuộc tính mở rộng hoặc metadata đặc biệt đều được phục hồi chỉ từ diff. Chỉ giải nén archive do bạn tin cậy; lab này không kiểm tra archive nhận từ bên ngoài.</p>
+<h3>6.4. Thử lỗi có chủ đích và khóa</h3>
+<pre><code class="language-bash">bash &quot;$HOME/linux-lab/backup.sh&quot;
+printf 'missing args status=%s\n' &quot;$?&quot;
+bash &quot;$HOME/linux-lab/backup.sh&quot; \
+    &quot;$HOME/linux-lab/no-such-source&quot; &quot;$HOME/linux-lab/backups&quot;
+printf 'missing source status=%s\n' &quot;$?&quot;
+bash &quot;$HOME/linux-lab/backup.sh&quot; \
+    &quot;$HOME/linux-lab/source folder&quot; &quot;$HOME/linux-lab/source folder/backups&quot;
+printf 'destination inside source status=%s\n' &quot;$?&quot;
+</code></pre>
+<p>Cả ba trường hợp cần mã <code>2</code>, không tạo archive chính thức. Trường hợp cuối có thể tạo thư mục <code>backups</code> rỗng trong nguồn rồi mới bị từ chối: script tạo đích trước khi chuẩn hóa; chạy lại an toàn không đồng nghĩa không có tác động nào khi đầu vào sai. Xóa riêng thư mục rỗng này bằng <code>rmdir &quot;$HOME/linux-lab/source folder/backups&quot;</code> sau thử nghiệm; <code>rmdir</code> sẽ từ chối nếu có dữ liệu.</p>
+<p>Để kiểm chứng khóa một cách xác định, mở terminal A và giữ descriptor trong 20 giây:</p>
+<pre><code class="language-bash">flock &quot;$HOME/linux-lab/backups/.backup.lock&quot; sleep 20
+</code></pre>
+<p>Trong thời gian đó, ở terminal B chạy lại script đúng hai argument rồi đọc <code>$?</code>; cần mã <code>3</code>. Sau 20 giây chạy lại cần thành công. Một lỗi quyền hoặc filesystem không hỗ trợ khóa cũng có thể tạo mã <code>3</code> trong script này: thông báo không đủ chứng minh chắc chắn có bản sao lưu khác đang chạy, cần đối chiếu quyền và môi trường. Không xóa <code>.backup.lock</code> để ép vượt khóa.</p>
+<p>Nếu có ShellCheck, chạy <code>shellcheck &quot;$HOME/linux-lab/backup.sh&quot;</code>; đây là công cụ phân tích mẫu lỗi trong mã shell, giúp tìm quote thiếu và lỗi biến, nhưng không thay thử phục hồi. Lab không yêu cầu cài công cụ nếu máy chưa có.</p>
+<h2>7. Vì sao chạy trong terminal được nhưng chạy theo lịch lại lỗi?</h2>
+<p><strong>Cron</strong> là chương trình chạy công việc theo lịch; nó có môi trường và thư mục hiện tại khác phiên tương tác. <strong>Working directory</strong> là thư mục mà đường dẫn tương đối được tính từ đó; <code>pwd</code> cho biết ở shell hiện tại. Script nên dùng đường dẫn tuyệt đối cho nguồn/đích, ghi stdout/stderr và mã kết thúc. <code>command -v tar</code> trong phiên bạn không đảm bảo cron có cùng PATH; thiết lập PATH chủ đích và kiểm tra bằng môi trường lịch thật.</p>
+<p><code>set -x</code> in dấu vết các lệnh sau expansion, hữu ích khi gỡ lỗi nhưng có thể ghi mật khẩu/token vào log. Không bật quanh bí mật. Khi bật ở lab, xem dòng đầu vào đã được tách thế nào; tắt lại bằng <code>set +x</code>. <strong>Log</strong> là bản ghi sự kiện giúp truy lại việc đã xảy ra; chỉ có dòng “started” chưa chứng minh công việc hoàn tất, cần status và kiểm tra sản phẩm.</p>
+<p>Các lỗi dễ gặp và cách đọc:</p>
+<table>
+<thead>
+<tr>
+<th>Dấu hiệu</th>
+<th>Cách suy luận và kiểm tra</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tên có khoảng trắng làm nhiều lỗi “No such file”</td>
+<td>Xem quote ở nơi truyền argument, thử <code>printf '&lt;%s&gt;\n' ...</code></td>
+</tr>
+<tr>
+<td><code>unbound variable</code></td>
+<td><code>set -u</code> gặp biến chưa gán; kiểm tra số argument trước dùng <code>$2</code></td>
+</tr>
+<tr>
+<td><code>tar: file changed as we read it</code></td>
+<td>Có ghi đồng thời; dừng writer hoặc dùng cơ chế snapshot/application backup phù hợp</td>
+</tr>
+<tr>
+<td>Có archive nhưng phục hồi thiếu quyền/thuộc tính</td>
+<td>Xem option tar và tài khoản phục hồi; diff nội dung chưa bao phủ metadata</td>
+</tr>
+<tr>
+<td><code>.archive.*</code> còn sau sự cố</td>
+<td>Trap không chạy trong mọi tình huống; kiểm tra không còn bản đang chạy trước xử lý file tạm</td>
+</tr>
+<tr>
+<td>Đích đầy hoặc không ghi được</td>
+<td>Đọc stderr và status, dùng <code>df -h</code> cho dung lượng và <code>ls -ld</code> cho quyền</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Snapshot</strong> là ảnh trạng thái của một lớp lưu trữ tại một thời điểm. Nó có thể giúp ổn định dữ liệu đầu vào, nhưng ảnh lưu trữ vẫn chưa chắc là trạng thái ứng dụng nhất quán nếu ứng dụng chưa hoàn tất giao dịch. Script chưa có chính sách giữ/xóa bản cũ, sao chép sang máy khác, mã hóa, bản kê kiểm tra toàn vẹn hay quy trình khôi phục database. Đặt nhiều archive cùng ổ nguồn không bảo vệ trước hỏng cả ổ. Các giới hạn đó thuộc thiết kế backup ở bài sau, không được che bằng dòng “success”.</p>
+<h2>8. Tự kiểm tra: áp dụng vào tình huống mới</h2>
+<ol>
+<li>Đầu vào là <code>my project</code> và <code>backup files</code>. Vì sao script vẫn nhận hai argument? <strong>Tiêu chí:</strong> chỉ rõ nháy ở câu gọi lẫn bên trong script, phân biệt số argument với số từ nhìn thấy.</li>
+<li><code>tar</code> thất bại nhưng một <code>printf</code> sau đó thành công. Nếu chỉ đọc <code>$?</code> cuối cùng, bạn kết luận gì sai? <strong>Tiêu chí:</strong> mã gần nhất là của printf; cần kiểm tra tar trước đi tiếp.</li>
+<li>Bạn thấy mã <code>3</code>. Có chắc một backup khác đang chạy không? <strong>Tiêu chí:</strong> không; kiểm tra quyền và hỗ trợ flock, ngoài khả năng tranh khóa.</li>
+<li><code>tar -t</code> thành công nhưng ứng dụng không dùng được bản phục hồi. Điều gì chưa được chứng minh? <strong>Tiêu chí:</strong> dữ liệu ứng dụng nhất quán, metadata cần thiết và quy trình phục hồi.</li>
+<li>SIGKILL đến trong khi ghi file tạm: phải thấy tên chính thức mới không? <strong>Tiêu chí:</strong> chưa đổi tên thì không; file tạm có thể còn, trap không chạy. Không khẳng định durable sau mất điện chỉ nhờ rename.</li>
+<li>Biến một lệnh thành hàm dùng ở điều kiện <code>if</code>. Vì sao phải xem lại kỳ vọng <code>set -e</code>? <strong>Tiêu chí:</strong> ngoại lệ theo ngữ cảnh có thể áp dụng cả bên trong hàm; dùng kiểm tra lỗi rõ ràng.</li>
+</ol>
+<p>Bạn đạt bài khi bản phục hồi lab trùng nội dung, các lỗi đầu vào và khóa trả mã dự kiến, giải thích được từng nhánh và nêu giới hạn. Không cần xóa dữ liệu nguồn để “thử disaster”.</p>
+<p>Mô hình cần tự nhắc: shell diễn giải → truyền argument nguyên vẹn → kiểm tra từng thao tác → giữ file dở ở tên tạm → công bố khi hợp lệ → phục hồi để xác nhận. Bài 14 sẽ dùng cùng thói quen này để đọc từng giai đoạn máy khởi động thay vì sửa theo phỏng đoán.</p>
+<h2>Nguồn và cách đối chiếu trên máy</h2>
+<ul>
+<li><a href="https://www.gnu.org/software/bash/manual/bash.html">GNU Bash Reference Manual</a>: expansion, arrays, functions, trap, pipeline; đọc thêm <code>help trap</code>, <code>help set</code>, <code>help local</code> trên bản cài thực tế.</li>
+<li><a href="https://www.gnu.org/software/tar/manual/tar.html">GNU tar manual</a>: create, list, extract và những giới hạn của backup. Đối chiếu <code>tar --version</code>/<code>tar --help</code> vì BusyBox tar có thể khác.</li>
+<li><a href="https://www.gnu.org/software/coreutils/manual/html_node/mktemp-invocation.html">GNU coreutils: mktemp</a>: tạo file/thư mục tạm; <code>man mktemp</code>, <code>man realpath</code>, <code>man mv</code> của máy là mốc option thực tế.</li>
+<li><a href="https://www.shellcheck.net/">ShellCheck documentation</a>: phân tích lỗi shell phổ biến.</li>
+</ul>
+<p>Các đầu ra trong bài là minh họa/tiêu chí quan sát, không phải kết quả cố định cho máy của bạn.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../08-package-va-thu-vien/README.html">← 02.08</a> · <a href="../10-process-thread-signal/README.html">02.10 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

@@ -27,9 +27,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 1. Linux Fundamentals
 
-> **Bài học**: [Bài 01 · Linux Fundamentals & Yêu cầu phần cứng](lessons/01-linux-fundamentals.md) · **Chỉnh sửa trên draw.io**: [01-linux-architecture-hw.drawio.svg](lessons/diagrams/01-linux-architecture-hw.drawio.svg)
+> **Bài học**: [Bài 01 · Linux Fundamentals & Yêu cầu phần cứng](../02-linux-fundamentals/02-linux-fundamentals/README.md) · **Chỉnh sửa trên draw.io**: [01-linux-architecture-hw.drawio.svg](../02-linux-fundamentals/02-linux-fundamentals/diagrams/01-linux-architecture-hw.drawio.svg)
 
-![Bài 01 · Kiến trúc Linux phân tầng & Yêu cầu phần cứng](lessons/diagrams/01-linux-architecture-hw.drawio.svg)
+![Bài 01 · Kiến trúc Linux phân tầng & Yêu cầu phần cứng](../02-linux-fundamentals/02-linux-fundamentals/diagrams/01-linux-architecture-hw.drawio.svg)
 
 - [ ] Linux Architecture, Kernel Space và User Space, System Call
 - [ ] Shell, Bash, Linux Commands, Shell Scripting
@@ -39,9 +39,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 2. Compilation & Execution
 
-> **Bài học**: [Bài 02 · Compilation & Execution](lessons/02-compilation-execution.md) · **Chỉnh sửa trên draw.io**: [02-compilation-elf-linking.drawio.svg](lessons/diagrams/02-compilation-elf-linking.drawio.svg)
+> **Bài học**: [Bài 02 · Compilation & Execution](../03-system-programming/01-compilation-execution/README.md) · **Chỉnh sửa trên draw.io**: [02-compilation-elf-linking.drawio.svg](../03-system-programming/01-compilation-execution/diagrams/02-compilation-elf-linking.drawio.svg)
 
-![Bài 02 · Chuỗi biên dịch GCC, ELF & Dynamic Linking](lessons/diagrams/02-compilation-elf-linking.drawio.svg)
+![Bài 02 · Chuỗi biên dịch GCC, ELF & Dynamic Linking](../03-system-programming/01-compilation-execution/diagrams/02-compilation-elf-linking.drawio.svg)
 
 - [ ] GCC, G++, Preprocessor, Compiler, Assembler, Linker
 - [ ] Makefile, CMake, Cross Compilation, ABI
@@ -51,9 +51,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 3. Process Management
 
-> **Bài học**: [Bài 03 · Process Management](lessons/03-process-management.md) · **Chỉnh sửa trên draw.io**: [03-process-lifecycle-cow.drawio.svg](lessons/diagrams/03-process-lifecycle-cow.drawio.svg)
+> **Bài học**: [Bài 03 · Process Management](../03-system-programming/03-process-management/README.md) · **Chỉnh sửa trên draw.io**: [03-process-lifecycle-cow.drawio.svg](../03-system-programming/03-process-management/diagrams/03-process-lifecycle-cow.drawio.svg)
 
-![Bài 03 · Vòng đời Tiến trình & Copy-on-Write](lessons/diagrams/03-process-lifecycle-cow.drawio.svg)
+![Bài 03 · Vòng đời Tiến trình & Copy-on-Write](../03-system-programming/03-process-management/diagrams/03-process-lifecycle-cow.drawio.svg)
 
 - [ ] Program và Process, PCB, task_struct, PID, PPID
 - [ ] Process Lifecycle, Process States, Context Switching
@@ -63,9 +63,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 4. Thread & Concurrency
 
-> **Bài học**: [Bài 04 · Thread & Concurrency](lessons/04-thread-concurrency.md) · **Chỉnh sửa trên draw.io**: [04-thread-sync-priority-inversion.drawio.svg](lessons/diagrams/04-thread-sync-priority-inversion.drawio.svg)
+> **Bài học**: [Bài 04 · Thread & Concurrency](../03-system-programming/04-thread-concurrency/README.md) · **Chỉnh sửa trên draw.io**: [04-thread-sync-priority-inversion.drawio.svg](../03-system-programming/04-thread-concurrency/diagrams/04-thread-sync-priority-inversion.drawio.svg)
 
-![Bài 04 · Process vs Thread & Priority Inheritance](lessons/diagrams/04-thread-sync-priority-inversion.drawio.svg)
+![Bài 04 · Process vs Thread & Priority Inheritance](../03-system-programming/04-thread-concurrency/diagrams/04-thread-sync-priority-inversion.drawio.svg)
 
 - [ ] Process và Thread, Pthreads, Thread Lifecycle, Join, Detach, Cancellation, TLS
 - [ ] Race Condition, Critical Section, Mutex, Semaphore, Spinlock
@@ -75,9 +75,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 5. Inter-Process Communication (IPC)
 
-> **Bài học**: [Bài 05 · Inter-Process Communication](lessons/05-ipc.md) · **Chỉnh sửa trên draw.io**: [05-ipc-comparison-zerocopy.drawio.svg](lessons/diagrams/05-ipc-comparison-zerocopy.drawio.svg)
+> **Bài học**: [Bài 05 · Inter-Process Communication](../03-system-programming/05-ipc/README.md) · **Chỉnh sửa trên draw.io**: [05-ipc-comparison-zerocopy.drawio.svg](../03-system-programming/05-ipc/diagrams/05-ipc-comparison-zerocopy.drawio.svg)
 
-![Bài 05 · Bản đồ IPC & Copy vs Zero-Copy](lessons/diagrams/05-ipc-comparison-zerocopy.drawio.svg)
+![Bài 05 · Bản đồ IPC & Copy vs Zero-Copy](../03-system-programming/05-ipc/diagrams/05-ipc-comparison-zerocopy.drawio.svg)
 
 - [ ] Anonymous Pipe, Named Pipe (FIFO), Message Queue
 - [ ] Shared Memory, Memory-Mapped File, Zero-copy
@@ -86,9 +86,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 6. Memory Management
 
-> **Bài học**: [Bài 06 · Memory Management](lessons/06-memory-management.md) · **Chỉnh sửa trên draw.io**: [06-virtual-memory-mmu-layout.drawio.svg](lessons/diagrams/06-virtual-memory-mmu-layout.drawio.svg)
+> **Bài học**: [Bài 06 · Memory Management](../03-system-programming/06-memory-management/README.md) · **Chỉnh sửa trên draw.io**: [06-virtual-memory-mmu-layout.drawio.svg](../03-system-programming/06-memory-management/diagrams/06-virtual-memory-mmu-layout.drawio.svg)
 
-![Bài 06 · MMU, Page Table, TLB & Memory Layout](lessons/diagrams/06-virtual-memory-mmu-layout.drawio.svg)
+![Bài 06 · MMU, Page Table, TLB & Memory Layout](../03-system-programming/06-memory-management/diagrams/06-virtual-memory-mmu-layout.drawio.svg)
 
 - [ ] Physical Memory, Virtual Address Space, MMU, Page Table, Paging, TLB
 - [ ] Page Fault, Demand Paging, Copy-on-Write, Swap, OOM Killer
@@ -100,9 +100,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 7. File System & File I/O
 
-> **Bài học**: [Bài 07 · File System & File I/O](lessons/07-filesystem-file-io.md) · **Chỉnh sửa trên draw.io**: [07-filesystem-file-io.drawio.svg](lessons/diagrams/07-filesystem-file-io.drawio.svg)
+> **Bài học**: [Bài 07 · File System & File I/O](../03-system-programming/07-filesystem-file-io/README.md) · **Chỉnh sửa trên draw.io**: [07-filesystem-file-io.drawio.svg](../03-system-programming/07-filesystem-file-io/diagrams/07-filesystem-file-io.drawio.svg)
 
-![Bài 07 · Kiến trúc VFS 3 tầng & Page Cache](lessons/diagrams/07-filesystem-file-io.drawio.svg)
+![Bài 07 · Kiến trúc VFS 3 tầng & Page Cache](../03-system-programming/07-filesystem-file-io/diagrams/07-filesystem-file-io.drawio.svg)
 
 - [ ] Everything Is a File, File Descriptor (FD), FD Table, Open File Description
 - [ ] Inode, Dentry, Virtual File System (VFS)
@@ -114,9 +114,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 8. Signal & Timer
 
-> **Bài học**: [Bài 08 · Signal & Timer](lessons/08-signal-timer.md) · **Chỉnh sửa trên draw.io**: [08-signal-timer-eventloop.drawio.svg](lessons/diagrams/08-signal-timer-eventloop.drawio.svg)
+> **Bài học**: [Bài 08 · Signal & Timer](../03-system-programming/08-signal-timer/README.md) · **Chỉnh sửa trên draw.io**: [08-signal-timer-eventloop.drawio.svg](../03-system-programming/08-signal-timer/diagrams/08-signal-timer-eventloop.drawio.svg)
 
-![Bài 08 · Signal & Kiến trúc signalfd/timerfd](lessons/diagrams/08-signal-timer-eventloop.drawio.svg)
+![Bài 08 · Signal & Kiến trúc signalfd/timerfd](../03-system-programming/08-signal-timer/diagrams/08-signal-timer-eventloop.drawio.svg)
 
 - [ ] Signal Handler, `signal()`, `sigaction()`, `kill()`, `raise()`
 - [ ] Signal Mask, Pending Signal, Real-time Signal, Async-Signal Safety, signalfd
@@ -125,9 +125,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 9. CPU Scheduling & Real-time Linux
 
-> **Bài học**: [Bài 09 · CPU Scheduling & Real-time Linux](lessons/09-cpu-scheduling-realtime.md) · **Chỉnh sửa trên draw.io**: [09-scheduler-realtime-preempt.drawio.svg](lessons/diagrams/09-scheduler-realtime-preempt.drawio.svg)
+> **Bài học**: [Bài 09 · CPU Scheduling & Real-time Linux](../04-kernel-internals/06-cpu-scheduling-realtime/README.md) · **Chỉnh sửa trên draw.io**: [09-scheduler-realtime-preempt.drawio.svg](../04-kernel-internals/06-cpu-scheduling-realtime/diagrams/09-scheduler-realtime-preempt.drawio.svg)
 
-![Bài 09 · Linux Scheduler & PREEMPT_RT](lessons/diagrams/09-scheduler-realtime-preempt.drawio.svg)
+![Bài 09 · Linux Scheduler & PREEMPT_RT](../04-kernel-internals/06-cpu-scheduling-realtime/diagrams/09-scheduler-realtime-preempt.drawio.svg)
 
 - [ ] Linux Scheduler, Preemptive Scheduling, CFS, EEVDF
 - [ ] Scheduling Policy, SCHED_OTHER, SCHED_FIFO, SCHED_RR, SCHED_DEADLINE
@@ -137,9 +137,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 10. I/O Multiplexing & Event Driven
 
-> **Bài học**: [Bài 10 · I/O Multiplexing & Event Driven](lessons/10-io-multiplexing-event-driven.md) · **Chỉnh sửa trên draw.io**: [10-epoll-reactor-iouring.drawio.svg](lessons/diagrams/10-epoll-reactor-iouring.drawio.svg)
+> **Bài học**: [Bài 10 · I/O Multiplexing & Event Driven](../03-system-programming/09-io-multiplexing-event-driven/README.md) · **Chỉnh sửa trên draw.io**: [10-epoll-reactor-iouring.drawio.svg](../03-system-programming/09-io-multiplexing-event-driven/diagrams/10-epoll-reactor-iouring.drawio.svg)
 
-![Bài 10 · epoll Reactor vs io_uring Proactor](lessons/diagrams/10-epoll-reactor-iouring.drawio.svg)
+![Bài 10 · epoll Reactor vs io_uring Proactor](../03-system-programming/09-io-multiplexing-event-driven/diagrams/10-epoll-reactor-iouring.drawio.svg)
 
 - [ ] `select()`, `poll()`, epoll, Level Triggered, Edge Triggered
 - [ ] Event Loop, Reactor Pattern, Proactor Pattern
@@ -147,9 +147,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 11. Linux Networking
 
-> **Bài học**: [Bài 11 · Linux Networking](lessons/11-linux-networking.md) · **Chỉnh sửa trên draw.io**: [11-tcp-socket-lifecycle-stack.drawio.svg](lessons/diagrams/11-tcp-socket-lifecycle-stack.drawio.svg)
+> **Bài học**: [Bài 11 · Linux Networking](../07-linux-networking/02-linux-networking/README.md) · **Chỉnh sửa trên draw.io**: [11-tcp-socket-lifecycle-stack.drawio.svg](../07-linux-networking/02-linux-networking/diagrams/11-tcp-socket-lifecycle-stack.drawio.svg)
 
-![Bài 11 · Vòng đời TCP Socket & TCP/IP Stack](lessons/diagrams/11-tcp-socket-lifecycle-stack.drawio.svg)
+![Bài 11 · Vòng đời TCP Socket & TCP/IP Stack](../07-linux-networking/02-linux-networking/diagrams/11-tcp-socket-lifecycle-stack.drawio.svg)
 
 - [ ] OSI Model, TCP/IP, MAC, IP, ARP, TCP và UDP
 - [ ] Socket Programming, `socket()`, `bind()`, `listen()`, `accept()`, `connect()`, `send()`, `recv()`
@@ -159,9 +159,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 12. Linux Kernel Architecture
 
-> **Bài học**: [Bài 12 · Linux Kernel Architecture](lessons/12-linux-kernel-architecture.md) · **Chỉnh sửa trên draw.io**: [12-kernel-interrupt-bottomhalf.drawio.svg](lessons/diagrams/12-kernel-interrupt-bottomhalf.drawio.svg)
+> **Bài học**: [Bài 12 · Linux Kernel Architecture](../04-kernel-internals/01-linux-kernel-architecture/README.md) · **Chỉnh sửa trên draw.io**: [12-kernel-interrupt-bottomhalf.drawio.svg](../04-kernel-internals/01-linux-kernel-architecture/diagrams/12-kernel-interrupt-bottomhalf.drawio.svg)
 
-![Bài 12 · Top Half, Bottom Half & Interrupt vs Process Context](lessons/diagrams/12-kernel-interrupt-bottomhalf.drawio.svg)
+![Bài 12 · Top Half, Bottom Half & Interrupt vs Process Context](../04-kernel-internals/01-linux-kernel-architecture/diagrams/12-kernel-interrupt-bottomhalf.drawio.svg)
 
 - [ ] Monolithic Kernel, System Call Interface, Kernel Mode và User Mode
 - [ ] Kernel Thread, Kernel Module, Kernel Preemption
@@ -172,9 +172,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 13. Linux Device Driver
 
-> **Bài học**: [Bài 13 · Linux Device Driver](lessons/13-linux-device-driver.md) · **Chỉnh sửa trên draw.io**: [13-driver-device-model-dt.drawio.svg](lessons/diagrams/13-driver-device-model-dt.drawio.svg)
+> **Bài học**: [Bài 13 · Linux Device Driver](../06-embedded-linux/02-linux-device-driver/README.md) · **Chỉnh sửa trên draw.io**: [13-driver-device-model-dt.drawio.svg](../06-embedded-linux/02-linux-device-driver/diagrams/13-driver-device-model-dt.drawio.svg)
 
-![Bài 13 · Device Model, Device Tree & Luồng Syscall xuống Phần cứng](lessons/diagrams/13-driver-device-model-dt.drawio.svg)
+![Bài 13 · Device Model, Device Tree & Luồng Syscall xuống Phần cứng](../06-embedded-linux/02-linux-device-driver/diagrams/13-driver-device-model-dt.drawio.svg)
 
 - [ ] Loadable Kernel Module (LKM), Character Device, Block Device, Network Device
 - [ ] Major, Minor, file_operations, `copy_to_user()`, `copy_from_user()`
@@ -185,9 +185,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 14. Embedded Linux
 
-> **Bài học**: [Bài 14 · Embedded Linux](lessons/14-embedded-linux.md) · **Chỉnh sửa trên draw.io**: [14-embedded-boot-sequence-ota.drawio.svg](lessons/diagrams/14-embedded-boot-sequence-ota.drawio.svg)
+> **Bài học**: [Bài 14 · Embedded Linux](../06-embedded-linux/03-embedded-linux/README.md) · **Chỉnh sửa trên draw.io**: [14-embedded-boot-sequence-ota.drawio.svg](../06-embedded-linux/03-embedded-linux/diagrams/14-embedded-boot-sequence-ota.drawio.svg)
 
-![Bài 14 · Chuỗi Boot Embedded Linux & OTA A/B](lessons/diagrams/14-embedded-boot-sequence-ota.drawio.svg)
+![Bài 14 · Chuỗi Boot Embedded Linux & OTA A/B](../06-embedded-linux/03-embedded-linux/diagrams/14-embedded-boot-sequence-ota.drawio.svg)
 
 - [ ] Boot Sequence, Boot ROM, SPL, U-Boot, Bootloader, Kernel Image, Device Tree
 - [ ] Root Filesystem (RootFS), Initramfs, Init Process (PID 1), BusyBox, systemd
@@ -197,9 +197,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 15. Debugging & Performance
 
-> **Bài học**: [Bài 15 · Debugging & Performance](lessons/15-debugging-performance.md) · **Chỉnh sửa trên draw.io**: [15-debug-perf-methodology.drawio.svg](lessons/diagrams/15-debug-perf-methodology.drawio.svg)
+> **Bài học**: [Bài 15 · Debugging & Performance](../05-debugging-performance/02-debugging-performance/README.md) · **Chỉnh sửa trên draw.io**: [15-debug-perf-methodology.drawio.svg](../05-debugging-performance/02-debugging-performance/diagrams/15-debug-perf-methodology.drawio.svg)
 
-![Bài 15 · Bản đồ Công cụ Debug & Profiling](lessons/diagrams/15-debug-perf-methodology.drawio.svg)
+![Bài 15 · Bản đồ Công cụ Debug & Profiling](../05-debugging-performance/02-debugging-performance/diagrams/15-debug-perf-methodology.drawio.svg)
 
 - [ ] GDB, GDB Server, Core Dump, strace, ltrace
 - [ ] Valgrind, AddressSanitizer, ThreadSanitizer
@@ -208,9 +208,9 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ### 16. Linux Security & Isolation
 
-> **Bài học**: [Bài 16 · Linux Security & Isolation](lessons/16-linux-security-isolation.md) · **Chỉnh sửa trên draw.io**: [16-security-defense-in-depth.drawio.svg](lessons/diagrams/16-security-defense-in-depth.drawio.svg)
+> **Bài học**: [Bài 16 · Linux Security & Isolation](../08-system-administration/04-linux-security-isolation/README.md) · **Chỉnh sửa trên draw.io**: [16-security-defense-in-depth.drawio.svg](../08-system-administration/04-linux-security-isolation/diagrams/16-security-defense-in-depth.drawio.svg)
 
-![Bài 16 · Phòng thủ Đa tầng & Container Isolation](lessons/diagrams/16-security-defense-in-depth.drawio.svg)
+![Bài 16 · Phòng thủ Đa tầng & Container Isolation](../08-system-administration/04-linux-security-isolation/diagrams/16-security-defense-in-depth.drawio.svg)
 
 - [ ] UID, GID, File Permissions, Linux Capabilities, Privilege Separation
 - [ ] ASLR, NX Bit, Stack Canary
@@ -219,7 +219,7 @@ Hai phần cuối giữ mức tối thiểu của từng kỹ năng trong bảng
 
 ## Đối chiếu FreeRTOS với Linux
 
-> **Bài học giải thích sâu**: [Bài 19 · Chuyển đổi FreeRTOS ↔ Linux, 5 câu hỏi cốt lõi & Dự án kết hợp](lessons/19-capstone-freertos-bridge.md)
+> **Bài học giải thích sâu**: [Bài 19 · Chuyển đổi FreeRTOS ↔ Linux, 5 câu hỏi cốt lõi & Dự án kết hợp](../09-projects/01-capstone-freertos-bridge/README.md)
 
 Các cặp dưới đây tương đồng về vai trò. Cơ chế thực thi và phạm vi chia sẻ tài nguyên có thể khác nhau.
 
@@ -253,9 +253,9 @@ Các cặp dưới đây tương đồng về vai trò. Cơ chế thực thi và
 
 ## Nhánh A · Linux Networking
 
-> **Bài học chuyên sâu**: [Bài 17 · Nhánh A — Linux Networking (Junior → Senior)](lessons/17-track-a-linux-networking.md) · **Chỉnh sửa trên draw.io**: [17-networking-packet-flow-fsm.drawio.svg](lessons/diagrams/17-networking-packet-flow-fsm.drawio.svg)
+> **Bài học chuyên sâu**: [Bài 17 · Nhánh A — Linux Networking (Junior → Senior)](../07-linux-networking/04-track-a-linux-networking/README.md) · **Chỉnh sửa trên draw.io**: [17-networking-packet-flow-fsm.drawio.svg](../07-linux-networking/04-track-a-linux-networking/diagrams/17-networking-packet-flow-fsm.drawio.svg)
 
-![Bài 17 · Đường đi gói tin Netfilter & FSM Tự phục hồi](lessons/diagrams/17-networking-packet-flow-fsm.drawio.svg)
+![Bài 17 · Đường đi gói tin Netfilter & FSM Tự phục hồi](../07-linux-networking/04-track-a-linux-networking/diagrams/17-networking-packet-flow-fsm.drawio.svg)
 
 ### Junior · Viết ứng dụng và chẩn đoán kết nối
 
@@ -290,9 +290,9 @@ Các cặp dưới đây tương đồng về vai trò. Cơ chế thực thi và
 
 ## Nhánh B · Embedded Linux BSP và board bring-up
 
-> **Bài học chuyên sâu**: [Bài 18 · Nhánh B — Embedded Linux BSP & Board Bring-up (Junior → Senior)](lessons/18-track-b-embedded-linux-bsp.md) · **Chỉnh sửa trên draw.io**: [18-bsp-ethernet-bringup-flow.drawio.svg](lessons/diagrams/18-bsp-ethernet-bringup-flow.drawio.svg)
+> **Bài học chuyên sâu**: [Bài 18 · Nhánh B — Embedded Linux BSP & Board Bring-up (Junior → Senior)](../06-embedded-linux/04-track-b-embedded-linux-bsp/README.md) · **Chỉnh sửa trên draw.io**: [18-bsp-ethernet-bringup-flow.drawio.svg](../06-embedded-linux/04-track-b-embedded-linux-bsp/diagrams/18-bsp-ethernet-bringup-flow.drawio.svg)
 
-![Bài 18 · Bring-up Ethernet & 10 Mốc First-Boot Board Mới](lessons/diagrams/18-bsp-ethernet-bringup-flow.drawio.svg)
+![Bài 18 · Bring-up Ethernet & 10 Mốc First-Boot Board Mới](../06-embedded-linux/04-track-b-embedded-linux-bsp/diagrams/18-bsp-ethernet-bringup-flow.drawio.svg)
 
 ### Junior · Build và chẩn đoán boot trên board đã có hỗ trợ
 
@@ -323,9 +323,9 @@ Các cặp dưới đây tương đồng về vai trò. Cơ chế thực thi và
 
 ## Dự án kết hợp · Board Linux tự phục hồi kết nối Ethernet
 
-> **Thiết kế chi tiết & Hướng dẫn lab**: [Bài 19 · Dự án kết hợp](lessons/19-capstone-freertos-bridge.md) · **Chỉnh sửa trên draw.io**: [19-capstone-self-healing-arch.drawio.svg](lessons/diagrams/19-capstone-self-healing-arch.drawio.svg)
+> **Thiết kế chi tiết & Hướng dẫn lab**: [Bài 19 · Dự án kết hợp](../09-projects/01-capstone-freertos-bridge/README.md) · **Chỉnh sửa trên draw.io**: [19-capstone-self-healing-arch.drawio.svg](../09-projects/01-capstone-freertos-bridge/diagrams/19-capstone-self-healing-arch.drawio.svg)
 
-![Bài 19 · Kiến trúc Dự án Board Linux Tự phục hồi Ethernet](lessons/diagrams/19-capstone-self-healing-arch.drawio.svg)
+![Bài 19 · Kiến trúc Dự án Board Linux Tự phục hồi Ethernet](../09-projects/01-capstone-freertos-bridge/diagrams/19-capstone-self-healing-arch.drawio.svg)
 
 Dùng board đã có BSP và cổng Ethernet. Nếu chưa có phần cứng, có thể làm phần ứng dụng với network namespace trên PC. Phần kiểm tra điện, PHY và khởi động board mới cần thực hành trên phần cứng.
 

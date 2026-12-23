@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03.01 · Compilation &amp; Execution</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>03.01 · Compilation &amp; Execution</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-system-call/README.html">03.02 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B02</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · Thư viện và nạp chương trình (bài <a href="../../02-linux-fundamentals/08-package-va-thu-vien/README.html">11</a>, <a href="../02-system-call/README.html">16</a>). <strong>Trọng tâm thực hành</strong> · Cross-compile, ELF và ABI.</p>
+<h2>Biên dịch thành công sao bo mạch không chạy được?</h2>
+<p>Compiler mặc định có thể tạo mã cho máy x86 trong khi bo dùng ARM. So trường Machine của <code>readelf -h ./demo</code> với kiến trúc đích. Nếu đúng kiến trúc nhưng báo thiếu tệp, xem cả đường dẫn bộ nạp trong <code>readelf -l ./demo</code>.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Hiểu trọn vẹn vòng đời từ mã nguồn C/C++ đến file thực thi ELF nạp vào RAM, xây dựng hệ thống build chuyên nghiệp (Makefile/CMake), biên dịch chéo (Cross Compilation), hiểu ABI, thư viện tĩnh/động và thành thạo bộ công cụ mổ xẻ binary (<code>readelf</code>, <code>objdump</code>, <code>nm</code>, <code>ldd</code>).
+<strong>Liên hệ MCU/FreeRTOS</strong>: Trên MCU bạn quen dùng <code>arm-none-eabi-gcc</code> + Linker Script (<code>.ld</code>) tạo file <code>.elf</code>/<code>.bin</code> flash cố định tại địa chỉ <code>0x08000000</code>. Trên Linux, Linker tạo file ELF chạy trong <strong>không gian địa chỉ ảo</strong>, có thêm lớp <strong>Dynamic Linker (<code>ld-linux</code>)</strong> nạp thư viện <code>.so</code> lúc runtime qua cơ chế PIC và PLT/GOT.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Chuỗi biên dịch GCC, Cấu trúc ELF &amp; Dynamic Linking (PLT/GOT)</h2>
+<p><img src="diagrams/02-compilation-elf-linking.drawio.svg" alt="Chuỗi biên dịch GCC, Cấu trúc ELF &amp; Dynamic Linking (PLT/GOT)" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/02-compilation-elf-linking.drawio.svg"><code>diagrams/02-compilation-elf-linking.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Hàng trên (4 giai đoạn biên dịch)</strong>: Từ <code>.c/.h</code> → <code>-E</code> (Preprocessor mở macro/header) → <code>-S</code> (Compiler sinh Assembly tối ưu) → <code>-c</code> (Assembler tạo <code>.o</code>) → <strong>Linker</strong> ghép <code>.o</code> + <code>.a</code> (copy thẳng mã) + tham chiếu <code>.so</code> (ghi vào <code>NEEDED</code>).</li>
+<li><strong>Khối dưới trái (ELF &amp; 4 công cụ soi)</strong>: Mỗi segment ELF có quyền riêng (<code>.text</code> R-X, <code>.data/.bss</code> RW-). Khi cross-compile, luôn dùng <code>readelf -d</code> và <code>readelf -A</code> trên máy Host để kiểm tra phụ thuộc <code>.so</code> và ABI thay vì <code>ldd</code>.</li>
+<li><strong>Khối dưới phải (PLT/GOT Lazy Binding)</strong>: Lần đầu gọi <code>printf@PLT</code>, bảng <code>GOT</code> chuyển sang <code>ld-linux</code> Resolver để tra địa chỉ thực rồi vá lại <code>GOT</code>; từ lần gọi thứ 2 nhảy thẳng vào <code>libc.so</code>. Bật Full RELRO (<code>-Wl,-z,now</code>) resolve trước lúc chạy để giảm jitter và chống GOT overwrite.</li>
+</ul>
+<hr />
+<h2>1. GCC, G++ &amp; 4 Giai đoạn Biên dịch</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p><strong>GCC</strong> (GNU Compiler Collection) là bộ driver điều phối 4 bước biến đổi mã nguồn thành binary; <strong>G++</strong> thực chất gọi cùng bộ compiler backend nhưng mặc định xử lý mã nguồn là C++ và tự động link thêm thư viện chuẩn C++ (<code>-lstdc++</code>).</p>
+<pre><code>main.c ──► [1. Preprocessor (cpp)]  ──► main.i  (mở rộng #include, #define, xóa comment)
+       ──► [2. Compiler (cc1/cc1plus)] ──► main.s  (tối ưu hóa &amp; sinh Assembly theo kiến trúc CPU)
+       ──► [3. Assembler (as)]      ──► main.o  (mã máy relocatable object, địa chỉ chưa cố định)
+       ──► [4. Linker (ld)]         ──► a.out   (gộp .o + libs, giải quyết symbol, gán địa chỉ ảo)
+</code></pre>
+<ul>
+<li><strong>Preprocessor</strong>: Xử lý chỉ thị <code>#include</code>, <code>#define</code>, <code>#ifdef</code> thuần văn bản. Lỗi hay gặp: thiếu header (<code>-I</code>), macro mở rộng sai.</li>
+<li><strong>Compiler</strong>: Phân tích cú pháp, kiểm tra kiểu, tối ưu hóa (<code>-O0</code>, <code>-O2</code>, <code>-Os</code>, <code>-O3</code>), sinh mã Assembly. Đây là bước tiêu tốn thời gian build nhất.</li>
+<li><strong>Assembler</strong>: Dịch Assembly sang mã máy nhị phân trong file Object (<code>.o</code>). Các hàm ngoài file (như <code>printf</code>) được để trống dưới dạng <strong>Undefined Symbol (<code>U</code>)</strong> kèm <strong>Relocation Entry</strong>.</li>
+<li><strong>Linker</strong>: Ghép các section (<code>.text</code>, <code>.data</code>, <code>.bss</code>) từ nhiều file <code>.o</code> và thư viện (<code>.a</code>/<code>.so</code>), điền địa chỉ thực vào các vị trí relocation, gắn thêm startup code (<code>crt1.o</code> gọi <code>__libc_start_main</code> rồi mới gọi <code>main()</code>).</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Chạy từng giai đoạn riêng lẻ để quan sát đầu ra
+gcc -E main.c -o main.i                 # 1. Preprocessor (xem macro mở rộng thực tế)
+gcc -S -O2 main.i -o main.s             # 2. Compiler (soi assembly ARM/x86)
+gcc -c main.s -o main.o                 # 3. Assembler (tạo object file)
+gcc main.o -o app -lm                   # 4. Linker (link thư viện math libm.so)
+
+# Biên dịch chuẩn an toàn cho phát triển C/C++
+gcc -Wall -Wextra -Werror -O2 -g main.c -o app
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Dùng <code>gcc -E</code> để debug những macro chồng chéo phức tạp trong Linux Kernel hoặc driver.</li>
+<li>Dùng <code>gcc -S -O2</code> để kiểm tra compiler có tự động vectorize vòng lặp hay loại bỏ đoạn code bị tối ưu quá tay hay không.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Thứ tự cờ link thư viện với GCC/GNU <code>ld</code></strong>: Linker duyệt từ <strong>trái sang phải</strong> để giải quyết undefined symbol. Viết <code>gcc -lm main.c</code> có thể báo <code>undefined reference to 'sin'</code>; <strong>phải đặt thư viện sau file <code>.c</code>/<code>.o</code> dùng nó</strong>: <code>gcc main.c -lm</code>.</li>
+<li><strong>Name Mangling C vs C++</strong>: G++ mã hóa tên hàm kèm kiểu tham số (vd <code>_Z3fooi</code>) để hỗ trợ function overloading. Khi gọi hàm C từ C++ (hoặc ngược lại), bắt buộc bọc <code>extern &quot;C&quot; { ... }</code> trong header để Linker tìm khớp symbol.</li>
+</ul>
+<hr />
+<h2>2. Makefile, CMake, Cross Compilation &amp; ABI</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Makefile</strong>: Công cụ tự động hóa build dựa trên đồ thị phụ thuộc (<code>target: prerequisites</code>) và so sánh <strong>timestamp</strong> file — chỉ biên dịch lại những file <code>.c</code> thay đổi (incremental build).</li>
+<li><strong>CMake</strong>: Meta-build system (sinh ra <code>Makefile</code> hoặc <code>Ninja</code> build file), quản lý dự án C/C++ đa nền tảng, dễ tách cấu hình host và cross-compile qua <strong>Toolchain File</strong>.</li>
+<li><strong>Cross Compilation</strong>: Biên dịch trên máy <strong>Host</strong> (thường là <code>x86_64</code>) để chạy trên <strong>Target</strong> (vd <code>arm</code>, <code>aarch64</code>, <code>riscv64</code>). Quy ước tên gọi bộ công cụ theo bộ ba <em>target triplet</em>: <code>&lt;arch&gt;-&lt;vendor&gt;-&lt;os&gt;-&lt;abi&gt;-gcc</code>, ví dụ:
+<ul>
+<li><code>arm-linux-gnueabihf-gcc</code>: ARM 32-bit, Linux, GNU libc, EABI hard-float.</li>
+<li><code>aarch64-linux-gnu-gcc</code>: ARM 64-bit (ARMv8), Linux, GNU libc.</li>
+<li>Quan trọng nhất khi cross-compile là <strong><code>--sysroot=/path/to/target/sysroot</code></strong>: trỏ compiler/linker tìm header (<code>/usr/include</code>) và thư viện (<code>/usr/lib</code>) của <em>target</em>, tuyệt đối không lấy nhầm của host PC.</li>
+</ul>
+</li>
+<li><strong>ABI (Application Binary Interface)</strong>: Hợp đồng ở mức nhị phân giữa các module biên dịch tách biệt (app ↔ thư viện <code>.so</code> ↔ kernel), quy định:
+<ul>
+<li><strong>Calling Convention</strong>: Tham số truyền qua thanh ghi nào (ARM64: <code>x0–x7</code>, x86-64 System V: <code>rdi, rsi, rdx, rcx, r8, r9</code>), thanh ghi nào callee phải bảo toàn, giá trị trả về nằm đâu.</li>
+<li><strong>Data Types &amp; Struct Alignment/Padding</strong>: Kích thước <code>long</code>/<code>void*</code> (LP64 vs ILP32), căn chỉnh địa chỉ biến (tránh unaligned access phạt hiệu năng hoặc <code>SIGBUS</code> trên ARM cũ).</li>
+<li><strong>Floating-point ABI trên ARM 32-bit</strong>:
+<ul>
+<li><code>soft</code> (<code>gnueabi</code>): giả lập dấu phẩy động bằng phần mềm.</li>
+<li><code>softfp</code>: dùng phần cứng FPU tính toán nhưng truyền tham số qua thanh ghi số nguyên (<code>r0-r3</code>).</li>
+<li><code>hard</code> (<code>gnueabihf</code>): dùng FPU và truyền tham số trực tiếp qua thanh ghi FPU (<code>s0-s15</code>/<code>d0-d7</code>) → nhanh hơn nhưng <strong>không tương thích nhị phân</strong> với <code>soft</code>/<code>softfp</code>!</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<p><strong>Makefile tối giản hỗ trợ cross-compile</strong>:</p>
+<pre><code class="language-makefile">CROSS_COMPILE ?=
+CC      := $(CROSS_COMPILE)gcc
+CFLAGS  := -Wall -Wextra -O2 -MMD -MP
+SRCS    := main.c sensor.c
+OBJS    := $(SRCS:.c=.o)
+DEPS    := $(OBJS:.o=.d)
+TARGET  := sensor_daemon
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	$(CC) $(LDFLAGS) $^ -o $@
+
+%.o: %.c
+	$(CC) $(CFLAGS) -c $&lt; -o $@
+
+-include $(DEPS)   # Tự động rebuild khi file .h thay đổi
+
+clean:
+	rm -f $(OBJS) $(DEPS) $(TARGET)
+
+.PHONY: all clean
+</code></pre>
+<p><strong>CMake Toolchain File (<code>arm64-toolchain.cmake</code>)</strong>:</p>
+<pre><code class="language-cmake">set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR aarch64)
+set(CMAKE_SYSROOT /opt/sdk/sysroots/cortexa53-poky-linux)
+
+set(CMAKE_C_COMPILER   aarch64-linux-gnu-gcc)
+set(CMAKE_CXX_COMPILER aarch64-linux-gnu-g++)
+
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+</code></pre>
+<pre><code class="language-bash">cmake -B build -DCMAKE_TOOLCHAIN_FILE=arm64-toolchain.cmake
+cmake --build build -j$(nproc)
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>SDK xuất từ Yocto (<code>populate_sdk</code>) cung cấp sẵn file <code>environment-setup-*</code> cài đặt biến <code>CC</code>, <code>CFLAGS</code>, <code>--sysroot</code>, và CMake toolchain để đội ứng dụng build app trùng khớp 100% ABI với rootfs trên board.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Trộn lẫn ABI</strong>: Biên dịch app bằng <code>arm-linux-gnueabihf</code> (hard-float) rồi copy lên rootfs build bằng <code>gnueabi</code> (soft-float) → chạy báo lỗi đánh lừa <code>&quot;No such file or directory&quot;</code> (thực chất là không tìm thấy dynamic loader <code>/lib/ld-linux-armhf.so.3</code>).</li>
+<li><strong>Mất header dependency trong Makefile</strong>: Nếu thiếu <code>-MMD -MP</code> và <code>-include $(DEPS)</code>, sửa <code>struct</code> trong file <code>.h</code> không làm rebuild file <code>.c</code> → lệch offset bộ nhớ gây bug cực kỳ khó tìm.</li>
+</ul>
+<hr />
+<h2>3. Static Library, Shared Library, Static &amp; Dynamic Linking</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Static Library (<code>.a</code> — Archive)</strong>: Thực chất là một gói nén (<code>ar</code>) chứa nhiều file <code>.o</code>.
+<ul>
+<li><strong>Static Linking</strong>: Linker copy trực tiếp mã máy của các hàm được gọi từ <code>.a</code> vào trong binary đích. File binary độc lập, lớn hơn, không phụ thuộc thư viện runtime; sửa bug trong thư viện phải build lại toàn bộ ứng dụng.</li>
+</ul>
+</li>
+<li><strong>Shared Library (<code>.so</code> — Shared Object)</strong>: Một file ELF đã được link, biên dịch với <strong><code>-fPIC</code> (Position-Independent Code)</strong> để mã máy không chứa địa chỉ tuyệt đối, giúp Kernel nạp một bản copy vật lý duy nhất của <code>.text</code> vào RAM và map vào nhiều tiến trình ở các địa chỉ ảo khác nhau.
+<ul>
+<li><strong>Dynamic Linking</strong>: Lúc link, Linker chỉ ghi <em>tên thư viện (<code>DT_NEEDED</code>)</em> và bảng symbol vào binary. Lúc chạy, Dynamic Loader mới nạp <code>.so</code>.</li>
+</ul>
+</li>
+</ul>
+<p><strong>Thứ tự tìm kiếm file <code>.so</code> của Dynamic Loader lúc runtime</strong>:</p>
+<ol>
+<li><code>DT_RPATH</code> nhúng trong ELF (nếu không có <code>DT_RUNPATH</code> — cũ, đang dần bị thay thế).</li>
+<li>Biến môi trường <code>LD_LIBRARY_PATH</code> (bị bỏ qua với binary có bit SUID vì lý do bảo mật).</li>
+<li><code>DT_RUNPATH</code> nhúng trong ELF (hỗ trợ token <code>$ORIGIN</code> trỏ về thư mục chứa chính binary!).</li>
+<li>Cache hệ thống <code>/etc/ld.so.cache</code> (tạo từ <code>/etc/ld.so.conf*</code> bằng lệnh <strong><code>ldconfig</code></strong>).</li>
+<li>Thư mục mặc định <code>/lib</code>, <code>/usr/lib</code>.</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>Tiêu chí</th>
+<th>Static Library (<code>.a</code>)</th>
+<th>Shared Library (<code>.so</code>)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Kích thước binary</td>
+<td>Lớn (chứa sẵn code thư viện)</td>
+<td>Nhỏ (chỉ chứa tham chiếu)</td>
+</tr>
+<tr>
+<td>Dùng chung RAM giữa nhiều process</td>
+<td>Không</td>
+<td>Có (phần code <code>.text</code> dùng chung page vật lý)</td>
+</tr>
+<tr>
+<td>Thời gian khởi động</td>
+<td>Nhanh hơn (không cần resolve symbol)</td>
+<td>Chậm hơn chút (nạp <code>.so</code>, relocation)</td>
+</tr>
+<tr>
+<td>Cập nhật bản vá bảo mật</td>
+<td>Phải rebuild &amp; deploy lại mọi app</td>
+<td>Thay đúng file <code>.so</code> tương thích ABI</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Tạo Static Library
+gcc -c math_util.c -o math_util.o
+ar rcs libmath_util.a math_util.o
+gcc main.c -L. -lmath_util -o app_static
+
+# Tạo Shared Library chuẩn SONAME (quản lý tương thích phiên bản)
+gcc -fPIC -c math_util.c -o math_util.o
+gcc -shared -Wl,-soname,libmath_util.so.1 math_util.o -o libmath_util.so.1.0
+ln -sf libmath_util.so.1.0 libmath_util.so.1
+ln -sf libmath_util.so.1   libmath_util.so
+
+# Link kèm RUNPATH tương đối bằng $ORIGIN (chạy không cần LD_LIBRARY_PATH)
+gcc main.c -L. -lmath_util -Wl,-rpath,'$ORIGIN/lib' -o app_dyn
+
+# Cập nhật cache thư viện hệ thống sau khi cài .so vào /usr/local/lib
+sudo ldconfig
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Dùng <strong>Static Linking</strong> (đặc biệt với <code>musl</code> libc) cho recovery tool, <code>initramfs</code>, BusyBox — đảm bảo công cụ cứu hộ luôn chạy được kể cả khi <code>/lib</code> hỏng.</li>
+<li>Dùng <strong>Shared Library</strong> với <code>RUNPATH='$ORIGIN/../lib'</code> cho các gói phần mềm đóng gói tự chứa trên Embedded Linux để tránh đụng độ phiên bản <code>.so</code> của hệ thống.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Link tĩnh <code>glibc</code> (<code>gcc -static</code>)</strong>: Không khuyến khích với <code>glibc</code> vì các hàm như <code>getaddrinfo()</code> (DNS) hoặc <code>getpwnam()</code> dùng <code>dlopen()</code> nạp <code>libnss_*.so</code> lúc runtime — nếu cần static binary thuần, hãy dùng <strong>musl libc</strong>.</li>
+<li>Quên chạy <code>ldconfig</code> sau khi copy file <code>.so</code> mới vào <code>/usr/lib</code> hoặc <code>/usr/local/lib</code> khiến app báo <code>error while loading shared libraries: cannot open shared object file</code>.</li>
+</ul>
+<hr />
+<h2>4. ELF Format, Loader, Dynamic Loader, Symbol Table &amp; Memory Layout</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p><strong>ELF (Executable and Linkable Format)</strong> là định dạng chuẩn cho file object (<code>.o</code>), binary thực thi, shared library (<code>.so</code>) và core dump trên Linux. ELF có <strong>2 góc nhìn song song</strong>:</p>
+<ul>
+<li><strong>Linking View (Section Header Table)</strong>: Dùng bởi Linker &amp; Debugger — chia nhỏ thành <code>.text</code> (mã máy), <code>.rodata</code> (hằng số), <code>.data</code> (biến toàn cục đã khởi tạo), <code>.bss</code> (biến toàn cục khởi tạo = 0, <em>không chiếm dung lượng trên đĩa</em>), <code>.symtab</code>/<code>.dynsym</code> (Symbol Table), <code>.strtab</code>.</li>
+<li><strong>Execution View (Program Header Table / Segments)</strong>: Dùng bởi Kernel Loader — gom các section cùng quyền truy cập (<code>R-X</code>, <code>RW-</code>, <code>R--</code>) thành các <strong>Segment (<code>PT_LOAD</code>)</strong> để <code>mmap</code> nhanh vào RAM.</li>
+</ul>
+<p><strong>Quá trình nạp và thực thi (<code>execve</code>)</strong>:</p>
+<ol>
+<li><strong>Kernel Loader</strong> đọc ELF Header và Program Headers, map các <code>PT_LOAD</code> segment vào Virtual Address Space của tiến trình.</li>
+<li>Nếu binary là dynamic, Kernel đọc segment <strong><code>PT_INTERP</code></strong> (vd <code>/lib/ld-linux-aarch64.so.1</code>), map <strong>Dynamic Loader (<code>ld-linux</code>)</strong> vào RAM và chuyển điều khiển (PC) cho <code>ld-linux</code> trước thay vì <code>main()</code>.</li>
+<li><strong>Dynamic Loader</strong> đệ quy nạp các <code>.so</code> trong <code>DT_NEEDED</code>, thực hiện relocation, chạy hàm constructor (<code>__attribute__((constructor))</code> trong <code>.init_array</code>), rồi nhảy vào <code>_start</code> → <code>__libc_start_main()</code> → <code>main()</code>.</li>
+<li><strong>PLT (Procedure Linkage Table) &amp; GOT (Global Offset Table) &amp; Lazy Binding</strong>:
+<ul>
+<li>Mã máy <code>.text</code> ở trạng thái Read-Only (<code>R-X</code>) nên không thể sửa địa chỉ trực tiếp khi nạp <code>.so</code>. Mọi lời gọi hàm ngoài đều nhảy qua stub trong <strong>PLT</strong>, stub này đọc địa chỉ thật từ bảng <strong>GOT</strong> (nằm trong vùng ghi được <code>RW-</code>).</li>
+<li>Với <strong>Lazy Binding</strong>, lần đầu gọi hàm (vd <code>printf</code>), ô GOT trỏ ngược về resolver của <code>ld-linux</code>. Resolver tìm địa chỉ thật của <code>printf</code>, ghi đè vào ô GOT, từ lần gọi thứ 2 trở đi nhảy thẳng vào <code>printf</code> không tốn chi phí tìm kiếm.</li>
+</ul>
+</li>
+</ol>
+<p><strong>Memory Layout của một tiến trình Linux (Virtual Address Space)</strong>:</p>
+<pre><code>Địa chỉ cao (vd 0x7fff...)
++-------------------------+
+| Kernel Space (ẩn EL1)   |
++-------------------------+
+| argv, envp              |
+| Stack  (mọc xuống ↓)    |  biến cục bộ, return addr
+|   ...                   |
+| Shared Libs / mmap vùng |  libc.so, ld-linux.so, file mmap
+|   ...                   |
+| Heap   (mọc lên ↑)      |  malloc(), new (brk/mmap)
++-------------------------+
+| .bss   (RW-, zero-init) |  static int buf[1024];
+| .data  (RW-, initialized)| int g_cfg = 42;
+| .rodata (R--, const)    |  &quot;Hello\n&quot;, const arrays
+| .text  (R-X, code)      |  mã máy thực thi
++-------------------------+
+Địa chỉ thấp (0x0000... bỏ trống trang 0 để bắt NULL dereference)
+</code></pre>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">#include &lt;stdio.h&gt;
+
+const int c_val = 10;     /* .rodata */
+int g_init = 20;          /* .data   */
+int g_zero;               /* .bss    (không chiếm chỗ trong file ELF trên đĩa) */
+
+__attribute__((constructor))
+static void on_load(void) {
+    /* Chạy trước main() khi binary hoặc .so được nạp */
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Trên thiết bị Embedded nhạy cảm về thời gian thực (<strong>Real-Time</strong>), Lazy Binding gây jitter đột ngột ở lần gọi hàm đầu tiên → build với <code>-Wl,-z,now</code> (<strong>BIND_NOW</strong> / Full RELRO) để resolve toàn bộ GOT ngay lúc khởi động và chuyển GOT sang Read-Only (chống tấn công GOT overwrite).</li>
+<li>Khi tối ưu dung lượng Flash, chạy <code>strip</code> để gỡ bỏ <code>.symtab</code> và debug info (<code>.debug_*</code>) trên target, nhưng <em>giữ lại bản unstripped trên host</em> để phân tích crash/core dump.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy biến mảng lớn nằm trên Stack</strong>: Khai báo <code>uint8_t frame[1024 * 1024];</code> trong hàm (hoặc trong thread có stack mặc định nhỏ trên musl/uClibc ~128 KB) dễ gây Stack Overflow (<code>SIGSEGV</code>). Đẩy lên Heap hoặc <code>.bss</code> (static).</li>
+<li><strong>PIE (Position Independent Executable)</strong>: GCC hiện đại mặc định bật <code>-fPIE -pie</code> kết hợp <strong>ASLR</strong> (Address Space Layout Randomization) khiến địa chỉ nạp <code>.text</code>/Stack/Heap thay đổi mỗi lần chạy để chống khai thác lỗ hổng.</li>
+</ul>
+<hr />
+<h2>5. Công cụ phân tích Binary: <code>objdump</code>, <code>readelf</code>, <code>nm</code>, <code>ldd</code></h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<table>
+<thead>
+<tr>
+<th>Công cụ</th>
+<th>Mục đích chính</th>
+<th>Dùng cho Cross-compile?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong><code>readelf</code></strong></td>
+<td>Đọc trực tiếp cấu trúc ELF (Header, Segments, Sections, <code>DYNAMIC</code>, <code>NEEDED</code>, <code>RPATH/RUNPATH</code>, <code>INTERP</code>, Symbols). Không phụ thuộc thư viện BFD</td>
+<td><strong>Tốt nhất</strong> (<code>readelf</code> trên host đọc được ELF của mọi kiến trúc!)</td>
+</tr>
+<tr>
+<td><strong><code>objdump</code></strong></td>
+<td>Disassemble mã máy ra Assembly, xem nội dung section/relocation</td>
+<td>Phải dùng bản của toolchain đích (vd <code>aarch64-linux-gnu-objdump</code>)</td>
+</tr>
+<tr>
+<td><strong><code>nm</code></strong></td>
+<td>Liệt kê Symbol Table của <code>.o</code>, <code>.a</code>, <code>.so</code>, binary (<code>T</code>: defined text, <code>U</code>: undefined, <code>D</code>: data, <code>B</code>: bss, <code>W</code>: weak, chữ thường = local <code>static</code>)</td>
+<td>Dùng <code>nm</code> hoặc <code>&lt;cross&gt;-nm</code></td>
+</tr>
+<tr>
+<td><strong><code>ldd</code></strong></td>
+<td>In danh sách <code>.so</code> sẽ được nạp và đường dẫn thực tế</td>
+<td><strong>KHÔNG DÙNG TRỰC TIẾP</strong> cho cross-compiled binary!</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># 1. Kiểm tra kiến trúc, ABI (hard-float hay soft-float), dynamic loader (PT_INTERP)
+readelf -h -l -A ./app_arm | grep -E &quot;Machine|Flags|interpreter|Tag_ABI_VFP&quot;
+
+# 2. Xem thư viện phụ thuộc (DT_NEEDED) và RPATH/RUNPATH — thay thế an toàn cho ldd!
+readelf -d ./app_arm | grep -E &quot;NEEDED|RPATH|RUNPATH|SONAME&quot;
+
+# 3. Tìm xem file .a/.so nào định nghĩa hàm &quot;sensor_init&quot; (T) hay đang gọi thiếu (U)
+nm -C --defined-only libsensor.so | grep sensor_init   # -C: giải mã C++ name mangling
+
+# 4. Disassemble hàm kèm mã nguồn C (nếu build với -g)
+aarch64-linux-gnu-objdump -d -S --disassemble=main ./app_arm | head -n 40
+
+# 5. Xem kích thước từng vùng nhớ .text / .data / .bss
+size ./app_arm
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Debug lỗi <code>&quot;not found&quot;</code> khi copy binary lên board: chạy <code>readelf -l app | grep interpreter</code> và <code>readelf -d app | grep NEEDED</code> để so sánh từng file <code>.so</code> và <code>ld-linux</code> với rootfs trên board.</li>
+<li>Debug lỗi <code>undefined reference</code> lúc link: dùng <code>nm -C</code> soi xem thư viện <code>.a</code>/<code>.so</code> có export symbol đó không (hay bị đánh dấu <code>static</code> / khác <code>extern &quot;C&quot;</code> / bị ẩn bởi <code>-fvisibility=hidden</code>).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy kinh điển với <code>ldd</code></strong>:
+<ol>
+<li>Trên <strong>cross-compile</strong>, chạy <code>ldd ./app_arm</code> trên máy x86 sẽ báo <code>&quot;not a dynamic executable&quot;</code> vì <code>ldd</code> thực chất là shell script gọi trực tiếp dynamic loader của host để thực thi file đó! Luôn dùng <strong><code>readelf -d</code></strong> (hoặc <code>objdump -p</code>) để xem <code>NEEDED</code>.</li>
+<li>Về mặt <strong>bảo mật</strong>, không bao giờ chạy <code>ldd</code> lên một binary không tin cậy vì <code>ldd</code> có thể kích hoạt thực thi mã của binary đó; dùng <code>readelf -d</code> an toàn 100% vì chỉ đọc file tĩnh.</li>
+</ol>
+</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ul>
+<li><strong>Kiểm soát Symbol Visibility trong <code>.so</code></strong>: Mặc định GCC export <em>tất cả</em> hàm không phải <code>static</code> ra bảng <code>.dynsym</code>, làm phình bảng symbol, chậm thời gian nạp và dễ xung đột tên hàm giữa các <code>.so</code>. Thực hành chuẩn Senior: biên dịch <code>.so</code> với <code>-fvisibility=hidden</code> và chỉ gắn <code>__attribute__((visibility(&quot;default&quot;)))</code> cho các API công khai.</li>
+<li><strong>LTO (Link-Time Optimization — <code>-flto</code>) &amp; Dead Code Elimination</strong>: Giống kỹ thuật tối ưu Flash trên MCU, biên dịch kèm <code>-ffunction-sections -fdata-sections</code> và link với <code>-Wl,--gc-sections</code> giúp Linker cắt bỏ toàn bộ hàm/dữ liệu chết không bao giờ được gọi; <code>-flto</code> cho phép tối ưu hóa inline xuyên suốt giữa các file <code>.c</code> khác nhau.</li>
+<li><strong>Soi quá trình Dynamic Linker hoạt động trực tiếp</strong>: Biến môi trường <code>LD_DEBUG=libs,bindings ./app</code> in ra chi tiết từng đường dẫn <code>ld-linux</code> đã thử tìm file <code>.so</code> nào và bind symbol nào — vũ khí tối thượng khi app nạp nhầm phiên bản <code>.so</code> cũ.</li>
+</ul>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li>Tại sao lệnh <code>gcc -lm main.c</code> lại có thể gây lỗi <code>undefined reference</code>, trong khi <code>gcc main.c -lm</code> biên dịch thành công?</li>
+<li>Giải thích cơ chế PLT/GOT và Lazy Binding. Tại sao với hệ thống Real-Time Embedded Linux người ta thường tắt Lazy Binding bằng <code>-Wl,-z,now</code>?</li>
+<li>Khi copy một binary vừa cross-compile xong lên board ARM và chạy <code>./app</code>, shell báo <code>-sh: ./app: not found</code> dù <code>ls -l ./app</code> rõ ràng file tồn tại và có quyền <code>+x</code>. Nêu 2 nguyên nhân gốc rễ nhất và lệnh <code>readelf</code> dùng để kiểm chứng.</li>
+<li>Phân biệt sự khác nhau giữa <code>LD_LIBRARY_PATH</code>, <code>RPATH</code>, <code>RUNPATH</code> (và <code>$ORIGIN</code>), cùng tác dụng của <code>ldconfig</code>.</li>
+<li>Tại sao tuyệt đối không nên dùng <code>ldd</code> cho file cross-compile hoặc file không rõ nguồn gốc? Công cụ thay thế chuẩn xác là gì?</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-system-call/README.html">03.02 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

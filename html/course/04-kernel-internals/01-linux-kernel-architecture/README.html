@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04.01 · Linux Kernel Architecture</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>04.01 · Linux Kernel Architecture</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Cơ chế bên trong kernel</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-quan-ly-bo-nho/README.html">04.02 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B12</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · Kiến trúc nhân và ngắt (bài <a href="../../01-computer-os-fundamentals/03-kien-truc-linux/README.html">03</a>, <a href="../../03-system-programming/02-system-call/README.html">16</a>, <a href="../08-driver-va-io/README.html">23</a>). <strong>Trọng tâm thực hành</strong> · Phân biệt ngữ cảnh thực thi.</p>
+<h2>Vì sao không chờ mutex trong hard IRQ?</h2>
+<p>Handler ngắt cứng không ở ngữ cảnh cho phép ngủ. Nếu thiết bị cần giao dịch có thể ngủ, handler có thể ghi nhận sự kiện rồi giao cho workqueue thông thường. Khi rà mã, tìm nơi thao tác chờ thực sự diễn ra.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Hiểu kiến trúc nội tại của Linux Kernel (Monolithic + LKM, User/Kernel transition), các ngữ cảnh thực thi (Process vs Interrupt Context), cơ chế xử lý ngắt 2 tầng (Top/Bottom Half), đồng bộ hóa (Spinlock/Mutex/RCU), cấp phát bộ nhớ kernel và kỹ năng đọc log Panic/Oops.
+<strong>Liên hệ MCU/FreeRTOS</strong>: Trên MCU, code ứng dụng và driver chạy chung một không gian địa chỉ phẳng (privileged mode) không có ranh giới cứng; trên Linux, phần cứng bảo vệ nghiêm ngặt User/Kernel Mode qua MMU và CPU Privilege Levels, đồng thời quy tắc &quot;không được sleep trong ISR&quot; nghiêm khắc hơn nhiều vì chỉ 1 lỗi nhỏ trong kernel sẽ làm sập toàn hệ thống (Kernel Panic).</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Luồng xử lý Ngắt Kernel (Top Half → Bottom Half) &amp; Interrupt vs Process Context</h2>
+<p><img src="diagrams/12-kernel-interrupt-bottomhalf.drawio.svg" alt="Luồng xử lý Ngắt Kernel (Top Half → Bottom Half) &amp; Interrupt vs Process Context" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/12-kernel-interrupt-bottomhalf.drawio.svg"><code>diagrams/12-kernel-interrupt-bottomhalf.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Nửa trên màu đỏ (Interrupt / Atomic Context)</strong>: Hardware IRQ kích hoạt <strong>Top Half (HardIRQ)</strong> và <strong>SoftIRQ</strong>. Ở vùng này không có <code>task_struct</code> đại diện nên <strong>tuyệt đối cấm sleep</strong> — chỉ được dùng <code>spin_lock_irqsave()</code>, <code>atomic_t</code>, <code>GFP_ATOMIC</code> và nhanh chóng bàn giao việc nặng xuống dưới.</li>
+<li><strong>Nửa dưới màu xanh (Process Context)</strong>: <strong>Threaded IRQ</strong>, <strong>Workqueue (<code>kworker</code>)</strong> và lời gọi Syscall chạy trong ngữ cảnh tiến trình thực thụ nên <strong>được phép sleep</strong>, dùng <code>mutex_lock()</code>, <code>GFP_KERNEL</code>, truy cập bus I2C/SPI và chờ trên Wait Queue.</li>
+</ul>
+<hr />
+<details>
+<summary>Ôn lại kiến thức nền nếu cần</summary>
+<h2>1. Monolithic Kernel, System Call Interface, Kernel Mode &amp; User Mode</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Monolithic Kernel vs Microkernel</strong>:
+<ul>
+<li><strong>Microkernel</strong> (QNX, seL4): Chỉ giữ scheduler, IPC cơ bản trong kernel; driver, filesystem, network chạy ở User Space → cách ly lỗi tốt nhưng tốn chi phí IPC/context switch cao.</li>
+<li><strong>Linux là Modular Monolithic Kernel</strong>: Toàn bộ scheduler, MM, VFS, network stack, device drivers cùng chạy trong <strong>một không gian địa chỉ chung (Kernel Space)</strong> với tốc độ gọi hàm trực tiếp cực nhanh, nhưng hỗ trợ <strong>LKM (Loadable Kernel Module)</strong> để nạp/gỡ driver linh hoạt lúc runtime mà không cần biên dịch lại hay reboot.</li>
+</ul>
+</li>
+<li><strong>User Mode vs Kernel Mode (Hardware Privilege Levels)</strong>:
+<ul>
+<li><strong>ARM64 (AArch64)</strong>: User Space chạy ở <strong>EL0</strong>, Kernel ở <strong>EL1</strong> (Hypervisor ở EL2, Secure Monitor ở EL3).</li>
+<li><strong>x86_64</strong>: User Space chạy ở <strong>Ring 3</strong>, Kernel ở <strong>Ring 0</strong>.</li>
+<li>Ở User Mode, CPU cấm thực thi lệnh đặc quyền (tắt ngắt, đổi Page Table, truy cập trực tiếp thanh ghi I/O/MMIO); mọi vi phạm đều sinh <strong>Hardware Exception</strong> (vd <code>SIGSEGV</code>, <code>SIGILL</code>).</li>
+</ul>
+</li>
+<li><strong>System Call Interface</strong>: Cổng vào hợp pháp duy nhất từ User Space sang Kernel Space:<pre><code>[User App] ──► glibc wrapper (vd: read())
+                  │ đặt syscall number vào x8 (ARM64) / rax (x86_64) + tham số vào x0..x5 / rdi..r9
+                  ▼
+           lệnh phần cứng: SVC #0 (ARM64) / SYSCALL (x86_64)
+═══════════════════ Chuyển chế độ EL0→EL1 (Ring 3→0), đổi sang Kernel Stack ═══════════════════
+[Kernel]   ──► Exception Vector ──► tra sys_call_table[nr] ──► sys_read() ──► VFS ──► Driver
+                  │
+                  ▼
+           lệnh ERET (ARM64) / SYSRET (x86_64) ──► trả kết quả về User Space (x0 / rax)
+</code></pre>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Theo dõi chính xác các system call mà một lệnh thực hiện
+strace -e trace=openat,read,write cat /etc/hostname
+
+# Xem bảng syscall number của kiến trúc hiện tại
+grep -E &quot;__NR_(read|write|openat)&quot; /usr/include/asm-generic/unistd.h
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Mọi thao tác I/O (<code>read</code>, <code>write</code>, <code>ioctl</code>, <code>mmap</code>, <code>socket</code>) từ ứng dụng C/C++ đến ngoại vi đều đi qua System Call Interface; hiểu cơ chế chuyển EL0↔EL1 giúp bạn lý giải tại sao giảm số lượng syscall (dùng buffer lớn, <code>mmap</code>, <code>io_uring</code>, vDSO cho <code>clock_gettime</code>) lại tăng tốc ứng dụng rõ rệt.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Không bao giờ tin con trỏ từ User Space trong Kernel</strong>: Trong kernel code, tuyệt đối không dereference trực tiếp con trỏ user (có thể gây page fault không kiểm soát hoặc lỗ hổng leo thang đặc quyền) — bắt buộc dùng <code>copy_from_user()</code> / <code>copy_to_user()</code>.</li>
+<li><strong>vDSO (Virtual Dynamic Shared Object)</strong>: Một số &quot;syscall&quot; chỉ đọc như <code>clock_gettime()</code>, <code>gettimeofday()</code> được kernel ánh xạ trực tiếp trang dữ liệu read-only vào User Space để chạy <strong>không cần chuyển EL0→EL1</strong>.</li>
+</ul>
+<hr />
+</details>
+<h2>2. Kernel Thread, Kernel Module &amp; Kernel Preemption</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Kernel Thread (<code>kthread</code>)</strong>: Luồng chạy hoàn toàn trong Kernel Mode (ví dụ <code>ksoftirqd/0</code>, <code>kswapd0</code>, <code>kworker/u8:1</code>, <code>migration/0</code>). Khác tiến trình thường ở chỗ <strong><code>mm == NULL</code></strong> (không có User Virtual Address Space riêng — mượn tạm page table của tiến trình trước đó gọi là <em>lazy TLB</em>). Tạo bằng <code>kthread_run()</code> / <code>kthread_create()</code> và dừng an toàn qua <code>kthread_stop()</code> + kiểm tra <code>kthread_should_stop()</code>.</li>
+<li><strong>Kernel Module (LKM)</strong>: File <code>.ko</code> (ELF relocatable object) nạp động vào kernel bằng <code>insmod</code>/<code>modprobe</code> và gỡ bằng <code>rmmod</code>. Chứa 2 entry chính: <code>module_init()</code> và <code>module_exit()</code>. Mọi lỗi null pointer trong LKM đều có thể gây <strong>Oops/Panic</strong> toàn máy.</li>
+<li><strong>Kernel Preemption</strong>: Quy định khả năng một tiến trình đang chạy trong <strong>Kernel Mode</strong> (ví dụ đang thực thi syscall dài) có bị trưng dụng bởi task ưu tiên cao hơn hay không:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Mô hình Kconfig</th>
+<th>Đặc điểm</th>
+<th>Trường hợp dùng</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>PREEMPT_NONE</code></td>
+<td>Không preempt trong kernel; chỉ đổi task khi trả về user space hoặc tự ngủ</td>
+<td>Server tính toán thuần throughput tối đa</td>
+</tr>
+<tr>
+<td><code>PREEMPT_VOLUNTARY</code></td>
+<td>Chỉ preempt tại các điểm chủ động (<code>cond_resched()</code>) đặt rải rác trong kernel</td>
+<td>Desktop / server cân bằng</td>
+</tr>
+<tr>
+<td><code>PREEMPT</code> (Low-Latency)</td>
+<td>Preempt được <strong>mọi nơi</strong> trong kernel trừ vùng đang giữ spinlock / tắt ngắt</td>
+<td><strong>Embedded Linux mặc định</strong>, Multimedia</td>
+</tr>
+<tr>
+<td><code>PREEMPT_RT</code></td>
+<td>Biến cả spinlock thành sleeping lock (<code>rt_mutex</code>) + Threaded IRQ</td>
+<td><strong>Hard Real-Time</strong> (robot, PLC, telecom)</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa — Kernel Thread tối giản trong LKM</h3>
+<pre><code class="language-c">#include &lt;linux/module.h&gt;
+#include &lt;linux/kthread.h&gt;
+#include &lt;linux/delay.h&gt;
+
+static struct task_struct *my_thread;
+
+static int worker_fn(void *data) {
+    while (!kthread_should_stop()) {
+        pr_info(&quot;kthread heartbeat\n&quot;);
+        msleep_interruptible(1000); // Chạy trong process context -&gt; sleep hợp lệ
+    }
+    return 0;
+}
+
+static int __init demo_init(void) {
+    my_thread = kthread_run(worker_fn, NULL, &quot;my_kworker&quot;);
+    return IS_ERR(my_thread) ? PTR_ERR(my_thread) : 0;
+}
+static void __exit demo_exit(void) {
+    if (my_thread) kthread_stop(my_thread); // Chờ worker_fn thoát sạch
+}
+module_init(demo_init);
+module_exit(demo_exit);
+MODULE_LICENSE(&quot;GPL&quot;);
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Xem tiến trình kernel bằng <code>ps -ef</code> (mọi tiến trình nằm trong ngoặc vuông <code>[kworker/...]</code>, <code>[irq/...]</code>, <code>[kswapd0]</code> đều là kernel thread).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li>Nếu không chọn đúng preemption model (<code>CONFIG_PREEMPT</code> / <code>PREEMPT_RT</code>) trong kernel config (<code>menuconfig</code>), dù bạn đặt <code>SCHED_FIFO 99</code> ở user space, task RT vẫn có thể bị trễ hàng chục ms bởi syscall của tiến trình nền!</li>
+</ul>
+<hr />
+<h2>3. Interrupt, Exception, Interrupt Context &amp; Process Context</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Interrupt (Asynchronous — Bất đồng bộ)</strong>: Tín hiệu từ <strong>phần cứng bên ngoài</strong> CPU (UART RX, Ethernet DMA, GPIO, Timer) tới bất kỳ lúc nào, không liên quan đến lệnh CPU đang chạy.</li>
+<li><strong>Exception (Synchronous — Đồng bộ)</strong>: Phát sinh trực tiếp từ <strong>lệnh CPU đang thực thi</strong>:
+<ul>
+<li><strong>Fault</strong> (khôi phục được, chạy lại lệnh): <strong>Page Fault</strong> (demand paging / Copy-on-Write).</li>
+<li><strong>Trap</strong> (tiếp tục lệnh kế): System Call (<code>SVC</code>/<code>SYSCALL</code>), breakpoint (<code>BRK</code>/<code>INT3</code>).</li>
+<li><strong>Abort</strong> (nghiêm trọng): <strong>Undefined Instruction</strong>, Data Abort (truy cập bus lỗi / địa chỉ bất hợp pháp).</li>
+</ul>
+</li>
+<li><strong>2 ngữ cảnh thực thi cốt lõi trong Kernel</strong>:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Thuộc tính</th>
+<th>Process Context</th>
+<th>Interrupt Context (Atomic Context)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Nguồn kích hoạt</td>
+<td>System Call, Exception, Kernel Thread</td>
+<td>HardIRQ, SoftIRQ, Tasklet</td>
+</tr>
+<tr>
+<td>Con trỏ <code>current</code></td>
+<td>Hợp lệ (trỏ tới <code>task_struct</code> đang chạy)</td>
+<td><strong>Không đại diện</strong> cho ISR (chỉ là nạn nhân bị ngắt ngang!)</td>
+</tr>
+<tr>
+<td>Stack</td>
+<td>Kernel Stack của tiến trình (8–16 KB)</td>
+<td>IRQ Stack riêng rất nhỏ (hoặc mượn stack hiện tại)</td>
+</tr>
+<tr>
+<td><strong>Được phép <code>sleep</code> / <code>schedule()</code>?</strong></td>
+<td><strong>CÓ</strong> (<code>mutex_lock</code>, <code>msleep</code>, <code>GFP_KERNEL</code>, <code>copy_from_user</code>)</td>
+<td><strong>TUYỆT ĐỐI CẤM!</strong> (sẽ gây Kernel Panic <code>BUG: scheduling while atomic</code>)</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>Quy tắc vàng số 1 lập trình Linux Kernel</strong>: <strong>KHÔNG BAO GIỜ được sleep, block, gọi <code>mutex_lock()</code>, <code>msleep()</code>, <code>kmalloc(..., GFP_KERNEL)</code>, hay <code>copy_to_user()</code> trong Interrupt Context (hoặc khi đang giữ Spinlock)!</strong></p>
+</blockquote>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">// Kiểm tra ngữ cảnh thực thi (chỉ dùng cho debug/assertion, không dùng để rẽ nhánh thiết kế)
+#include &lt;linux/preempt.h&gt;
+if (in_interrupt()) {
+    /* Đang ở HardIRQ hoặc SoftIRQ -&gt; cấm ngủ! */
+}
+// Dùng might_sleep() trong hàm có khả năng ngủ để kernel tự cảnh báo khi bật CONFIG_DEBUG_ATOMIC_SLEEP
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Khi viết driver cho cảm biến SPI/I2C có chân ngắt GPIO: chân ngắt kích hoạt ở <strong>Interrupt Context</strong>, nhưng giao tiếp I2C/SPI lại cần <strong>sleep</strong> chờ bus truyền xong → không thể đọc I2C trực tiếp trong HardIRQ mà phải đẩy sang <strong>Bottom Half ngủ được</strong> (Threaded IRQ hoặc Workqueue).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy Kernel Stack Overflow</strong>: Kernel stack chỉ có <strong>8 KB hoặc 16 KB</strong> (khác hẳn 8 MB ở user space). Tuyệt đối không khai báo mảng lớn trên stack trong kernel (vd <code>char buf[4096];</code>) — hãy cấp phát động bằng <code>kmalloc()</code>.</li>
+</ul>
+<hr />
+<h2>4. Top Half, Bottom Half: SoftIRQ, Tasklet, Workqueue &amp; Threaded IRQ</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Để giảm <strong>Interrupt Latency</strong>, xử lý ngắt được tách làm 2 nửa:</p>
+<ul>
+<li><strong>Top Half (HardIRQ)</strong>: Chạy ngay khi ngắt xảy ra (ngắt cùng đường IRQ bị tắt). Làm công việc <strong>tối thiểu, cực nhanh</strong>: đọc thanh ghi status, xóa cờ ngắt phần cứng, lưu dữ liệu ngắn rồi lên lịch cho Bottom Half và trả về <code>IRQ_HANDLED</code> (hoặc <code>IRQ_WAKE_THREAD</code>).</li>
+<li><strong>Bottom Half (Deferred Work)</strong>: Thực hiện phần xử lý nặng/dài sau khi đã mở lại ngắt:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Cơ chế Bottom Half</th>
+<th>Ngữ cảnh chạy</th>
+<th>Sleep được?</th>
+<th>Song song trên nhiều CPU?</th>
+<th>Trạng thái / Khuyến nghị</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>SoftIRQ</strong></td>
+<td>Interrupt Context</td>
+<td><strong>KHÔNG</strong></td>
+<td>Có (cùng loại chạy song song trên các CPU khác nhau → cần spinlock cẩn thận)</td>
+<td>Cố định lúc biên dịch kernel (10 loại: <code>NET_RX</code>, <code>NET_TX</code>, <code>TIMER</code>, <code>BLOCK</code>, <code>RCU</code>...). Driver ngoài không tự thêm.</td>
+</tr>
+<tr>
+<td><strong>Tasklet</strong></td>
+<td>Interrupt Context (chạy trên <code>TASKLET_SOFTIRQ</code>)</td>
+<td><strong>KHÔNG</strong></td>
+<td>Cùng 1 tasklet <strong>không</strong> chạy đồng thời trên 2 CPU</td>
+<td><strong>Legacy / đang deprecated dần</strong> — tránh dùng cho code mới!</td>
+</tr>
+<tr>
+<td><strong>Workqueue</strong></td>
+<td><strong>Process Context</strong> (chạy bởi <code>kworker</code> threads)</td>
+<td><strong>CÓ</strong></td>
+<td>Có (trừ <code>WQ_UNBOUND</code> / max_active=1)</td>
+<td><strong>Khuyên dùng</strong> khi cần trì hoãn công việc nặng, có sleep/I2C/mutex.</td>
+</tr>
+<tr>
+<td><strong>Threaded IRQ</strong></td>
+<td><strong>Process Context</strong> (1 kthread <code>irq/XX-name</code> riêng)</td>
+<td><strong>CÓ</strong></td>
+<td>Xử lý tuần tự từng IRQ</td>
+<td><strong>Chuẩn hiện đại nhất cho driver ngoại vi</strong> (<code>request_threaded_irq</code>), thân thiện tuyệt đối với <code>PREEMPT_RT</code>.</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa — Threaded IRQ (chuẩn cho driver I2C/SPI/GPIO)</h3>
+<pre><code class="language-c">#include &lt;linux/interrupt.h&gt;
+
+// Top Half (HardIRQ): cực nhanh, không sleep
+static irqreturn_t sensor_hardirq(int irq, void *dev_id) {
+    /* Kiểm tra thanh ghi xem có đúng ngắt của thiết bị mình không */
+    return IRQ_WAKE_THREAD; // Đánh thức Bottom Half chạy trong kernel thread
+}
+
+// Bottom Half (Process Context): được phép dùng mutex, đọc I2C/SPI, msleep
+static irqreturn_t sensor_thread_fn(int irq, void *dev_id) {
+    /* Đọc dữ liệu cảm biến qua I2C (blocking) và đẩy vào buffer */
+    return IRQ_HANDLED;
+}
+
+// Đăng ký trong probe():
+// devm_request_threaded_irq(dev, irq, sensor_hardirq, sensor_thread_fn,
+//                           IRQF_TRIGGER_FALLING | IRQF_ONESHOT, &quot;my_sensor&quot;, dev_priv);
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>SoftIRQ</strong>: Mạng tốc độ cao (<code>NET_RX_SOFTIRQ</code> trong NAPI Ethernet driver), block I/O, timers.</li>
+<li><strong>Threaded IRQ</strong>: Màn hình cảm ứng I2C, IMU SPI, PMIC, GPIO button.</li>
+<li><strong>Workqueue</strong>: Polling định kỳ (<code>delayed_work</code>), phục hồi lỗi link mạng, xử lý hotplug USB.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li>Khi dùng <code>request_threaded_irq</code> với ngắt <strong>level-triggered</strong> mà truyền <code>handler = NULL</code> (dùng default primary handler), <strong>bắt buộc phải kèm cờ <code>IRQF_ONESHOT</code></strong> để kernel giữ mask đường IRQ cho tới khi <code>thread_fn</code> đọc xong và xóa nguồn ngắt — nếu thiếu sẽ bị bão ngắt (IRQ storm) treo cứng CPU!</li>
+</ul>
+<hr />
+<h2>5. Wait Queue, Kernel Synchronization &amp; RCU (Read-Copy-Update)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Wait Queue</strong>: Cơ chế đưa tiến trình vào trạng thái ngủ (blocking I/O trong <code>read()</code> của driver) cho đến khi có điều kiện thỏa mãn và được đánh thức từ ISR/thread khác:
+<ul>
+<li><code>wait_event_interruptible(wq, condition)</code>: Ngủ <code>TASK_INTERRUPTIBLE</code> (nhận được Ctrl+C/<code>SIGINT</code> → trả về <code>-ERESTARTSYS</code>).</li>
+<li><code>wake_up_interruptible(&amp;wq)</code>: Đánh thức từ ISR hoặc producer sau khi đã cập nhật dữ liệu thỏa <code>condition</code>.</li>
+</ul>
+</li>
+<li><strong>Kernel Synchronization Primitives</strong>:
+<ul>
+<li><strong><code>atomic_t</code> / <code>atomic64_t</code></strong>: Phép toán nguyên tử bằng lệnh CPU (<code>LDXR/STXR</code> trên ARM64, <code>LOCK XADD</code> trên x86) — dùng cho bộ đếm, cờ tham chiếu (<code>refcount_t</code>).</li>
+<li><strong><code>spinlock_t</code></strong>: Busy-wait (xoay vòng chiếm CPU), <strong>cấm sleep</strong> khi đang giữ, chỉ giữ cực ngắn (vài chục lệnh).
+<ul>
+<li>Nếu tài nguyên chia sẻ giữa <strong>Process Context và HardIRQ</strong>: Process Context <strong>bắt buộc dùng <code>spin_lock_irqsave(&amp;lock, flags)</code></strong> (lưu trạng thái ngắt và tắt IRQ cục bộ trên CPU hiện tại) → ngăn <strong>Deadlock</strong> khi ISR ngắt ngay đúng CPU đang giữ lock rồi cố lấy lại chính lock đó!</li>
+</ul>
+</li>
+<li><strong><code>mutex</code></strong>: Sleeping lock (tiến trình ngủ nhường CPU nếu lock bận). Chỉ dùng trong <strong>Process Context</strong>, chủ sở hữu khóa nào phải mở khóa đó (không unlock từ ISR).</li>
+<li><strong><code>completion</code></strong>: Đồng bộ 1 chiều kiểu &quot;chờ tác vụ X hoàn thành&quot; (<code>wait_for_completion_timeout()</code> ↔ <code>complete()</code>), rất phổ biến khi chờ DMA transfer xong.</li>
+</ul>
+</li>
+<li><strong>RCU (Read-Copy-Update)</strong>: Cơ chế đồng bộ siêu tối ưu cho cấu trúc <strong>Read-mostly</strong> (đọc cực nhiều, ghi rất ít — như bảng routing, danh sách module, VFS dentry cache):
+<ul>
+<li><strong>Readers (<code>rcu_read_lock()</code> / <code>rcu_read_unlock()</code>)</strong>: <strong>Lockless &amp; Wait-free</strong> (gần như 0 overhead, không dùng atomic/memory barrier đắt tiền trên reader, chỉ tắt preemption).</li>
+<li><strong>Writer (Copy &amp; Update)</strong>: (1) Tạo <strong>bản sao mới</strong> và chỉnh sửa trên bản sao, (2) Thay con trỏ gốc bằng 1 phép gán nguyên tử (<code>rcu_assign_pointer()</code>), (3) Chờ hết <strong>Grace Period</strong> (<code>synchronize_rcu()</code> hoặc bất đồng bộ <code>call_rcu()</code>) — khoảng thời gian đảm bảo <strong>mọi reader cũ</strong> đang đọc bản cũ đều đã thoát khỏi <code>rcu_read_unlock()</code> — rồi mới <code>kfree()</code> bản cũ!</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa — Producer (ISR) &amp; Consumer (<code>read()</code>) + RCU Reader</h3>
+<pre><code class="language-c">// 1. Wait Queue + spin_lock_irqsave đồng bộ giữa ISR và Process Context
+static DECLARE_WAIT_QUEUE_HEAD(rx_wq);
+static DEFINE_SPINLOCK(rx_lock);
+static bool data_ready = false;
+
+void on_rx_isr(void) {
+    unsigned long flags;
+    spin_lock_irqsave(&amp;rx_lock, flags);
+    data_ready = true; // Ghi dữ liệu vào ring buffer
+    spin_unlock_irqrestore(&amp;rx_lock, flags);
+    wake_up_interruptible(&amp;rx_wq);
+}
+
+int driver_read_wait(void) {
+    if (wait_event_interruptible(rx_wq, data_ready))
+        return -ERESTARTSYS; // Bị signal đánh thức
+    /* lấy dữ liệu dưới spin_lock_irqsave */
+    return 0;
+}
+
+// 2. RCU Reader (lockless, không được sleep bên trong!)
+rcu_read_lock();
+struct route_cfg *cfg = rcu_dereference(global_cfg);
+if (cfg) use_cfg(cfg-&gt;metric);
+rcu_read_unlock();
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Bảng định tuyến mạng Linux (IPv4/IPv6 FIB) xử lý hàng triệu gói/giây bằng <strong>RCU</strong> để reader ở <code>NET_RX</code> SoftIRQ không bao giờ bị nghẽn nhau trên hệ thống 64 lõi.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy <code>spin_lock()</code> không tắt IRQ</strong>: Dùng <code>spin_lock()</code> thường ở Process Context cho dữ liệu mà HardIRQ cũng chạm tới là nguyên nhân #1 gây treo cứng hệ thống (hard lockup).</li>
+<li>Trong vùng <code>rcu_read_lock()</code> (trừ SRCU), <strong>cấm sleep</strong> (vì quiescent state là context switch — ngủ bên trong sẽ phá vỡ giả định Grace Period).</li>
+</ul>
+<hr />
+<h2>6. Kernel Memory Management, Kernel Panic &amp; Oops</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>3 API cấp phát bộ nhớ chính trong Kernel</strong>:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>API</th>
+<th>Bộ nhớ vật lý</th>
+<th>Bộ nhớ ảo</th>
+<th>Giới hạn &amp; Đặc điểm</th>
+<th>Dùng khi nào?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong><code>kmalloc(size, gfp)</code></strong></td>
+<td><strong>Liên tục</strong> (Physically contiguous)</td>
+<td>Liên tục (Direct map)</td>
+<td>Tối ưu cho block nhỏ (dùng <strong>SLUB</strong> cache), max ~4 MB</td>
+<td>Cấu trúc dữ liệu driver, <strong>DMA buffer</strong> (DMA cần vật lý liên tục!)</td>
+</tr>
+<tr>
+<td><strong><code>vmalloc(size)</code></strong></td>
+<td><strong>Không liên tục</strong> (ghép nhiều page rời)</td>
+<td>Liên tục (ánh xạ qua Page Table)</td>
+<td>Cấp phát được buffer lớn (hàng chục MB), chậm hơn <code>kmalloc</code> + tốn TLB; <strong>có thể sleep</strong></td>
+<td>Buffer phần mềm lớn (vd nạp code module, ring buffer log), <strong>KHÔNG dùng cho DMA thường</strong></td>
+</tr>
+<tr>
+<td><strong><code>alloc_pages(gfp, order)</code></strong></td>
+<td><strong>Liên tục</strong> (<code>2^order</code> pages)</td>
+<td>Dùng <code>page_address()</code></td>
+<td>Giao tiếp trực tiếp với <strong>Buddy Allocator</strong> ở mức trang (4 KB × <code>2^order</code>)</td>
+<td>Cấp phát nguyên page cho <code>mmap</code> hoặc slab custom</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>GFP Flags (Get Free Pages)</strong>:
+<ul>
+<li><strong><code>GFP_KERNEL</code></strong>: Phổ biến nhất; <strong>có thể sleep</strong> (kích hoạt page reclaim/swap nếu thiếu RAM) → chỉ dùng trong <strong>Process Context</strong>.</li>
+<li><strong><code>GFP_ATOMIC</code></strong>: <strong>Không bao giờ sleep</strong> (lấy từ emergency pool, có thể trả về <code>NULL</code> nếu cạn kiệt) → bắt buộc dùng trong <strong>Interrupt Context</strong> hoặc khi <strong>đang giữ Spinlock</strong>.</li>
+<li><strong><code>GFP_DMA</code> / <code>GFP_DMA32</code></strong>: Cấp phát vùng địa chỉ vật lý thấp cho thiết bị DMA bị giới hạn bus 24/32-bit.</li>
+</ul>
+</li>
+<li><strong>Kernel Oops vs Kernel Panic</strong>:
+<ul>
+<li><strong>Oops</strong>: Lỗi nghiêm trọng trong kernel (ví dụ NULL pointer dereference) khi ở <strong>Process Context</strong>. Kernel in ra thông tin đăng ký/Call Trace rồi <strong>giết tiến trình gây lỗi</strong> (nhưng kernel vẫn có thể tiếp tục chạy ở trạng thái <strong>tainted</strong> bất ổn — thường nên bật <code>panic_on_oops=1</code> trên thiết bị nhúng kèm Watchdog để tự reboot sạch!).</li>
+<li><strong>Kernel Panic</strong>: Lỗi không thể phục hồi (Oops xảy ra trong <strong>Interrupt Context</strong>, chết PID 1 <code>init</code>, không mount được rootfs, corruption nghiêm trọng) → kernel dừng hoàn toàn mọi CPU và in <code>Kernel panic - not syncing: ...</code>.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa — Cách đọc một bản log Kernel Oops thực tế (ARM64)</h3>
+<pre><code class="language-text">[  142.819204] Unable to handle kernel NULL pointer dereference at virtual address 0000000000000018
+[  142.827890] Internal error: Oops: 0000000096000004 [#1] PREEMPT SMP
+[  142.833912] Modules linked in: my_sensor(O)
+[  142.838105] CPU: 2 PID: 412 Comm: sensor_app Tainted: G           O      6.6.32 #1
+[  142.845620] pc : my_sensor_read+0x2c/0x80 [my_sensor]
+[  142.850711] lr : vfs_read+0x9c/0x2e0
+[  142.854300] Call trace:
+[  142.856750]  my_sensor_read+0x2c/0x80 [my_sensor]
+[  142.861480]  vfs_read+0x9c/0x2e0
+[  142.864720]  ksys_read+0x68/0xf0
+</code></pre>
+<p><strong>Cách giải mã trong 30 giây</strong>:</p>
+<ol>
+<li><strong>Nguyên nhân</strong>: Truy cập con trỏ <code>NULL</code> tại offset <code>+0x18</code> (tức truy cập một field nằm cách đầu struct 24 bytes của 1 con trỏ <code>NULL</code>).</li>
+<li><strong><code>Tainted: G O</code></strong>: <code>G</code> = chỉ dùng module GPL (không proprietary), <code>O</code> = nạp out-of-tree module (<code>my_sensor(O)</code>). Các cờ đáng chú ý khác: <code>P</code> (proprietary), <code>D</code> (đã từng Oops trước đó), <code>W</code> (đã từng WARN).</li>
+<li><strong><code>PC</code> (Program Counter)</strong> &amp; <strong><code>LR</code> (Link Register)</strong>: <code>PC</code> chỉ đúng lệnh gây crash (<code>my_sensor_read+0x2c</code>), <code>LR</code> chỉ nơi gọi hàm này (<code>vfs_read+0x9c</code>).</li>
+<li><strong>Dịch ngược ra đúng dòng code C</strong>:</li>
+</ol>
+<pre><code class="language-bash"># Dùng addr2line hoặc gdb với file .ko (có debug symbols -g) hoặc vmlinux
+aarch64-linux-gnu-addr2line -e my_sensor.ko -f -i $(printf &quot;0x%x&quot; $((0x0 + 0x2c)))
+# Hoặc nhanh hơn bằng script có sẵn trong Linux kernel source:
+./scripts/decode_stacktrace.sh vmlinux /path/to/modules &lt; oops.log
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Phân tích log UART khi board crash tại hiện trường: cấu hình <code>pstore</code> / <code>ramoops</code> (lưu vùng RAM sống sót qua soft-reboot) để tự động thu lại toàn bộ bản log Panic/Oops sau khi Hardware Watchdog reset board!</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy quên kiểm tra <code>NULL</code> sau <code>kmalloc(..., GFP_ATOMIC)</code></strong>: <code>GFP_ATOMIC</code> thất bại thường xuyên hơn nhiều so với <code>GFP_KERNEL</code> dưới tải nặng → luôn kiểm tra và xử lý graceful fallback.</li>
+<li><strong>Không dùng <code>kfree()</code> cho bộ nhớ cấp từ <code>vmalloc()</code></strong> (phải dùng <code>vfree()</code>), hoặc dùng <code>kvzalloc()</code> / <code>kvfree()</code> để kernel tự chọn <code>kmalloc</code> trước rồi fallback sang <code>vmalloc</code>.</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ol>
+<li><strong>Bộ công cụ tự phát hiện bug concurrency trong Kernel (bật khi dev/QA, tắt ở release)</strong>:
+<ul>
+<li><strong><code>CONFIG_PROVE_LOCKING</code> (Lockdep)</strong>: Tự động phân tích đồ thị thứ tự lấy lock (AB-BA deadlock, vi phạm IRQ-safe vs IRQ-unsafe) và báo lỗi <strong>trước cả khi deadlock thực sự xảy ra</strong>!</li>
+<li><strong><code>CONFIG_DEBUG_ATOMIC_SLEEP</code></strong>: Bắt ngay lập tức mọi hành vi ngủ trái phép trong Interrupt Context hoặc khi đang giữ Spinlock.</li>
+<li><strong><code>CONFIG_KASAN</code> (Kernel AddressSanitizer)</strong>: Bắt out-of-bounds, use-after-free, slab corruption trong kernel (tốn ~2x RAM/CPU nhưng cứu hàng tuần debug).</li>
+</ul>
+</li>
+<li><strong>Hiểu sâu Memory Barriers trong Kernel (<code>smp_mb</code>, <code>dma_wmb</code>, <code>READ_ONCE</code>/<code>WRITE_ONCE</code>)</strong>:
+<ul>
+<li>Trên ARM64 (kiến trúc <strong>weakly-ordered memory</strong>), CPU và compiler có thể đảo thứ tự đọc/ghi bộ nhớ. Khi giao tiếp với phần cứng DMA hoặc viết code lockless, bắt buộc dùng <code>dma_wmb()</code> (đảm bảo dữ liệu ghi xong vào RAM trước khi ghi thanh ghi doorbell khởi động DMA) và <code>READ_ONCE()</code>/<code>WRITE_ONCE()</code> tránh compiler tối ưu gộp/cache biến dùng chung.</li>
+</ul>
+</li>
+<li><strong>Device-Managed Resources (<code>devm_*</code>)</strong>:
+<ul>
+<li>Trong driver hiện đại, luôn ưu tiên <code>devm_kmalloc()</code>, <code>devm_request_threaded_irq()</code>, <code>devm_ioremap_resource()</code>: kernel tự động giải phóng tài nguyên khi <code>probe()</code> lỗi giữa chừng hoặc khi <code>remove()</code> chạy — triệt tiêu bug memory/IRQ leak.</li>
+</ul>
+</li>
+</ol>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li><strong>Quy tắc ngữ cảnh</strong>: Chuyện gì xảy ra nếu bạn gọi <code>kmalloc(1024, GFP_KERNEL)</code> hoặc <code>mutex_lock()</code> bên trong một HardIRQ handler? Cần sửa thế nào?</li>
+<li><strong>Chống Deadlock với Spinlock</strong>: Giải thích kịch bản gây deadlock cụ thể nếu một tài nguyên được truy cập bởi cả hàm <code>write()</code> (Process Context) lẫn HardIRQ trên cùng 1 lõi CPU mà bạn chỉ dùng <code>spin_lock()</code> thay vì <code>spin_lock_irqsave()</code>.</li>
+<li><strong>Chọn Bottom Half &amp; Bộ nhớ</strong>: Bạn viết driver cho một cảm biến I2C có chân ngắt báo dữ liệu sẵn sàng, và cần cấp phát 1 buffer 64 KB dùng cho DMA. Bạn chọn loại Bottom Half nào và hàm cấp phát bộ nhớ nào (<code>kmalloc</code> vs <code>vmalloc</code>)? Giải thích.</li>
+<li><strong>Đọc log Oops</strong>: Trong bản log Oops trên ARM64, <code>PC</code>, <code>LR</code> và cờ <code>Tainted: D</code> cho bạn biết những thông tin gì, và làm sao tìm ra đúng số dòng code C gây lỗi từ <code>my_func+0x34/0x90</code>?</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Cơ chế bên trong kernel</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-quan-ly-bo-nho/README.html">04.02 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

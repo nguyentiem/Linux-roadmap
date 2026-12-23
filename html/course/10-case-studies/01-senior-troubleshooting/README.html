@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10.01 · Thiết kế và xử lý sự cố ở mức senior</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>10.01 · Thiết kế và xử lý sự cố ở mức senior</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Phân tích sự cố</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../../ROADMAP.html">Chọn phần tiếp theo</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L39</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Vì sao thêm retry lại làm dịch vụ chậm hơn?</h2>
+<p><img src="diagrams/39.drawio.svg" alt="100 yêu cầu mỗi giây → Mỗi yêu cầu thử 3 lần → Tới 300 lần mỗi giây" /></p>
+<p><strong>Cơ chế.</strong> Khi tất cả yêu cầu đều hết hạn và thử lại hai lần, tải gửi xuống có thể gấp ba ở trạng thái ổn định. Lần gọi cũ có thể vẫn đang chạy.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> So số mã yêu cầu duy nhất và số lần gọi backend trong cùng cửa sổ đủ dài. Nếu có 100 mã và 280 lần gọi, trung bình mỗi mã tạo 2,8 lần gọi. Kiểm tra log theo cùng mã để xác nhận.</p>
+<p><a href="diagrams/39.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../08-system-administration/07-observability/README.html">Liên hệ bài 29 — Quan sát và vận hành dịch vụ</a></p>
+<h2>Mục tiêu: có bằng chứng, phục hồi được, rồi ngăn tái diễn</h2>
+<p>Một dịch vụ web trả lỗi, tải máy tăng và chỗ lưu sắp hết. Nếu lập tức restart mọi chương trình, bạn có thể vừa mất bằng chứng vừa gây thêm gián đoạn mà chưa biết lỗi ở đâu. Năng lực xử lý sự cố không đo bằng số lệnh nhớ được, mà bằng cách nối biểu hiện với giả thuyết, thử có phạm vi và xác minh kết quả.</p>
+<p><strong>Incident — sự cố vận hành</strong> là tình trạng ảnh hưởng chức năng hoặc mức phục vụ cần có. <strong>Troubleshooting — điều tra và xử lý lỗi</strong> dùng bằng chứng để phân biệt nguyên nhân có thể. <strong>Senior — mức làm việc có trách nhiệm hệ thống</strong> ở đây nhấn mạnh quyết định có căn cứ, giới hạn ảnh hưởng và cải tiến sau sự cố, không là một bộ lệnh riêng.</p>
+<p>Sau bài này, bạn cần vẽ miền hỏng, lập kế hoạch tài nguyên có dự phòng, giữ timeline/bằng chứng, xử lý một file đã xóa vẫn mở và viết postmortem có hành động kiểm chứng. Cần bài 29–38. Lab chính chỉ tạo tối đa 32 MiB file trong thư mục tạm rồi đóng lại theo thời hạn; không cố làm đầy disk host, không restart dịch vụ host và không gửi thông báo thật.</p>
+<h2>1. Bắt đầu từ đường yêu cầu hay từ một con số đỏ?</h2>
+<p><strong>Request — yêu cầu</strong> là một lần người dùng/chương trình xin hệ thống làm việc. <strong>Response — phản hồi</strong> là kết quả nhận được. <strong>Proxy — thành phần chuyển tiếp</strong> nhận rồi gửi request tới <strong>backend — thành phần xử lý phía sau</strong>. <strong>Database — hệ quản lý dữ liệu</strong> phục vụ lưu/truy vấn. <strong>Dependency — phụ thuộc</strong> là thành phần khác mà một chức năng cần.</p>
+<p>Vẽ hai đường trước: đường request chỉ ai chờ ai, đường dữ liệu chỉ ai ghi/đọc ở đâu. Ví dụ khái niệm:</p>
+<pre><code class="language-text">Người dùng → Proxy → App A hoặc App B → Database
+                          |                 |
+                          v                 v
+                    log ứng dụng       dữ liệu bền
+                          \                 /
+                           cùng storage host
+</code></pre>
+<p>Mũi tên trên là quan hệ xử lý; hai nhánh dưới cho thấy app/log và database có thể cùng phụ thuộc storage. Một ổ hỏng có thể ảnh hưởng nhiều thành phần tưởng là riêng. <strong>Storage — hệ lưu trữ</strong> có thể là ổ vật lý, mảng đĩa, filesystem hoặc dịch vụ lưu trên mạng; cần xác định tầng cụ thể.</p>
+<p><strong>Instance — một bản dịch vụ đang chạy</strong> và <strong>replica — bản phục vụ/nhân bản theo thiết kế</strong> không tự là tài nguyên độc lập. <strong>Host — máy/hệ chủ</strong> có thể chứa nhiều process/VM; <strong>VM — máy ảo</strong> có kernel riêng nhưng vẫn dùng tài nguyên host. <strong>Failure domain — miền có thể hỏng chung</strong> là tập thành phần bị cùng một sự cố ảnh hưởng: host, nguồn điện, mạng, storage hoặc vùng triển khai.</p>
+<p><strong>HA — high availability, khả năng duy trì phục vụ cao</strong> giảm một số điểm hỏng qua nhiều bản và đường chuyển phù hợp; không là lời bảo đảm không có sự cố. <strong>Replication — nhân bản dữ liệu/thay đổi</strong> có thể nhân cả lỗi xóa/sửa. <strong>Backup — bản sao phục hồi</strong> phải giữ trạng thái cần lấy lại và sống được qua miền hỏng mục tiêu. Hai VM trên cùng storage không độc lập trước lỗi storage; replication không thay backup cho dữ liệu bị sửa sai.</p>
+<p>Tự kiểm tra mô hình: với mỗi cặp replica, hỏi “chúng cùng host, disk, mạng, quyền quản trị hoặc nguồn nào?”. Nếu câu trả lời có cùng thành phần, ghi đó là miền hỏng còn tồn tại, không chỉ vẽ hai hộp đẹp.</p>
+<h2>2. Tài nguyên dư hôm nay có đủ khi một phần hệ bị mất?</h2>
+<p><strong>Capacity planning — lập kế hoạch năng lực phục vụ</strong> dựa trên loại/tần suất công việc, mức đỉnh, tăng trưởng và thời gian bổ sung tài nguyên. <strong>Workload — khối lượng và cách công việc chạy</strong> gồm loại request, mức song song, kích thước dữ liệu và phụ thuộc. <strong>Peak — mức đỉnh</strong> có thể khác trung bình ngày rất nhiều.</p>
+<p><strong>Bottleneck — điểm giới hạn năng lực</strong> là tài nguyên/đường xử lý làm tổng hệ không tăng tiếp dù thêm phần khác. <strong>Headroom — phần dự phòng</strong> giúp chịu tăng tải hoặc mất thành phần. <strong>Connection pool — nhóm kết nối được tái sử dụng</strong> hạn chế số kết nối đồng thời tới database; tăng app replica có thể tăng tổng kết nối, chuyển nghẽn xuống database thay vì giải quyết.</p>
+<p>Một phép tính <strong>minh họa</strong>, không là năng lực đo của server thật:</p>
+<ul>
+<li>Mỗi instance chịu tối đa 1.000 request/giây trong điều kiện thử đại diện.</li>
+<li>Muốn vận hành ở tối đa 70% mức ấy, dùng năng lực kế hoạch 700 request/giây mỗi instance.</li>
+<li>Tải đỉnh dự kiến 6.000 request/giây; muốn chịu mất một instance.</li>
+<li>Với 10 instance, còn 9 × 700 = 6.300 request/giây theo mô hình, đủ điều kiện số học. Với 9 instance, mất một chỉ còn 8 × 700 = 5.600, không đủ.</li>
+</ul>
+<p>Phép tính cần giả định cân bằng tải tốt, năng lực gần tuyến tính và dependency còn đủ. <strong>Throughput — thông lượng</strong> request/giây phải đi kèm tiêu chí lỗi/độ trễ; benchmark đạt 1.000 request/giây nhưng vi phạm thời gian phản hồi không là năng lực hợp lệ cho SLO.</p>
+<p><strong>SLO — mục tiêu phục vụ</strong> trên một cửa sổ, đo qua <strong>SLI — chỉ số phục vụ có định nghĩa</strong> như tỷ lệ request hợp lệ đúng hạn. Có headroom CPU không tự chứng minh đủ disk, RAM, kết nối hoặc quota. <strong>Quota — hạn mức tài nguyên</strong> có thể làm nhóm bị chặn dù host còn phần trống. <a href="https://sre.google/sre-book/handling-overload/">Google SRE về overload</a>.</p>
+<p>Để bảo vệ quyết định thêm tài nguyên, cần đo tăng tài nguyên làm SLI tốt hơn trong cùng tải và phụ thuộc. Để bảo vệ quyết định sửa phần mềm, cần chứng minh thay đổi giảm công việc thừa/chờ hoặc chi phí trên request. Không mặc định thêm replica luôn tốt, cũng không mặc định tối ưu mã luôn rẻ hơn mở rộng.</p>
+<h2>3. Trong sự cố, thứ tự nào vừa giảm ảnh hưởng vừa giữ bằng chứng?</h2>
+<p><strong>Symptom — biểu hiện</strong> là điều quan sát như lỗi 502 tăng; <strong>hypothesis — giả thuyết</strong> là giải thích có thể thử; <strong>evidence — bằng chứng</strong> là dữ liệu giúp ủng hộ hoặc bác bỏ; <strong>cause — nguyên nhân</strong> cần đủ chứng cứ, không chỉ xuất hiện gần nhau về thời gian.</p>
+<p><strong>Timeline — dòng thời gian</strong> nối các mốc với nguồn dữ liệu. <strong>Log — nhật ký sự kiện</strong>, <strong>metric — số đo tổng hợp theo thời gian</strong> và <strong>trace — dấu vết các bước của request</strong> cung cấp những góc khác nhau theo bài 29. <strong>Timestamp — mốc ngày giờ</strong> cần timezone và độ lệch đồng hồ được hiểu; không ghép log nhiều máy bằng thứ tự dòng đơn giản.</p>
+<p>Quy trình dưới đây là khung để đưa ra hành động cụ thể, không đòi làm đủ mọi bước mới giảm ảnh hưởng:</p>
+<ol>
+<li><strong>Xác nhận phạm vi:</strong> ai bị lỗi, chức năng nào, từ khi nào, liên tục hay từng lúc? Dùng request thật/probe và SLI, không chỉ báo process active.</li>
+<li><strong>Lập giả thuyết cạnh tranh:</strong> xem thay đổi gần mốc lỗi nhưng chưa kết luận nó là nguyên nhân. Ghi bằng chứng nào sẽ phân biệt các giả thuyết.</li>
+<li><strong>Giảm ảnh hưởng có kiểm soát:</strong> giảm tải, chuyển phần request hoặc quay cấu hình tương thích khi đã xác định phạm vi/tác động. <strong>Mitigation — giảm tác động</strong> có thể phục hồi phục vụ trước khi biết đủ nguyên nhân.</li>
+<li><strong>Giữ bằng chứng cần thiết:</strong> log/metric, phiên bản/config, tiến trình, socket, cgroup và timeline; lấy ảnh chụp phù hợp trước restart nếu không làm kéo dài ảnh hưởng quá mức.</li>
+<li><strong>Xác minh phục hồi:</strong> cùng probe/SLI ban đầu cho thấy người dùng được phục vụ; tiếp tục quan sát qua cửa sổ phù hợp, không chỉ một request thành công.</li>
+<li><strong>Điều tra và cải tiến:</strong> nguyên nhân đã chứng minh, yếu tố góp phần, điều chưa biết, hành động có người phụ trách và cách kiểm chứng.</li>
+</ol>
+<p><strong>Rollback — quay về trạng thái trước</strong> cần biết bản nào tốt, dữ liệu còn tương thích và cách áp dụng. Restart có thể xóa trạng thái trong RAM, đóng file đang giữ và đặt lại <strong>counter — bộ đếm tích lũy</strong>; đó vừa có thể giúp giảm lỗi vừa làm mất bằng chứng. Hành động cần ghi thời điểm/tác động, không xem restart là chẩn đoán tự đủ.</p>
+<p>Trong hệ có người vận hành, cần người điều phối, người xử lý kỹ thuật và người giữ thông tin; ở lab bạn tự đóng các vai trò bằng ghi chép. Không cần gửi email/chat hay kích hoạt cảnh báo thật. <a href="https://sre.google/sre-book/managing-incidents/">Managing incidents</a>.</p>
+<h2>4. Vì sao file đã xóa mà dung lượng chưa về?</h2>
+<h3>4.1. Tên file không phải toàn bộ vòng đời dữ liệu</h3>
+<p><strong>Filesystem — hệ tổ chức tệp</strong> nối tên trong thư mục với thông tin và dữ liệu. <strong>Inode — bản ghi của một đối tượng file</strong> trên nhiều filesystem Linux giữ thông tin như quyền/kích thước và liên hệ dữ liệu. <strong>Directory entry — mục tên trong thư mục</strong> là một tên trỏ đến đối tượng; một inode có thể có nhiều tên qua <strong>hard link — liên kết cứng</strong>.</p>
+<p><strong>Process — tiến trình</strong> là chương trình đang hoạt động. <strong>File descriptor — số tham chiếu tệp mở</strong>, viết FD, là số trong process giúp dùng đối tượng đang mở; FD không bắt buộc đi tìm lại tên mỗi lần đọc/ghi. <strong>Unlink — gỡ một tên file</strong> bỏ liên hệ tên khỏi thư mục. Nếu còn tên khác hoặc tham chiếu mở, đối tượng có thể còn tồn tại. <a href="https://man7.org/linux/man-pages/man2/unlink.2.html">unlink(2)</a>.</p>
+<pre><code class="language-text">Trước unlink:
+  tên deleted-open.bin → inode/dữ liệu ← FD của process
+
+Sau unlink tên cuối:
+  tên không còn trong thư mục          inode/dữ liệu ← FD còn mở
+
+Sau đóng tham chiếu mở cuối cùng:
+  không còn tên, không còn tham chiếu → dữ liệu đủ điều kiện giải phóng
+</code></pre>
+<p>Đọc từng hàng: xóa tên không lấy FD của process đi. Với dữ liệu không còn tham chiếu, filesystem có thể giải phóng theo cơ chế của nó; <strong>Snapshot — ảnh trạng thái tại một mốc theo cơ chế lưu trữ</strong> hoặc lớp COW có thể còn giữ dữ liệu, nên không hứa luôn thấy đúng delta ngay.</p>
+<p><strong>df</strong> báo mức dung lượng theo filesystem; <strong>du</strong> cộng chỗ dùng của các đối tượng nó đi qua cây tên đã chọn. File đã unlink không còn tên để <code>du</code> thông thường đi tới, trong khi block vẫn có thể tính là dùng trong <code>df</code>. <code>df−du</code> không tự chứng minh deleted-open: còn phạm vi mount, quyền đọc, metadata, snapshot, sparse file và các tài nguyên khác.</p>
+<p><strong>Mount — gắn filesystem vào thư mục</strong> làm dữ liệu của vùng ấy xuất hiện ở điểm gắn; nếu <code>df</code> và <code>du</code> nhìn hai phạm vi khác nhau, so hiệu không có nghĩa như bạn nghĩ. <strong>COW — sao chép khi ghi</strong> và snapshot có thể giữ phiên bản cũ, nên chỗ thực dùng không luôn bằng kích thước file logic.</p>
+<h3>4.2. Không cần lấp đầy disk để thấy cơ chế</h3>
+<p>Lab dùng 32 <strong>MiB — mebibyte</strong>, với 1 MiB = 2^20 byte. Nó kiểm tra tên, FD và inode trực tiếp; không cần dùng hết dung lượng để có <code>No space left on device</code>. Mọi file thuộc thư mục mới, thời gian giữ sau unlink tối đa 30 giây, không giết tiến trình ngoài lab.</p>
+<h2>5. Lab: deleted-open file có giới hạn dung lượng và thời gian</h2>
+<h3>5.1. Chuẩn bị script và chạy trong thư mục riêng</h3>
+<p>Điều kiện: Linux thử/VM, Bash, Python 3, <code>/proc</code> có thể đọc tiến trình của mình; <code>lsof</code> là tùy chọn. <strong>Procfs — cây thông tin do kernel cung cấp</strong> dưới <code>/proc</code> cho xem tiến trình; <code>/proc/PID/fd/N</code> biểu diễn FD N của process PID. <strong>Kernel — nhân</strong> quản lý vòng đời đối tượng file và tham chiếu ấy.</p>
+<pre><code class="language-bash">lab_dir=$(mktemp -d)
+printf 'Lab directory: %s\n' &quot;$lab_dir&quot;
+cd &quot;$lab_dir&quot; || exit 1
+</code></pre>
+<p>Lưu <code>hold_deleted.py</code>:</p>
+<pre><code class="language-python">import json
+import os
+from pathlib import Path
+import sys
+import time
+
+root = Path(sys.argv[1]).resolve()
+# Tránh tạo tải khi filesystem gần hết chỗ; vẫn không là đặt chỗ độc quyền.
+stat = os.statvfs(root)
+if stat.f_bavail * stat.f_frsize &lt; 128 * 1024 * 1024:
+    raise SystemExit('Need at least 128 MiB available for this bounded lab')
+path = root / 'deleted-open.bin'
+with path.open('xb') as file:
+    for _ in range(32):
+        file.write(b'x' * (1024 * 1024))
+    file.flush()
+    os.fsync(file.fileno())
+    before = os.fstat(file.fileno())
+    path.unlink()
+    state = {
+        'pid': os.getpid(), 'fd': file.fileno(), 'path': str(path),
+        'size': before.st_size, 'inode': before.st_ino,
+        'nlink_after_unlink': os.fstat(file.fileno()).st_nlink
+    }
+    (root / 'ready.json').write_text(json.dumps(state))
+    print(state, flush=True)
+    limit = time.monotonic() + 30
+    while time.monotonic() &lt; limit and not (root / 'release').exists():
+        time.sleep(0.1)
+print('FD closed; process exiting', flush=True)
+</code></pre>
+<p><code>xb</code> tạo file mới độc quyền, lỗi nếu đã có thay vì ghi đè. <code>fsync</code> yêu cầu đồng bộ file theo cơ chế hệ; không là chứng nhận độ bền toàn storage. <code>fstat</code> hỏi chính đối tượng qua FD, nên vẫn đọc được inode/kích thước sau mất tên. <code>ready.json</code> giữ thông tin để shell biết kiểm tra ai. Tệp <code>release</code> yêu cầu kết thúc sớm; quá 30 giây trong đoạn chờ sau khi unlink thì tự đóng FD. Đây không phải cận tổng thời gian chạy: bước ghi/fsync trước đó có thể lâu hơn nếu storage chậm.</p>
+<h3>5.2. Giữ đúng PID, xem tên và FD, rồi đóng</h3>
+<pre><code class="language-bash">python3 hold_deleted.py &quot;$lab_dir&quot; &gt; holder.log 2&gt; holder-errors.log &amp;
+holder_pid=$!
+trap 'kill &quot;$holder_pid&quot; 2&gt;/dev/null || true; wait &quot;$holder_pid&quot; 2&gt;/dev/null || true' EXIT
+for _ in {1..50}; do
+    [[ -s ready.json ]] &amp;&amp; break
+    sleep 0.1
+done
+if [[ ! -s ready.json ]]; then cat holder-errors.log; exit 1; fi
+cat ready.json
+holder_fd=$(python3 -c 'import json; print(json.load(open(&quot;ready.json&quot;))[&quot;fd&quot;])')
+test ! -e deleted-open.bin
+readlink &quot;/proc/$holder_pid/fd/$holder_fd&quot;
+stat -L -c 'size=%s inode=%i links=%h' &quot;/proc/$holder_pid/fd/$holder_fd&quot;
+du -sh &quot;$lab_dir&quot;
+df -h &quot;$lab_dir&quot;
+# Nếu lsof đã cài, chỉ xem process của lab.
+if command -v lsof &gt;/dev/null; then lsof -a -p &quot;$holder_pid&quot; +L1; fi
+touch release
+wait &quot;$holder_pid&quot;
+trap - EXIT
+cat holder.log
+</code></pre>
+<p><code>$!</code> lưu PID Python vừa chạy nền; không phải wrapper khác. <strong>Trap — hành động khi shell có sự kiện</strong> dọn đúng process nếu thoát sớm. <code>readlink</code> đọc mục <code>/proc/.../fd</code> thường có hậu tố <code>(deleted)</code>; <code>stat -L</code> đi theo mục ấy để hỏi file. <code>lsof — liệt kê file đang mở</code> với <code>+L1</code> chọn đối tượng có số liên kết dưới 1, <code>-a -p</code> giao điều kiện với PID cụ thể; không quét/giết hàng loạt. <a href="https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html">Proc FD</a>, <a href="https://man7.org/linux/man-pages/man8/lsof.8.html">lsof manual</a>.</p>
+<p>Cách đọc kết quả dự kiến:</p>
+<ul>
+<li><code>test ! -e</code> đạt: tên đã mất khỏi thư mục, không phải file chưa từng được tạo.</li>
+<li><code>ready.json</code>: size=33.554.432 byte, <code>nlink_after_unlink=0</code> và inode cụ thể của lần chạy.</li>
+<li><code>stat -L</code>: kích thước tương ứng, links 0; FD vẫn tới được đối tượng dù tên mất.</li>
+<li><code>du</code> thư mục thường nhỏ hơn 32 MiB vì chỉ còn script/metadata/log có tên; không là tổng mọi block của filesystem.</li>
+<li><code>lsof</code> nếu có có thể báo FD kiểu 3w, NLINK 0 và <code>(deleted)</code>; FD/inode/PID thực thay đổi theo lần chạy.</li>
+<li>Sau <code>touch release</code>/<code>wait</code>, log có <code>FD closed</code>; process kết thúc, đường FD không còn đọc được.</li>
+</ul>
+<p><code>df</code> trên filesystem lớn/bận có thể không thấy thay đổi dễ đọc 32 MiB; không ép con số vì làm tròn, hoạt động khác, COW/snapshot và accounting. Cơ chế được chứng minh trực tiếp bằng tên mất, nlink=0 và FD còn mở. Nếu script tự hết hạn trước kiểm tra, đường <code>/proc</code> biến mất; chạy lại thư mục mới hoặc kiểm tra nhanh hơn, không tăng vô hạn thời gian giữ.</p>
+<h3>5.3. Khi gặp trên dịch vụ thật, xử lý khác lab thế nào?</h3>
+<p>File log bị unlink có thể vẫn được dịch vụ giữ để ghi. Xác định PID/FD và loại file trước, xem cơ chế <strong>reopen log — đóng/mở lại nhật ký</strong> của ứng dụng hoặc kế hoạch restart được phép. <strong>Log rotation — luân phiên file log</strong> cần phối hợp cách ứng dụng mở lại file; chỉ xóa tên không buộc nó đổi FD.</p>
+<p>Không ghi bừa vào <code>/proc/PID/fd/N</code> để làm rỗng mọi file: có thể phá dữ liệu đang dùng. Không dùng <code>killall</code> để giải phóng chỗ. Nếu cần dữ liệu cho điều tra, bảo toàn theo quyền và quy trình trước khi đóng đối tượng cuối. Lab 32 MiB không chứng minh mọi trường hợp <code>df</code> lệch <code>du</code> đều cùng nguyên nhân.</p>
+<h2>6. Proxy 502, load cao và disk gần đầy: ít nhất ba giả thuyết</h2>
+<p><strong>HTTP 502 — Bad Gateway</strong> thường nghĩa thành phần trung gian nhận phản hồi không hợp lệ từ upstream trong vai trò của nó, nhưng lý do cụ thể cần log/cấu hình. <strong>Upstream — thành phần phía sau mà proxy chuyển tới</strong> phải đúng địa chỉ/cổng/giao thức. <strong>Load average — số đo công việc đang cần CPU hoặc ở một số trạng thái chờ không ngắt được trên Linux</strong> không là phần trăm CPU; load cao có thể liên quan I/O.</p>
+<p>Ba giả thuyết cần phép thử phân biệt:</p>
+<table>
+<thead>
+<tr>
+<th>Giả thuyết</th>
+<th>Bằng chứng có thể ủng hộ</th>
+<th>Điều có thể bác bỏ/định hướng khác</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Backend không phục vụ vì không ghi được file</td>
+<td>Log báo hết chỗ/quota/quyền; chức năng ghi cụ thể thất bại</td>
+<td>Backend vẫn trả chức năng ấy bình thường, filesystem đúng còn đủ và không có lỗi ghi</td>
+</tr>
+<tr>
+<td>Backend chạy nhưng bị quota/chờ/timeout</td>
+<td>Request trực tiếp chậm, cgroup có throttling, trace/metric chỉ chờ</td>
+<td>Trực tiếp nhanh ổn còn proxy luôn lỗi với cùng route</td>
+</tr>
+<tr>
+<td>Proxy trỏ sai upstream hoặc sai giao thức</td>
+<td>Log kết nối/tên host lỗi, địa chỉ cấu hình khác listener</td>
+<td>Cấu hình hiệu lực đúng và đường kết nối của proxy đến backend đã xác nhận</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Cgroup — nhóm kiểm soát tài nguyên</strong> có thể giới hạn CPU/RAM/I/O; <strong>throttling — tạm ngăn dùng tiếp vì hết ngân sách</strong> khác CPU host không còn tài nguyên. File <code>cpu.stat</code> ở cgroup v2 có các trường liên quan, nhưng phải đọc đúng nhóm của process và chênh lệch qua khoảng đo, không chỉ có counter &gt; 0. <a href="https://docs.kernel.org/admin-guide/cgroup-v2.html">Cgroup v2</a>.</p>
+<p>Các lệnh sau là ví dụ đọc trong lab đã có proxy/backend, thay địa chỉ/unit phù hợp; không tự chứng minh kết luận bằng một dòng:</p>
+<pre><code class="language-bash">curl --noproxy '*' --silent --show-error --max-time 2 \
+    --output /dev/null --write-out 'HTTP=%{http_code} seconds=%{time_total}\n' \
+    http://127.0.0.1:18080/
+ss -lntp
+df -h /duong/dan/du-lieu
+df -i /duong/dan/du-lieu
+</code></pre>
+<p><code>curl</code> trực tiếp cần gọi đúng route/phương thức/nội dung mà proxy gặp; root <code>/</code> khỏe không phủ nhận route <code>/api</code> lỗi. Mã thoát 0 không luôn nghĩa HTTP thành công nếu không dùng fail; đọc cả status và lỗi vận chuyển. <code>ss</code> đọc listener; quyền có thể hạn chế thấy process. <code>df -h</code> xem dung lượng, <code>df -i</code> xem inode khi filesystem có nghĩa phù hợp. <strong>Inode</strong> hết có thể chặn tạo file dù byte còn; quota/quyền cũng có thể làm ghi lỗi khi filesystem còn chỗ.</p>
+<p>Tạo một lỗi mỗi lượt trên VM/fixture riêng đã học, ghi timestamp và phục hồi baseline — trạng thái chuẩn — sau mỗi lượt. Muốn mô phỏng disk đầy dùng vùng lưu thử có giới hạn được tạo đúng bài, không ghi tới đầy filesystem root host. Trong vòng đầu không tạo đồng thời ba lỗi: bạn sẽ khó biết thao tác nào giải quyết gì.</p>
+<h2>7. Evidence bundle cần gì để người khác kiểm tra lại?</h2>
+<p><strong>Evidence bundle — gói bằng chứng</strong> là tập dữ liệu có nguồn/thời điểm/phạm vi đủ để người khác hiểu điều tra. Nó có thể chứa thông tin nhạy cảm, nên <strong>permission — quyền đọc/ghi</strong> phải phù hợp; không đẩy toàn log/secret lên kho công khai.</p>
+<p>Một cấu trúc mẫu, chỉ tạo trong thư mục riêng nếu cần:</p>
+<pre><code class="language-text">incident-lab/
+  timeline.md       mốc UTC, hành động, nguồn bằng chứng
+  hypotheses.md    giả thuyết, phép thử, kết quả, mức chắc chắn
+  versions.txt     công cụ/kernel/config thực đang dùng
+  probe.tsv        request/status/duration/exit theo định nghĩa
+  logs/            phần log cần thiết, đã bảo vệ/lọc bí mật phù hợp
+  observations/    chụp trạng thái có thời điểm và lệnh tạo
+  postmortem.md    kết luận, phần chưa biết, hành động kiểm chứng
+</code></pre>
+<p><strong>UTC</strong> là mốc giờ chuẩn để nối timeline; vẫn ghi độ lệch đồng hồ nếu chưa đồng bộ. <strong>Monotonic clock — đồng hồ tăng đơn điệu</strong> dùng đo khoảng trên cùng máy, không trừ giá trị giữa hai máy tùy ý. <strong>Version — phiên bản</strong> phải phân biệt phần đã cài với phần đang chạy như các bài trước.</p>
+<p>Ghi lệnh và output liên quan, không chỉ ảnh chụp con số không có đơn vị. Một biểu đồ cần biết cửa sổ, query và kiểu tổng hợp; một log cần biết nguồn/retention/timezone. <strong>Retention — thời hạn giữ dữ liệu</strong> giải thích tại sao dữ liệu cũ có thể không còn, không tự nghĩa sự kiện không xảy ra.</p>
+<h2>8. Postmortem nên giải thích cơ chế, không dừng ở người bấm sai</h2>
+<p><strong>Postmortem — phân tích sau sự cố</strong> ghi tác động, diễn biến, nguyên nhân và cải tiến; <strong>blameless — không quy tội cá nhân</strong> nhằm tìm điều kiện hệ thống khiến quyết định có thể xảy ra và lọt qua kiểm soát. Không có nghĩa bỏ trách nhiệm hoặc bỏ bằng chứng. <a href="https://sre.google/sre-book/postmortem-culture/">SRE postmortem culture</a>.</p>
+<p>Mẫu để điền bằng dữ liệu thật/fixture:</p>
+<pre><code class="language-text">Ảnh hưởng và khoảng thời gian:
+SLI bị ảnh hưởng, định nghĩa và phạm vi người dùng:
+Timeline kèm nguồn bằng chứng:
+Cơ chế nguyên nhân đã chứng minh:
+Yếu tố góp phần:
+Biện pháp giảm tác động và kết quả đo:
+Điều chưa biết / giả thuyết chưa loại trừ:
+Hành động phòng ngừa, người phụ trách, hạn hoàn thành:
+Phép kiểm chứng hành động và tiêu chí đạt:
+Miền hỏng còn tồn tại / rủi ro đã chấp nhận:
+</code></pre>
+<p>Ví dụ minh họa: “người sửa sai upstream” chưa đủ. Hỏi vì sao địa chỉ sai được chấp nhận, kiểm tra chỉ cú pháp hay có health đúng route, rollout có canary không, vì sao alert không thấy và rollback có tương thích dữ liệu không. <strong>Canary — đích thử trước khi mở rộng</strong> giới hạn ảnh hưởng nhưng cần probe có ý nghĩa; có canary mà không đo chức năng lỗi vẫn có thể lọt.</p>
+<p>Một hành động cụ thể hơn “cẩn thận hơn”: thêm kiểm tra kết nối/route upstream trên clone, triển khai một instance trước, chỉ mở rộng khi SLI đạt trong cửa sổ định trước; giao người phụ trách và thử lại chính lỗi fixture để xác nhận chặn được. Không nhất thiết mọi incident có một <strong>root cause — nguyên nhân gốc</strong> đơn lẻ; có thể là chuỗi điều kiện kết hợp.</p>
+<p><strong>Runbook — hướng dẫn thao tác cho tình huống vận hành</strong> nên nêu nhận diện, kiểm tra, hành động, rollback và cách xác nhận. Cập nhật runbook từ bằng chứng mới rồi thử trên lab, không chỉ thêm một câu “restart dịch vụ”.</p>
+<h2>9. Lỗi thường gặp và tự kiểm tra</h2>
+<table>
+<thead>
+<tr>
+<th>Nhầm lẫn</th>
+<th>Cách sửa lập luận</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Thay đổi mới nhất chắc là nguyên nhân</td>
+<td>Đối chiếu timeline, phạm vi và phép thử bác bỏ</td>
+</tr>
+<tr>
+<td>Restart hết lỗi nên đã hiểu nguyên nhân</td>
+<td>Restart là hành động; còn phải giải thích trạng thái nào được reset</td>
+</tr>
+<tr>
+<td>Hai replica là HA đầy đủ</td>
+<td>Vẽ miền host/storage/network/quyền dùng chung</td>
+</tr>
+<tr>
+<td>CPU host còn nên cgroup không nghẽn</td>
+<td>Xem quota/throttling đúng nhóm, chênh lệch qua thời gian</td>
+</tr>
+<tr>
+<td>df lệch du nên chắc deleted-open</td>
+<td>Xem phạm vi, FD/nlink, mount, snapshot và accounting</td>
+</tr>
+<tr>
+<td>Xóa file là chắc giải phóng ngay</td>
+<td>Xét tên/hard link, tham chiếu mở và lớp lưu dữ liệu</td>
+</tr>
+<tr>
+<td>Thêm app replica luôn tăng năng lực</td>
+<td>Đo dependency/database/pool và tiêu chí SLI</td>
+</tr>
+<tr>
+<td>Postmortem kết thúc ở “con người lỗi”</td>
+<td>Tìm điều kiện lọt kiểm tra/phát hiện/phục hồi và hành động kiểm chứng</td>
+</tr>
+</tbody>
+</table>
+<ol>
+<li>File không còn tên nhưng FD còn mở: <code>du</code> cây tên có bắt buộc thấy 32 MiB không? <strong>Đối chiếu:</strong> không; xem FD/inode để chứng minh đối tượng còn.</li>
+<li>Đóng FD lab và <code>df -h</code> không đổi rõ: có phủ nhận unlink semantics không? <strong>Đối chiếu:</strong> không; làm tròn, hoạt động khác/snapshot và accounting ảnh hưởng.</li>
+<li>Database có hai replica cùng storage: lỗi storage còn là miền hỏng chung? <strong>Đối chiếu:</strong> có.</li>
+<li>9 instance, mỗi 700 request/giây kế hoạch, tải 6.000 và mất 1: đủ không? <strong>Đối chiếu:</strong> còn 8 × 700 = 5.600, chưa đủ theo mô hình.</li>
+<li>Backend root nhanh còn route API chậm: curl <code>/</code> đủ bác bỏ backend không? <strong>Đối chiếu:</strong> không, cần route/cách gọi tương ứng.</li>
+<li>Một biện pháp phục hồi SLI nhưng chưa biết nguyên nhân: có được ghi hoàn tất điều tra không? <strong>Đối chiếu:</strong> phục vụ có thể đã khôi phục, điều tra còn phần chưa biết phải ghi rõ.</li>
+</ol>
+<p>Nộp mô hình miền hỏng, phép tính năng lực có giả định, evidence bundle lab, timeline, postmortem và runbook đã cập nhật. Bảo vệ một quyết định thêm tài nguyên và một quyết định sửa phần mềm bằng số liệu/thiết kế phép thử. Phân biệt kết quả thực sự chạy với ví dụ minh họa và nhánh chưa làm.</p>
+<p><strong>Tự nhắc lại:</strong> đi từ tác động người dùng đến đường phụ thuộc; giữ nhiều giả thuyết; giảm ảnh hưởng có phạm vi; xác minh bằng hành vi thật; dùng nguyên nhân và yếu tố góp phần để tạo cải tiến kiểm chứng được. Bài 40 tích hợp các bước ấy thành một hệ thống học tập hoàn chỉnh.</p>
+<h2>Nguồn đối chiếu</h2>
+<ul>
+<li><a href="https://sre.google/sre-book/managing-incidents/">Google SRE managing incidents</a>, <a href="https://sre.google/sre-book/postmortem-culture/">postmortem</a>, <a href="https://sre.google/sre-book/handling-overload/">overload</a>.</li>
+<li><a href="https://man7.org/linux/man-pages/man2/unlink.2.html">unlink</a>, <a href="https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html">proc PID FD</a>, <a href="https://man7.org/linux/man-pages/man8/lsof.8.html">lsof</a>.</li>
+<li><a href="https://docs.kernel.org/admin-guide/cgroup-v2.html">Cgroup v2</a>, <a href="https://www.gnu.org/software/coreutils/manual/html_node/df-invocation.html">GNU df</a>, <a href="https://www.gnu.org/software/coreutils/manual/html_node/du-invocation.html">GNU du</a>.</li>
+</ul>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Phân tích sự cố</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../../ROADMAP.html">Chọn phần tiếp theo</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

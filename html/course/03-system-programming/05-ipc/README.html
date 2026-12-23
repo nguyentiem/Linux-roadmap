@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03.05 · Inter-Process Communication (IPC)</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>03.05 · Inter-Process Communication (IPC)</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../04-thread-concurrency/README.html">← 03.04</a> · <a href="../06-memory-management/README.html">03.06 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B05</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><a href="labs/README.html">Lab pipe và EOF</a> · <a href="examples/pipe.c">Mã nguồn C</a> · <a href="exercises.html">Bài tập có lời giải</a></p>
+<p><strong>Ôn nhanh</strong> · Pipe và tín hiệu (bài <a href="../../02-linux-fundamentals/05-file-va-luong-du-lieu/README.html">08</a>, <a href="../../02-linux-fundamentals/10-process-thread-signal/README.html">12</a>). <strong>Trọng tâm thực hành</strong> · Chọn IPC và quản lý đầu đọc, ghi.</p>
+<h2>Sao đọc hết dữ liệu mà read vẫn chờ?</h2>
+<p>Sau fork, tiến trình đọc có thể còn giữ bản sao đầu ghi. Khi pipe rỗng, chỉ cần một đầu ghi còn mở thì EOF chưa tới. Đóng bản sao thừa ở cả hai phía rồi kiểm tra read trả 0 sau byte cuối.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Trên MCU/FreeRTOS, mọi task dùng chung một không gian địa chỉ vật lý nên truyền dữ liệu qua con trỏ hoặc <code>xQueueSend()</code> rất đơn giản. Trên Linux, mỗi process bị cô lập trong Virtual Address Space riêng nhờ MMU — muốn trao đổi dữ liệu hoặc đồng bộ giữa các process, bắt buộc phải đi qua cơ chế <strong>IPC</strong> do kernel điều phối. Bài học này giúp bạn chọn đúng cơ chế IPC theo băng thông, độ trễ và topology trong hệ thống Embedded Linux &amp; Networking.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Bản đồ cơ chế IPC Linux &amp; Đường đi dữ liệu Copy vs Zero-Copy</h2>
+<p><img src="diagrams/05-ipc-comparison-zerocopy.drawio.svg" alt="Bản đồ cơ chế IPC Linux &amp; Đường đi dữ liệu Copy vs Zero-Copy" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/05-ipc-comparison-zerocopy.drawio.svg"><code>diagrams/05-ipc-comparison-zerocopy.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Góc trên trái (IPC sao chép 2 lần)</strong>: Pipe, FIFO, Message Queue và Unix Domain Socket sao chép dữ liệu từ User A → Kernel Buffer → User B; đổi lại Kernel tự lo đồng bộ và cô lập an toàn.</li>
+<li><strong>Góc trên phải (Shared Memory Zero-Copy)</strong>: Hai tiến trình cùng <code>mmap()</code> một vùng RAM vật lý (<code>/dev/shm</code>) nên <strong>0 lần copy dữ liệu</strong>, nhưng lập trình viên <em>bắt buộc tự đồng bộ</em> bằng Named Semaphore, Robust Mutex hoặc Lock-free Ring Buffer + <code>eventfd</code>.</li>
+<li><strong>Hàng dưới (<code>sendfile</code>/<code>splice</code> &amp; POSIX vs SysV)</strong>: Với luồng dữ liệu lớn (Disk → Socket), <code>sendfile()</code> truyền thẳng từ Kernel Page Cache ra NIC mà không kéo dữ liệu lên User Space; luôn ưu tiên <strong>POSIX IPC</strong> cho dự án mới.</li>
+</ul>
+<hr />
+<h2>1. Pipe, FIFO và Message Queue</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Anonymous Pipe (<code>pipe()</code>, <code>pipe2()</code>)</strong>: Kênh byte-stream <strong>một chiều (unidirectional)</strong> nằm hoàn toàn trong buffer kernel (~64 KB mặc định trên Linux). Trả về 2 FD: <code>fd[0]</code> (đọc) và <code>fd[1]</code> (ghi). Chỉ dùng được giữa các process có quan hệ cha-con (hoặc chung tổ tiên) nhờ kế thừa FD qua <code>fork()</code>.
+<ul>
+<li>Ghi kích thước $\le$ <code>PIPE_BUF</code> (POSIX tối thiểu 512B, Linux là 4096B) được đảm bảo <strong>atomic</strong> (không bị xen kẽ byte khi nhiều writer cùng ghi).</li>
+<li>Đóng hết đầu ghi → đầu đọc trả về <code>0</code> (EOF). Đóng hết đầu đọc → đầu ghi nhận tín hiệu <code>SIGPIPE</code> (mặc định làm chết process) hoặc lỗi <code>EPIPE</code>.</li>
+</ul>
+</li>
+<li><strong>Named Pipe / FIFO (<code>mkfifo()</code>)</strong>: Về bản chất giống hệt Anonymous Pipe trong kernel, nhưng có <strong>tên đường dẫn trên filesystem</strong> (inode đặc biệt loại <code>p</code>, không lưu dữ liệu xuống đĩa). Cho phép các process <strong>không có quan hệ huyết thống</strong> giao tiếp với nhau.
+<ul>
+<li><code>open()</code> trên FIFO ở chế độ blocking sẽ <strong>treo</strong> cho đến khi đầu đối diện cũng mở (mở <code>O_RDONLY</code> chờ <code>O_WRONLY</code> và ngược lại).</li>
+</ul>
+</li>
+<li><strong>Message Queue</strong>: Kênh truyền theo <strong>ranh giới thông điệp (message-oriented)</strong> có <strong>độ ưu tiên (priority)</strong> — không cần tự parse frame như byte-stream của pipe.
+<ul>
+<li><strong>POSIX Message Queue (<code>mq_open</code>, <code>mq_send</code>, <code>mq_receive</code>, <code>mq_notify</code>, <code>mq_unlink</code>)</strong>: Tên dạng <code>/ten_queue</code> (mount ảo ở <code>/dev/mqueue</code>), trên Linux trả về <code>mqd_t</code> chính là một <strong>File Descriptor</strong> nên tích hợp trực tiếp được vào <code>epoll</code>/<code>poll</code>. Tin nhắn ưu tiên cao nhất luôn được đọc trước.</li>
+<li><strong>System V Message Queue (<code>msgget</code>, <code>msgsnd</code>, <code>msgrcv</code>, <code>msgctl</code>)</strong>: Định danh bằng key (<code>ftok()</code>), chọn đọc theo <code>mtype</code> (linh hoạt filter theo loại bản tin), nhưng <strong>không phải FD</strong> nên khó dùng trong event loop hiện đại.</li>
+</ul>
+</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Cơ chế</th>
+<th>Ranh giới dữ liệu</th>
+<th>Quan hệ Process</th>
+<th>Hướng</th>
+<th>Tích hợp <code>epoll</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Anonymous Pipe</td>
+<td>Byte stream</td>
+<td>Cha - con</td>
+<td>1 chiều</td>
+<td>Có</td>
+</tr>
+<tr>
+<td>Named Pipe (FIFO)</td>
+<td>Byte stream</td>
+<td>Bất kỳ (cùng máy)</td>
+<td>1 chiều</td>
+<td>Có</td>
+</tr>
+<tr>
+<td>POSIX MQ (<code>mq_*</code>)</td>
+<td>Message + Priority</td>
+<td>Bất kỳ (cùng máy)</td>
+<td>N:M</td>
+<td>Có (Linux-specific)</td>
+</tr>
+<tr>
+<td>SysV MQ (<code>msg*</code>)</td>
+<td>Message + <code>mtype</code></td>
+<td>Bất kỳ (cùng máy)</td>
+<td>N:M</td>
+<td>Không</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* POSIX Message Queue: gửi &amp; nhận bản tin có priority (link với -lrt) */
+#include &lt;fcntl.h&gt;
+#include &lt;mqueue.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+
+int main(void) {
+    struct mq_attr attr = { .mq_maxmsg = 8, .mq_msgsize = 128 };
+    mqd_t mq = mq_open(&quot;/sensor_q&quot;, O_CREAT | O_RDWR, 0660, &amp;attr);
+
+    const char *msg = &quot;TEMP=42.5C&quot;;
+    mq_send(mq, msg, strlen(msg) + 1, /*prio=*/10);
+
+    char buf[128];
+    unsigned int prio = 0;
+    ssize_t n = mq_receive(mq, buf, sizeof(buf), &amp;prio);
+    if (n &gt; 0) printf(&quot;Recv [prio=%u]: %s\n&quot;, prio, buf);
+
+    mq_close(mq);
+    mq_unlink(&quot;/sensor_q&quot;); /* Xóa tên khỏi hệ thống */
+    return 0;
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Anonymous Pipe</strong>: Shell pipeline (<code>dmesg | grep eth0</code>), parent thu <code>stdout</code>/<code>stderr</code> của child CLI tool (ví dụ daemon gọi <code>wpa_cli</code> hoặc <code>ip</code>).</li>
+<li><strong>FIFO</strong>: Log collector đơn giản, hoặc debug interface cho daemon nhúng nhận lệnh text từ shell (<code>echo &quot;dump&quot; &gt; /run/app.fifo</code>).</li>
+<li><strong>POSIX MQ</strong>: Tương đương gần nhất với <code>xQueue</code> của FreeRTOS khi chuyển kiến trúc firmware đa task sang đa process có bản tin ưu tiên (ví dụ cảnh báo lỗi phần cứng ưu tiên cao hơn telemetry thường).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy <code>SIGPIPE</code></strong>: Luôn <code>signal(SIGPIPE, SIG_IGN)</code> (hoặc <code>MSG_NOSIGNAL</code> với socket) trong daemon, nếu không một client đóng pipe đột ngột sẽ làm crash toàn bộ server.</li>
+<li><strong>Rò rỉ tài nguyên kernel</strong>: POSIX MQ có tính chất <strong>kernel persistence</strong> — nếu process crash trước khi gọi <code>mq_unlink()</code>, queue vẫn tồn tại trong <code>/dev/mqueue</code> cho đến khi reboot hoặc xóa thủ công.</li>
+<li><strong>Giới hạn hệ thống</strong>: <code>mq_open()</code> trả <code>EINVAL</code> nếu <code>mq_maxmsg</code> vượt <code>/proc/sys/fs/mqueue/msg_max</code> (mặc định chỉ 10!).</li>
+</ul>
+<hr />
+<h2>2. Shared Memory, Memory-Mapped File và Zero-copy</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Mọi cơ chế pipe/MQ/socket đều phải <strong>copy 2 lần</strong> (User A → Kernel buffer → User B). Khi truyền video frame, audio PCM hay gói tin tốc độ cao, chi phí copy + syscall là nút thắt cổ chai.</p>
+<pre><code>[Pipe/Socket - 2 copies]  Process A --(copy)--&gt; Kernel Buffer --(copy)--&gt; Process B
+[Shared Memory - 0 copy]  Process A --(VA_A)--&gt; [ Physical RAM Pages ] &lt;--(VA_B)-- Process B
+</code></pre>
+<ul>
+<li><strong>Shared Memory (POSIX <code>shm_open</code> + <code>ftruncate</code> + <code>mmap</code>)</strong>:
+<ul>
+<li>Tạo đối tượng vùng nhớ trong <code>tmpfs</code> (thường gắn ở <code>/dev/shm/&lt;name&gt;</code>), mở rộng kích thước bằng <code>ftruncate()</code>, sau đó mỗi process gọi <code>mmap(..., PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0)</code>.</li>
+<li>Kernel ánh xạ <strong>cùng các Physical Page</strong> vào Page Table của nhiều process khác nhau (Virtual Address ở mỗi process có thể khác nhau!). Đây là cơ chế IPC <strong>nhanh nhất</strong>, tốc độ ngang truy cập RAM trực tiếp, nhưng <strong>không đi kèm đồng bộ</strong> — lập trình viên tự lo synchronization.</li>
+</ul>
+</li>
+<li><strong>Memory-Mapped File</strong>: Giống Shared Memory nhưng <code>fd</code> là file thật trên đĩa (ext4, flash) thay vì <code>shm_open()</code>. Thay đổi trên vùng nhớ <code>MAP_SHARED</code> sẽ tự động được kernel đồng bộ xuống đĩa qua Page Cache (hoặc cưỡng bức bằng <code>msync()</code>).</li>
+<li><strong>Zero-copy</strong>: Tập hợp kỹ thuật tránh copy dữ liệu giữa kernel space và user space (hoặc tránh CPU tham gia copy):
+<ul>
+<li><code>sendfile(out_fd, in_fd, offset, count)</code>: Chuyển dữ liệu trực tiếp trong kernel từ file Page Cache sang socket buffer (không đi qua user buffer); kết hợp với NIC hỗ trợ <strong>Scatter-Gather DMA</strong> thì thực sự 0 bản copy bằng CPU.</li>
+<li><code>splice(fd_in, ..., fd_out, ...)</code>: Chuyển trang bộ nhớ (chỉ đổi con trỏ page reference) giữa 2 FD với điều kiện <strong>ít nhất một đầu là pipe</strong>.</li>
+<li><code>vmsplice()</code>: Ghim (map) vùng nhớ user-space vào pipe buffer không copy.</li>
+<li><strong>DMA / Ring Buffer</strong>: Trong Embedded (V4L2 camera, ALSA audio, AF_XDP, <code>dma-buf</code>), phần cứng DMA ghi trực tiếp vào vùng RAM vật lý chia sẻ (ring buffer), user process và kernel/process khác chỉ trao đổi <strong>chỉ số (index)</strong> hoặc <strong>dmabuf FD</strong>.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* POSIX Shared Memory writer (link với -lrt) */
+#include &lt;fcntl.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;sys/mman.h&gt;
+#include &lt;unistd.h&gt;
+
+typedef struct { uint32_t seq; float temp; } Telemetry;
+
+int main(void) {
+    int fd = shm_open(&quot;/telem_shm&quot;, O_CREAT | O_RDWR, 0660);
+    ftruncate(fd, sizeof(Telemetry)); /* BẮT BUỘC: kích thước ban đầu = 0 */
+
+    Telemetry *t = mmap(NULL, sizeof(Telemetry),
+                        PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd); /* Đóng FD không làm mất ánh xạ mmap */
+
+    t-&gt;temp = 36.8f;
+    __atomic_store_n(&amp;t-&gt;seq, 1, __ATOMIC_RELEASE);
+
+    munmap(t, sizeof(Telemetry));
+    return 0;
+}
+</code></pre>
+<pre><code class="language-c">/* Zero-copy gửi file firmware qua TCP socket */
+off_t off = 0;
+ssize_t sent = sendfile(sock_fd, file_fd, &amp;off, file_size);
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Camera / AI Pipeline trên SoC (Jetson, i.MX8, RK3588)</strong>: Capture daemon đọc frame V4L2 vào <code>dma-buf</code>/Shared Memory, gửi metadata nhỏ (buffer index + timestamp) qua Unix Socket cho inference process và RTSP streamer.</li>
+<li><strong>HTTP/OTA Server nhúng</strong>: Dùng <code>sendfile()</code> để truyền image firmware hàng chục MB mà RAM chiếm dụng gần như không đổi.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Quên <code>ftruncate()</code> → <code>SIGBUS</code></strong>: <code>shm_open()</code> tạo object kích thước 0 byte; truy cập vùng <code>mmap()</code> vượt kích thước thực của file gây tín hiệu <code>SIGBUS</code> ngay lập tức (không phải <code>SIGSEGV</code>).</li>
+<li><strong>Tuyệt đối không lưu con trỏ tuyệt đối (raw pointer) trong Shared Memory</strong>: Địa chỉ ảo trả về bởi <code>mmap()</code> ở mỗi process là khác nhau (do ASLR). Chỉ lưu <strong>offset</strong> tính từ đầu vùng nhớ.</li>
+<li><strong>Kích thước <code>/dev/shm</code></strong>: Trên Embedded Linux RAM nhỏ, <code>/dev/shm</code> thường giới hạn 50% RAM — luôn kiểm tra <code>df -h /dev/shm</code>.</li>
+</ul>
+<hr />
+<h2>3. Signal, <code>eventfd</code>, Unix Domain Socket và TCP/UDP Socket</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Signal</strong>: Cơ chế thông báo bất đồng bộ siêu nhẹ (chỉ mang số tín hiệu <code>SIGTERM</code>, <code>SIGUSR1</code>... hoặc thêm 1 word payload với Real-time Signal <code>sigqueue()</code>). Không dùng để truyền dữ liệu lớn (chi tiết xem Bài 08).</li>
+<li><strong><code>eventfd()</code></strong>: Tạo một File Descriptor chứa <strong>bộ đếm 64-bit không dấu (<code>uint64_t</code>)</strong> nằm trong kernel — rất giống <strong>Task Notification</strong> trong FreeRTOS.
+<ul>
+<li><code>write(efd, &amp;val, 8)</code> cộng dồn <code>val</code> vào counter; nếu counter &gt; 0, <code>efd</code> trở nên readable trong <code>epoll</code>.</li>
+<li><code>read(efd, &amp;val, 8)</code> trả về tổng counter và reset về 0 (hoặc giảm đi 1 nếu tạo với cờ <code>EFD_SEMAPHORE</code>).</li>
+<li>Nhẹ hơn pipe rất nhiều (chỉ tốn 1 FD thay vì 2 FD và không cấp phát buffer 64 KB).</li>
+</ul>
+</li>
+<li><strong>Unix Domain Socket (<code>AF_UNIX</code> / <code>AF_LOCAL</code>)</strong>: Socket <strong>hai chiều (full-duplex)</strong> cục bộ trong cùng máy, bỏ qua hoàn toàn tầng TCP/IP (không tính checksum, không routing, không phân mảnh IP), đạt thông lượng rất cao.
+<ul>
+<li>Hỗ trợ 3 kiểu:
+<ul>
+<li><code>SOCK_STREAM</code>: Byte-stream tin cậy, hướng kết nối (như TCP nội bộ).</li>
+<li><code>SOCK_DGRAM</code>: Datagram giữ ranh giới thông điệp, <strong>tin cậy</strong> trên cùng máy (khác UDP mạng có thể rớt gói).</li>
+<li><code>SOCK_SEQPACKET</code>: Kết hợp cả hai — hướng kết nối (có <code>listen</code>/<code>accept</code>) <strong>và</strong> giữ nguyên ranh giới bản tin theo thứ tự (rất ưa chuộng cho IPC RPC).</li>
+</ul>
+</li>
+<li>Hỗ trợ <strong>Abstract Namespace</strong> trên Linux (<code>sun_path[0] = '\0'</code>, không tạo file rác trên filesystem, tự hủy khi đóng socket cuối cùng).</li>
+<li><strong>Ancillary Data (<code>SCM_RIGHTS</code> / <code>SCM_CREDENTIALS</code>)</strong>: Cho phép <strong>truyền File Descriptor</strong> (socket, memfd, dma-buf FD) và xác thực <code>PID/UID/GID</code> của peer qua <code>sendmsg()</code>/<code>recvmsg()</code>. Đây là tính năng độc nhất mà pipe/TCP không làm được.</li>
+</ul>
+</li>
+<li><strong>TCP/UDP Socket (<code>AF_INET</code>, <code>AF_INET6</code>)</strong>: Giao tiếp qua network stack (cùng máy qua loopback <code>127.0.0.1</code> hoặc xuyên mạng giữa các node/container). Đổi lại overhead cao hơn <code>AF_UNIX</code>, nhưng dễ mở rộng phân tán (distributed).</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* Gửi 1 File Descriptor (fd_to_send) qua Unix Domain Socket bằng SCM_RIGHTS */
+#include &lt;sys/socket.h&gt;
+#include &lt;string.h&gt;
+
+int send_fd(int unix_sock, int fd_to_send) {
+    char dummy = 'F';
+    struct iovec iov = { .iov_base = &amp;dummy, .iov_len = 1 };
+    union {
+        char buf[CMSG_SPACE(sizeof(int))];
+        struct cmsghdr align;
+    } cmsg_u = {0};
+
+    struct msghdr msg = {
+        .msg_iov = &amp;iov, .msg_iovlen = 1,
+        .msg_control = cmsg_u.buf, .msg_controllen = sizeof(cmsg_u.buf),
+    };
+    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&amp;msg);
+    cmsg-&gt;cmsg_level = SOL_SOCKET;
+    cmsg-&gt;cmsg_type  = SCM_RIGHTS;
+    cmsg-&gt;cmsg_len   = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(cmsg), &amp;fd_to_send, sizeof(int));
+
+    return (sendmsg(unix_sock, &amp;msg, 0) == 1) ? 0 : -1;
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong><code>AF_UNIX</code></strong>: Xương sống IPC của hầu hết daemon Linux hiện đại (<code>systemd</code>, <code>D-Bus</code>, <code>Docker</code>, <code>Wayland</code>, <code>wpa_supplicant</code>). Dùng <code>SCM_RIGHTS</code> trong kiến trúc <strong>privilege separation</strong>: process root mở thiết bị/port 80 rồi truyền FD cho worker chạy user không đặc quyền.</li>
+<li><strong><code>eventfd</code></strong>: Đánh thức <code>epoll_wait()</code> đang ngủ từ một thread khác hoặc từ process chia sẻ FD sau <code>fork()</code>/<code>SCM_RIGHTS</code> (hoặc kết hợp với Shared Memory Ring Buffer để báo &quot;có dữ liệu mới&quot;).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Stale socket file</strong>: Với <code>AF_UNIX</code> gắn path (như <code>/run/svc.sock</code>), nếu server crash, file socket vẫn còn trên đĩa khiến lần khởi động sau <code>bind()</code> lỗi <code>EADDRINUSE</code> → cần <code>unlink(path)</code> trước <code>bind()</code> (hoặc dùng abstract socket / <code>systemd</code> socket activation).</li>
+<li><strong>Abstract namespace bảo mật kém hơn</strong>: Không chịu quyền file (chmod/chown), bất kỳ process nào cùng network namespace đều connect được → phải tự kiểm tra <code>SO_PEERCRED</code>.</li>
+</ul>
+<hr />
+<h2>4. POSIX IPC, System V IPC và IPC Synchronization</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Linux hỗ trợ song song hai họ IPC cổ điển và hiện đại:</p>
+<table>
+<thead>
+<tr>
+<th>Tiêu chí</th>
+<th>System V IPC (<code>shmget</code>/<code>semget</code>/<code>msgget</code>)</th>
+<th>POSIX IPC (<code>shm_open</code>/<code>sem_open</code>/<code>mq_open</code>)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Định danh</td>
+<td><code>key_t</code> (tạo từ <code>ftok()</code> dễ đụng độ)</td>
+<td>Tên đường dẫn <code>/name</code> trực quan</td>
+</tr>
+<tr>
+<td>Giao diện</td>
+<td>API dị biệt, tách rời khỏi VFS/FD</td>
+<td>Gần với File API (<code>mmap</code>, <code>close</code>, <code>fstat</code>)</td>
+</tr>
+<tr>
+<td>Tích hợp <code>epoll</code></td>
+<td>Không</td>
+<td>Có (POSIX MQ trên Linux)</td>
+</tr>
+<tr>
+<td>Kiểm tra/Dọn dẹp</td>
+<td>Lệnh <code>ipcs</code>, <code>ipcrm</code></td>
+<td>File trực tiếp ở <code>/dev/shm</code>, <code>/dev/mqueue</code></td>
+</tr>
+<tr>
+<td>Độ phức tạp Semaphore</td>
+<td>Mảng semaphore (phức tạp, khởi tạo không atomic)</td>
+<td>Đơn giản, khởi tạo atomic trong <code>sem_open()</code></td>
+</tr>
+<tr>
+<td>Khuyến nghị dự án mới</td>
+<td>Chỉ dùng khi maintain code legacy</td>
+<td><strong>Ưu tiên hàng đầu</strong> (cùng <code>AF_UNIX</code> &amp; <code>memfd</code>)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>IPC Synchronization (Đồng bộ liên tiến trình)</strong>:
+Khi dùng Shared Memory, các process cần cơ chế khóa/báo hiệu hoạt động xuyên biên giới process:</p>
+<ol>
+<li><strong>Named Semaphore (<code>sem_open(&quot;/mysem&quot;, ...)</code>)</strong> hoặc <strong>Unnamed Semaphore đặt trong Shared Memory</strong> (<code>sem_init(sem_ptr, /*pshared=*/1, init_val)</code>). Dễ dùng cho mô hình Producer-Consumer.</li>
+<li><strong>Process-Shared Mutex (<code>PTHREAD_PROCESS_SHARED</code>)</strong>: Đặt <code>pthread_mutex_t</code> (và <code>pthread_cond_t</code>) ngay trong vùng Shared Memory, khởi tạo với <code>pthread_mutexattr_setpshared(&amp;attr, PTHREAD_PROCESS_SHARED)</code>.
+<ul>
+<li><strong>Cực kỳ quan trọng</strong>: Phải bật thêm <code>PTHREAD_MUTEX_ROBUST</code> (<code>pthread_mutexattr_setrobust</code>). Nếu process đang giữ lock bị <code>SIGKILL</code> chết đột ngột, process kế tiếp gọi <code>pthread_mutex_lock()</code> sẽ nhận mã <code>EOWNERDEAD</code> thay vì treo vĩnh viễn (deadlock toàn hệ thống), từ đó khôi phục trạng thái và gọi <code>pthread_mutex_consistent()</code>.</li>
+</ul>
+</li>
+<li><strong>Futex &amp; Lock-Free Ring Buffer</strong>:
+<ul>
+<li>Bên dưới <code>pthread_mutex</code> và <code>sem_t</code> trên Linux đều là <strong>futex (Fast Userspace Mutex)</strong>: trường hợp không tranh chấp (uncontended) chỉ dùng lệnh atomic trong user-space (~vài ns, <strong>0 syscall</strong>); chỉ gọi <code>futex()</code> syscall ngủ trong kernel khi thực sự có tranh chấp.</li>
+<li>Với luồng dữ liệu 1 Producer - 1 Consumer (SPSC) tốc độ cao trong Shared Memory, dùng <strong>Lock-Free SPSC Ring Buffer</strong> dựa trên <code>head</code>/<code>tail</code> atomic với <strong>acquire-release memory ordering</strong> — hoàn toàn không lock, không syscall, không sợ process giữ lock bị crash làm kẹt deadlock.</li>
+</ul>
+</li>
+</ol>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* Khởi tạo Process-Shared Robust Mutex đặt trong Shared Memory */
+#include &lt;pthread.h&gt;
+#include &lt;errno.h&gt;
+
+void init_shared_mutex(pthread_mutex_t *mtx) {
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&amp;attr);
+    pthread_mutexattr_setpshared(&amp;attr, PTHREAD_PROCESS_SHARED);
+    pthread_mutexattr_setrobust(&amp;attr, PTHREAD_MUTEX_ROBUST);
+    pthread_mutex_init(mtx, &amp;attr);
+    pthread_mutexattr_destroy(&amp;attr);
+}
+
+void safe_lock(pthread_mutex_t *mtx) {
+    int rc = pthread_mutex_lock(mtx);
+    if (rc == EOWNERDEAD) {
+        /* Process giữ lock trước đó đã chết! Sửa nhất quán dữ liệu rồi xác nhận */
+        pthread_mutex_consistent(mtx);
+    }
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>SPSC Lock-Free Ring Buffer + <code>eventfd</code></strong>: Pattern vàng cho Embedded Linux độ trễ thấp (audio/video/telemetry). Producer ghi payload vào ring buffer với <code>memory_order_release</code>, chỉ gọi <code>write(efd)</code> khi consumer đang ngủ (kiểm tra cờ atomic) → tiết kiệm tối đa syscall.</li>
+<li><strong>Robust Mutex</strong>: Cơ sở dữ liệu cấu hình chia sẻ giữa các service (ví dụ CLI config tool và routing daemon cùng truy cập bảng cấu hình trong shm).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy quên <code>PTHREAD_MUTEX_ROBUST</code></strong>: Trong hệ thống nhiều process, một process bị OOM Killer giết khi đang giữ mutex thường sẽ làm <strong>tất cả process khác treo vĩnh viễn</strong>.</li>
+<li><strong>ABI / Compiler alignment</strong>: Khi hai process biên dịch riêng rẽ (hoặc khác ngôn ngữ C/C++/Rust) dùng chung struct trong Shared Memory, luôn dùng fixed-width types (<code>uint32_t</code>, <code>int64_t</code>), kiểm tra <code>static_assert(sizeof(...))</code> và tránh padding phụ thuộc compiler.</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ol>
+<li><strong>Ma trận chọn IPC chuẩn Senior</strong>:
+<ul>
+<li>Control plane / RPC / truyền FD / nhiều client: <strong><code>AF_UNIX</code> (<code>SOCK_SEQPACKET</code> hoặc <code>SOCK_STREAM</code>)</strong>.</li>
+<li>Data plane băng thông lớn (video, radar, bulk buffer): <strong><code>memfd_create()</code> (hoặc <code>shm_open</code>) + truyền FD qua <code>SCM_RIGHTS</code> + Lock-Free Ring Buffer + <code>eventfd</code></strong>.</li>
+<li>Đa máy / container độc lập: <strong>TCP/UDP</strong> (hoặc gRPC/MQTT trên TCP).</li>
+</ul>
+</li>
+<li><strong><code>memfd_create()</code> + File Sealing (<code>F_ADD_SEALS</code>)</strong>: Hiện đại hơn <code>shm_open()</code> vì không tạo tên rác trong <code>/dev/shm</code>, truyền trực tiếp FD qua <code>AF_UNIX</code>. Hỗ trợ seal <code>F_SEAL_SHRINK</code> ngăn đầu gửi thu nhỏ file đột ngột gây <code>SIGBUS</code> cho đầu nhận — cực kỳ quan trọng về bảo mật khi IPC giữa các process có mức độ tin cậy khác nhau (Wayland dùng kỹ thuật này).</li>
+<li><strong>Debug IPC thực chiến</strong>:
+<ul>
+<li>Xem socket Unix đang lắng nghe &amp; FD đang mở: <code>ss -xap</code>, <code>lsof -U</code>, <code>ls -l /proc/&lt;pid&gt;/fd</code>.</li>
+<li>Kiểm tra rò rỉ IPC kernel: <code>ls -lh /dev/shm /dev/mqueue</code> và <code>ipcs -a</code>.</li>
+<li>Đo xem IPC có đang gây context switch/copy quá mức: <code>perf stat -e cs,migrations ./app</code> và <code>strace -c -p &lt;pid&gt;</code>.</li>
+</ul>
+</li>
+</ol>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li>Tại sao ghi vào pipe lớn hơn <code>PIPE_BUF</code> (4096B) từ nhiều writer có thể làm hỏng dữ liệu, trong khi ghi $\le$ <code>PIPE_BUF</code> thì an toàn?</li>
+<li>Bạn dùng <code>shm_open()</code> + <code>mmap()</code> để truyền struct chứa <code>char *name</code> giữa hai process — lỗi gì sẽ xảy ra ở process đọc và cách sửa đúng là gì?</li>
+<li>So sánh ưu/nhược điểm của <code>AF_UNIX</code> (<code>SOCK_SEQPACKET</code>) so với <code>POSIX Message Queue</code> và <code>TCP loopback</code> cho một daemon điều khiển thiết bị trên Embedded Linux.</li>
+<li>Điều gì xảy ra nếu một process đang giữ <code>PTHREAD_PROCESS_SHARED</code> mutex bị <code>kill -9</code>? Cơ chế nào giúp process còn lại không bị deadlock vĩnh viễn?</li>
+<li>Giải thích vì sao kết hợp <strong>Shared Memory Ring Buffer + <code>eventfd</code></strong> lại vượt trội hơn việc gửi toàn bộ dữ liệu trực tiếp qua pipe/socket trong pipeline xử lý ảnh 60 FPS.</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../04-thread-concurrency/README.html">← 03.04</a> · <a href="../06-memory-management/README.html">03.06 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

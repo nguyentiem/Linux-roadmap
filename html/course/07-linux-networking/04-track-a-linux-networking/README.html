@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>07.04 · Linux Networking (Junior → Mid-level → Senior → Nâng cao)</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>07.04 · Linux Networking (Junior → Mid-level → Senior → Nâng cao)</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình và vận hành mạng</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../03-service-firewall/README.html">← 07.03</a> · <a href="../../ROADMAP.html">Chọn phần tiếp theo</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B17</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · Định tuyến, dịch vụ và tải mạng (bài <a href="../01-mang-linux/README.html">24</a>, <a href="../03-service-firewall/README.html">25</a>, <a href="../../05-debugging-performance/04-io-network-performance/README.html">33</a>). <strong>Trọng tâm thực hành</strong> · Máy trạng thái kết nối TCP.</p>
+<h2>Socket ghi được đã chắc kết nối thành công?</h2>
+<p>Sau connect không chặn trả EINPROGRESS, thông báo có thể ghi cũng có thể xuất hiện khi kết nối thất bại. Đọc SO_ERROR bằng getsockopt. So cổng đang nghe với cổng đóng trên loopback để thấy trường hợp 0 và ECONNREFUSED.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Khép kín năng lực kỹ sư Linux Networking từ Junior (viết socket bền bỉ, chẩn đoán 6 bước) → Mid-level (Netlink + <code>epoll</code>, Netfilter/NAT, dựng lab <code>netns</code>) → Senior (State Machine daemon, correlate log đa nguồn, RCA) → Nâng cao (eBPF/XDP, <code>tc</code>, hardware offload, benchmark).
+<em>Liên hệ MCU/FreeRTOS</em>: Khác với LwIP hay FreeRTOS-Plus-TCP chạy chung không gian địa chỉ với ứng dụng, toàn bộ TCP/IP stack trên Linux nằm trong Kernel Space; ứng dụng giao tiếp qua File Descriptor (Socket &amp; Netlink) và quản trị/chẩn đoán trực tiếp qua bộ công cụ <code>ip</code>/<code>ss</code>/<code>tcpdump</code>/<code>nft</code>.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Đường đi gói tin qua Netfilter (5 Hooks) &amp; State Machine Dịch vụ Mạng Tự phục hồi</h2>
+<p><img src="diagrams/17-networking-packet-flow-fsm.drawio.svg" alt="Đường đi gói tin qua Netfilter (5 Hooks) &amp; State Machine Dịch vụ Mạng Tự phục hồi" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/17-networking-packet-flow-fsm.drawio.svg"><code>diagrams/17-networking-packet-flow-fsm.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Nửa trên (5 Hooks Netfilter + XDP/tc)</strong>: Gói tin vào NIC đi qua <code>XDP</code> → <code>PREROUTING</code> (conntrack/DNAT) → <em>Routing Decision</em> rẽ 2 nhánh: đi thẳng sang <code>FORWARD</code> (Router) hoặc vào <code>INPUT → Local App → OUTPUT</code> (Host) → cùng qua <code>POSTROUTING</code> (SNAT/Masquerade) → <code>tc</code> QoS ra NIC TX.</li>
+<li><strong>Nửa dưới (FSM 6 trạng thái của Network Daemon)</strong>: Tách rõ từng điều kiện để phục hồi đúng điểm rơi — mất cáp về <code>WAIT_LINK</code>, đổi IP/mất route về <code>WAIT_ADDR</code>, server lỗi/timeout qua <code>BACKOFF (2^n + Jitter)</code> rồi quay lại <code>RESOLVE</code> để cập nhật DNS mới; toàn bộ điều khiển bằng <code>RTNETLINK</code> + <code>epoll</code> + <code>UniqueFd</code> (RAII).</li>
+</ul>
+<hr />
+<details>
+<summary>Ôn lại kiến thức nền nếu cần</summary>
+<h2>1. Junior · C/C++ Systems Programming &amp; Vòng đời FD</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Mọi kết nối mạng, timer hay kênh kernel event trên Linux đều là <strong>File Descriptor (FD)</strong> — một chỉ số nguyên trỏ vào bảng FD của tiến trình (mặc định giới hạn mềm <code>ulimit -n</code> = 1024). Một daemon chạy 24/7 chỉ cần rò rỉ 1 FD mỗi lần reconnect sẽ nhanh chóng cạn FD (<code>EMFILE</code>) và tê liệt.</p>
+<ul>
+<li><strong>RAII cho FD (C++) / <code>goto cleanup</code> (C)</strong>: Gắn vòng đời FD vào vòng đời đối tượng (destructor tự gọi <code>close()</code>), đảm bảo giải phóng trên mọi nhánh lỗi/exception.</li>
+<li><strong><code>errno</code> và các mã lỗi không phải lỗi nghiêm trọng</strong>:
+<ul>
+<li><code>EINTR</code>: Syscall bị ngắt bởi signal trước khi kịp truyền dữ liệu → <strong>phải retry</strong>.</li>
+<li><code>EAGAIN</code> / <code>EWOULDBLOCK</code>: Socket non-blocking hiện chưa có dữ liệu đọc (hoặc send buffer đầy) → <strong>không phải lỗi</strong>, quay lại chờ <code>epoll</code>.</li>
+<li><code>EPIPE</code> / <code>ECONNRESET</code>: Đối tác đã đóng kết nối → bỏ qua <code>SIGPIPE</code> (<code>MSG_NOSIGNAL</code> hoặc <code>signal(SIGPIPE, SIG_IGN)</code>), đóng FD và chuyển trạng thái reconnect.</li>
+</ul>
+</li>
+<li><strong>Kiểm tra rò rỉ FD</strong>: Quan sát <code>/proc/&lt;PID&gt;/fd</code> (hoặc <code>ls /proc/&lt;PID&gt;/fd | wc -l</code>) sau hàng chục chu kỳ connect/disconnect; số lượng FD phải ổn định tuyệt đối.</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-cpp">// UniqueFd: RAII wrapper gọn nhẹ, không copy, chỉ move
+#include &lt;cerrno&gt;
+#include &lt;unistd.h&gt;
+
+class UniqueFd {
+    int fd_ = -1;
+public:
+    explicit UniqueFd(int fd = -1) noexcept : fd_(fd) {}
+    ~UniqueFd() { reset(); }
+    UniqueFd(const UniqueFd&amp;) = delete;
+    UniqueFd&amp; operator=(const UniqueFd&amp;) = delete;
+    UniqueFd(UniqueFd&amp;&amp; o) noexcept : fd_(o.fd_) { o.fd_ = -1; }
+    UniqueFd&amp; operator=(UniqueFd&amp;&amp; o) noexcept {
+        if (this != &amp;o) { reset(o.fd_); o.fd_ = -1; }
+        return *this;
+    }
+    int get() const noexcept { return fd_; }
+    explicit operator bool() const noexcept { return fd_ &gt;= 0; }
+    void reset(int new_fd = -1) noexcept {
+        if (fd_ &gt;= 0) ::close(fd_);
+        fd_ = new_fd;
+    }
+};
+
+// Kiểm tra số FD rò rỉ khi chạy stress test:
+// watch -n 1 &quot;ls -l /proc/$(pidof net_daemon)/fd | wc -l&quot;
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Các agent telemetry, MQTT/HTTP client, gateway router daemon trên thiết bị nhúng chạy liên tục nhiều tháng không reboot.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy quên <code>SIGPIPE</code></strong>: Ghi vào TCP socket đã bị peer đóng sẽ khiến kernel gửi <code>SIGPIPE</code> <strong>giết chết ngay tiến trình</strong> nếu không dùng <code>MSG_NOSIGNAL</code> hoặc <code>SIG_IGN</code>.</li>
+<li><strong>Bẫy đóng nhầm FD <code>0</code> (stdin)</strong> hoặc double-close FD (trong chương trình đa luồng, double-close có thể vô tình đóng nhầm FD vừa được thread khác mở lại!).</li>
+<li><strong>Bẫy đọc <code>errno</code> quá muộn</strong>: Gọi <code>printf</code>/<code>syslog</code> trước khi lưu <code>int err = errno;</code> sẽ làm ghi đè <code>errno</code>.</li>
+</ul>
+<hr />
+<h2>2. Junior · Networking Fundamentals (Cùng VLAN vs Qua Router)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Hiểu bản chất đường đi gói tin là nền tảng để đọc <code>tcpdump</code> và định vị lỗi trong vài giây.</p>
+<pre><code class="language-text">[Trường hợp 1: Cùng VLAN / cùng Subnet (192.168.10.10 → 192.168.10.20)]
+Host A ──(Ethernet: SrcMAC=A, DstMAC=B | IP: 10.10→10.20)──► L2 Switch/Bridge ──► Host B
+  • Dùng ARP (IPv4) hoặc NDP/ICMPv6 (IPv6) hỏi MAC của 192.168.10.20.
+  • Switch/Linux bridge học bảng MAC (FDB) và chuyển tiếp theo VLAN 802.1Q tag (VID 12-bit).
+
+[Trường hợp 2: Khác Subnet — Qua Router (192.168.10.10 → 10.0.20.5)]
+Host A ──(SrcMAC=A, DstMAC=GW | IP: 10.10→20.5)──► Router ──(SrcMAC=R_out, DstMAC=B | IP: 10.10→20.5)──► Host B
+  • Host A kiểm tra subnet mask → khác subnet → tra bảng routing tìm Default Gateway.
+  • Host A dùng ARP lấy MAC của Gateway (KHÔNG hỏi MAC của 10.0.20.5!).
+  • Qua mỗi hop L3: MAC đổi mới hoàn toàn, TTL giảm 1, IP giữ nguyên (trừ khi có NAT).
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Khái niệm</th>
+<th>Bản chất cốt lõi</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Ethernet &amp; MAC</strong></td>
+<td>Frame L2 (MTU chuẩn 1500B payload), địa chỉ vật lý 48-bit định danh trong cùng broadcast domain.</td>
+</tr>
+<tr>
+<td><strong>VLAN 802.1Q</strong></td>
+<td>Chèn tag 4 byte (TPID <code>0x8100</code>, VID 1–4094) vào Ethernet header để tách nhiều mạng L2 ảo trên 1 cáp vật lý (trunk vs access port).</td>
+</tr>
+<tr>
+<td><strong>Linux Bridge</strong></td>
+<td>Switch L2 bằng phần mềm trong kernel (<code>ip link add br0 type bridge</code>), chuyển tiếp frame giữa các interface/veth.</td>
+</tr>
+<tr>
+<td><strong>ARP / NDP</strong></td>
+<td>Phân giải L3→L2: IPv4 dùng <strong>ARP</strong> (broadcast); IPv6 bỏ broadcast, dùng <strong>NDP</strong> (ICMPv6 multicast Neighbor Solicitation/Advertisement).</td>
+</tr>
+<tr>
+<td><strong>IPv4/IPv6, Subnet, Gateway, Routing</strong></td>
+<td>Longest Prefix Match (LPM) trên bảng định tuyến quyết định gói đi trực tiếp (on-link) hay đẩy qua <code>via &lt;gateway&gt;</code>.</td>
+</tr>
+<tr>
+<td><strong>TCP vs UDP</strong></td>
+<td><strong>TCP</strong>: connection-oriented, 3-way handshake, reliable, congestion/flow control, <strong>byte stream</strong> (không giữ ranh giới message). <strong>UDP</strong>: connectionless, giữ ranh giới datagram, có thể mất/đảo thứ tự.</td>
+</tr>
+<tr>
+<td><strong>DHCP &amp; DNS</strong></td>
+<td><strong>DHCP</strong> (UDP 67/68, DORA: Discover-Offer-Request-Ack) cấp IP/netmask/GW/DNS động. <strong>DNS</strong> (UDP/TCP 53) ánh xạ tên miền ↔ IP (<code>A</code>/<code>AAAA</code>).</td>
+</tr>
+</tbody>
+</table>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Thiết bị công nghiệp thường chia VLAN tách mạng quản trị (Management VLAN), mạng cảm biến (OT VLAN) và mạng uplink; router/CPE dùng bridge gộp nhiều cổng LAN + Wi-Fi.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Ping IP được nhưng không truy cập được tên miền</strong>: L2/L3 thông nhưng lỗi DNS (<code>/etc/resolv.conf</code>, <code>systemd-resolved</code>).</li>
+<li><strong>MTU mismatch với VLAN/PPPoE/VPN</strong>: Ping nhỏ chạy nhưng truyền TCP lớn treo (Path MTU Discovery bị chặn ICMP Fragmentation Needed).</li>
+</ul>
+<hr />
+<h2>3. Junior · Socket Programming &amp; TCP Framing</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong><code>getaddrinfo()</code></strong>: API chuẩn POSIX hỗ trợ cả IPv4 và IPv6, tự xử lý DNS lẫn IP literal (<code>AI_NUMERICHOST</code>), thay thế hoàn toàn <code>gethostbyname()</code> đã lỗi thời.</li>
+<li><strong>Byte Order</strong>: Network Byte Order luôn là <strong>Big-Endian</strong>; CPU ARM/x86 thường là Little-Endian → dùng <code>htons()</code>/<code>ntohs()</code> (16-bit), <code>htonl()</code>/<code>ntohl()</code> (32-bit) cho port và header nhị phân.</li>
+<li><strong>Timeout</strong>:
+<ul>
+<li>Blocking socket: đặt <code>SO_RCVTIMEO</code> / <code>SO_SNDTIMEO</code> (đơn giản, nhưng <code>connect()</code> cần non-blocking + <code>poll</code>/<code>epoll</code> để kiểm soát timeout chính xác).</li>
+<li>Production daemon: dùng <code>SOCK_NONBLOCK | SOCK_CLOEXEC</code> kết hợp <code>epoll</code> + <code>timerfd</code>.</li>
+</ul>
+</li>
+<li><strong>TCP là Byte Stream — Partial Read/Write &amp; Framing</strong>: Một lần <code>send(1000)</code> có thể được nhận thành <code>send</code> tách làm <code>300 + 700</code> byte, hoặc gộp 2 message thành <code>recv(2000)</code>. Bắt buộc tự định nghĩa <strong>Framing</strong> (Length-prefixed <code>[4B len][payload]</code> hoặc delimiter <code>\n</code>) và luôn dùng vòng lặp <code>write_all()</code> / <code>read_exact()</code>.</li>
+</ul>
+<h3>Ví dụ minh họa (TCP Length-Prefixed Framing + <code>getaddrinfo()</code>)</h3>
+<pre><code class="language-c">#include &lt;arpa/inet.h&gt;
+#include &lt;errno.h&gt;
+#include &lt;netdb.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;string.h&gt;
+#include &lt;sys/socket.h&gt;
+#include &lt;unistd.h&gt;
+
+ssize_t write_all(int fd, const void *buf, size_t len) {
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t sent = 0;
+    while (sent &lt; len) {
+        ssize_t n = send(fd, p + sent, len - sent, MSG_NOSIGNAL);
+        if (n &lt; 0) {
+            if (errno == EINTR) continue;
+            return -1; // EAGAIN nếu non-blocking: cần lưu offset gửi tiếp
+        }
+        sent += (size_t)n;
+    }
+    return (ssize_t)sent;
+}
+
+ssize_t read_exact(int fd, void *buf, size_t len) {
+    uint8_t *p = (uint8_t *)buf;
+    size_t got = 0;
+    while (got &lt; len) {
+        ssize_t n = recv(fd, p + got, len - got, 0);
+        if (n &lt; 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return 0; // Peer đóng kết nối (EOF)
+        got += (size_t)n;
+    }
+    return (ssize_t)got;
+}
+
+int connect_tcp_with_timeout(const char *host, const char *port, int timeout_sec) {
+    struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM};
+    struct addrinfo *res = NULL;
+    if (getaddrinfo(host, port, &amp;hints, &amp;res) != 0) return -1;
+
+    int fd = -1;
+    for (struct addrinfo *ai = res; ai != NULL; ai = ai-&gt;ai_next) {
+        fd = socket(ai-&gt;ai_family, ai-&gt;ai_socktype | SOCK_CLOEXEC, ai-&gt;ai_protocol);
+        if (fd &lt; 0) continue;
+        struct timeval tv = {.tv_sec = timeout_sec, .tv_usec = 0};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &amp;tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &amp;tv, sizeof(tv));
+        if (connect(fd, ai-&gt;ai_addr, ai-&gt;ai_addrlen) == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    return fd;
+}
+</code></pre>
+<p><em>Với UDP</em>: tạo <code>SOCK_DGRAM</code>, dùng <code>sendto()</code>/<code>recvfrom()</code>; mỗi datagram giữ nguyên ranh giới nhưng ứng dụng phải tự xử lý mất gói, trùng lặp và kích thước dưới MTU (~1472B IPv4) để tránh IP fragmentation.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy test trên loopback (<code>127.0.0.1</code>)</strong>: Trên loopback <code>send()</code> và <code>recv()</code> thường khớp 1-1 nên che giấu lỗi thiếu framing; hãy cố tình chia nhỏ <code>send()</code> từng 3 byte để kiểm thử <code>read_exact()</code>.</li>
+<li><strong>Quên <code>SO_REUSEADDR</code></strong> trên TCP server: Restart server bị lỗi <code>EADDRINUSE</code> do socket cũ đang ở trạng thái <code>TIME_WAIT</code>.</li>
+<li><strong>Quên <code>freeaddrinfo(res)</code></strong>: Gây rò rỉ bộ nhớ trên mỗi chu kỳ reconnect.</li>
+</ul>
+<hr />
+<h2>4. Junior · Network Diagnostics (Ma trận chẩn đoán 6 bước)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Thay vì đoán mò hay reboot board, chẩn đoán mạng chuyên nghiệp đi tuần tự <strong>bottom-up</strong> từ L1/L2 → L3 → L4 → DNS → Packet capture:</p>
+<table>
+<thead>
+<tr>
+<th>Bước</th>
+<th>Câu hỏi khoanh vùng</th>
+<th>Lệnh chuẩn</th>
+<th>Dấu hiệu đạt / lỗi</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>1. Link (L1/L2)</strong></td>
+<td>Cổng mạng có bật &amp; có tín hiệu vật lý không?</td>
+<td><code>ip -br link</code> / <code>ip link show eth0</code></td>
+<td>Phải có cả <code>&lt;UP,LOWER_UP&gt;</code>. Có <code>UP</code> thiếu <code>LOWER_UP</code> = cáp rút/PHY chưa link. Thiếu <code>UP</code> = chưa <code>ip link set up</code>.</td>
+</tr>
+<tr>
+<td><strong>2. Địa chỉ (L3)</strong></td>
+<td>Interface đã có IP, prefix, scope phù hợp?</td>
+<td><code>ip -br addr</code></td>
+<td>Có IPv4/IPv6 <code>scope global</code> (tránh nhầm chỉ có link-local <code>fe80::</code> hoặc <code>169.254.x.x</code>).</td>
+</tr>
+<tr>
+<td><strong>3. Định tuyến (L3)</strong></td>
+<td>Kernel sẽ đẩy gói tới đích qua đâu?</td>
+<td><code>ip route get &lt;IP_đích&gt;</code></td>
+<td>Trả về đúng <code>dev</code>, <code>src</code> và <code>via &lt;GW&gt;</code>. Báo <code>Network is unreachable</code> = thiếu route/default GW.</td>
+</tr>
+<tr>
+<td><strong>4. Dịch vụ (L4)</strong></td>
+<td>Process có đang listen đúng IP &amp; port?</td>
+<td><code>ss -lntup</code></td>
+<td>Xem <code>Local Address:Port</code> (bind <code>127.0.0.1:9000</code> sẽ không nhận kết nối từ máy ngoài; cần <code>0.0.0.0</code> hoặc <code>::</code>).</td>
+</tr>
+<tr>
+<td><strong>5. Phân giải tên</strong></td>
+<td>Hệ thống phân giải tên miền qua NSS đúng không?</td>
+<td><code>getent ahosts &lt;domain&gt;</code></td>
+<td>Kiểm tra chuỗi đầy đủ <code>/etc/hosts</code> + DNS giống đúng <code>getaddrinfo()</code> (tốt hơn chỉ dùng <code>dig</code>).</td>
+</tr>
+<tr>
+<td><strong>6. Gói tin thực</strong></td>
+<td>Gói có rời card mạng &amp; có phản hồi không?</td>
+<td><code>tcpdump -ni eth0 host &lt;IP&gt; and port &lt;P&gt;</code></td>
+<td>Thấy <code>SYN</code> đi nhưng không có <code>SYN-ACK</code>: kiểm tra firewall/routing/server. Thấy <code>RST</code>: cổng đóng hoặc firewall reject.</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Chạy nhanh bộ 6 bước khi client trên board không kết nối được 10.10.2.20:9000
+ip -br link show eth0
+ip -br addr show eth0
+ip route get 10.10.2.20
+ss -lntup | grep 9000          # chạy bên server
+getent ahosts api.lab.local
+tcpdump -nni eth0 -tttt &quot;tcp port 9000 or arp or icmp&quot;
+</code></pre>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong><code>tcpdump</code> thiếu <code>-n</code></strong>: Cố phân giải reverse DNS cho từng IP làm lag output và sinh thêm gói DNS nhiễu.</li>
+<li><strong>Lẫn lộn <code>state UNKNOWN</code> trên loopback <code>lo</code></strong>: <code>lo</code> luôn hiện <code>UNKNOWN</code> là bình thường; interface vật lý phải là <code>UP</code> + <code>LOWER_UP</code>.</li>
+</ul>
+<hr />
+</details>
+<h2>5. Mid-level · Linux Networking APIs (Netlink + <code>epoll</code>)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Polling <code>ioctl</code> hay gọi <code>system(&quot;ip addr&quot;)</code> mỗi giây vừa tốn CPU vừa chậm phát hiện sự cố. Linux cung cấp <strong>Netlink (<code>AF_NETLINK</code>)</strong> — giao thức socket hướng datagram giữa Kernel và Userspace:</p>
+<ul>
+<li><strong><code>NETLINK_ROUTE</code> (rtnetlink)</strong>: Nhận/truy vấn sự kiện link (<code>RTM_NEWLINK</code>/<code>RTM_DELLINK</code>), địa chỉ IP (<code>RTM_NEWADDR</code>/<code>RTM_DELADDR</code>), và route (<code>RTM_NEWROUTE</code>/<code>RTM_DELROUTE</code>).</li>
+<li><strong>Mẫu thiết kế chuẩn không bỏ sót sự kiện (Snapshot + Event Stream)</strong>:
+<ol>
+<li>Tạo socket <code>AF_NETLINK</code> non-blocking, tăng <code>SO_RCVBUF</code>, <code>bind()</code> đăng ký multicast groups (<code>RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE</code>) <strong>TRƯỚC</strong> khi đọc snapshot.</li>
+<li>Gửi yêu cầu dump ban đầu (<code>NLM_F_REQUEST | NLM_F_DUMP</code>) tuần tự: <code>RTM_GETLINK</code> → chờ <code>NLMSG_DONE</code> → <code>RTM_GETADDR</code> → <code>RTM_GETROUTE</code>.</li>
+<li>Đưa Netlink FD vào vòng <code>epoll</code> chung với TCP socket và <code>timerfd</code>.</li>
+<li>Đối chiếu log sự kiện với <code>ip monitor link addr route</code>.</li>
+</ol>
+</li>
+</ul>
+<h3>Ví dụ minh họa (Mở Netlink rtnetlink + Dump ban đầu + <code>epoll</code>)</h3>
+<pre><code class="language-c">#include &lt;linux/netlink.h&gt;
+#include &lt;linux/rtnetlink.h&gt;
+#include &lt;sys/epoll.h&gt;
+#include &lt;sys/socket.h&gt;
+#include &lt;string.h&gt;
+#include &lt;unistd.h&gt;
+
+int open_rtnetlink_socket(void) {
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (fd &lt; 0) return -1;
+
+    int rcvbuf = 1 &lt;&lt; 20; // 1 MiB giảm nguy cơ ENOBUFS khi bão sự kiện
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &amp;rcvbuf, sizeof(rcvbuf));
+
+    struct sockaddr_nl sa = {0};
+    sa.nl_family = AF_NETLINK;
+    sa.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE;
+    if (bind(fd, (struct sockaddr *)&amp;sa, sizeof(sa)) &lt; 0) { close(fd); return -1; }
+    return fd;
+}
+
+int send_rtnetlink_dump(int fd, uint16_t nlmsg_type, uint32_t seq) {
+    struct {
+        struct nlmsghdr nh;
+        struct rtgenmsg gen;
+    } req = {0};
+    req.nh.nlmsg_len   = sizeof(req);
+    req.nh.nlmsg_type  = nlmsg_type; // RTM_GETLINK / RTM_GETADDR / RTM_GETROUTE
+    req.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    req.nh.nlmsg_seq   = seq;
+    req.gen.rtgen_family = AF_UNSPEC;
+    return (send(fd, &amp;req, sizeof(req), 0) == (ssize_t)sizeof(req)) ? 0 : -1;
+}
+// Trong epoll_wait(): đọc buffer 16KB+, duyệt bằng NLMSG_OK()/NLMSG_NEXT()
+// và parse attributes (IFLA_IFNAME, IFA_LOCAL, RTA_GATEWAY) bằng RTA_OK()/RTA_NEXT().
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p><code>systemd-networkd</code>, <code>NetworkManager</code>, <code>FRRouting</code> và các daemon giám sát WAN failover trên router công nghiệp/IoT đều dùng rtnetlink + <code>epoll</code>.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy <code>ENOBUFS</code> trên Netlink</strong>: Nếu daemon bị block lâu và queue kernel tràn, <code>recv()</code> trả <code>ENOBUFS</code> nghĩa là <strong>đã mất event</strong>. Cách xử lý duy nhất đúng là xóa state cache cục bộ và chạy lại full dump (<code>NLM_F_DUMP</code>) để đồng bộ lại!</li>
+<li><strong>Bẫy gửi song song nhiều lệnh <code>NLM_F_DUMP</code></strong>: Kernel chỉ xử lý 1 dump đang chạy trên 1 socket Netlink; phải chờ nhận <code>NLMSG_DONE</code> của <code>RTM_GETLINK</code> rồi mới gửi <code>RTM_GETADDR</code>.</li>
+<li><strong>Tránh nhầm <code>IFF_UP</code> vs <code>IFF_RUNNING</code>/<code>IFF_LOWER_UP</code></strong>: Khi rút cáp Ethernet, <code>IFF_UP</code> vẫn bật nhưng <code>IFF_LOWER_UP</code> (và <code>IFLA_OPERSTATE</code>) chuyển sang DOWN.</li>
+</ul>
+<hr />
+<h2>6. Mid-level · Packet Flow, Netfilter &amp; Lab <code>ip netns</code> + <code>veth</code></h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Khi Linux làm router (<code>sysctl -w net.ipv4.ip_forward=1</code>), mọi gói tin đi qua 5 <strong>Netfilter Hooks</strong> mà <strong><code>nftables</code></strong> (kế nhiệm hiện đại của <code>iptables</code>) móc vào để lọc gói và NAT, kết hợp bảng trạng thái <strong><code>conntrack</code></strong> (<code>conntrack -L</code>):</p>
+<pre><code class="language-text">          ┌───────────────┐
+Ingress ─►│  PREROUTING   │──► [Routing Decision] ──► INPUT ──► Local Process
+          │ (DNAT/Raw)    │           │                              │
+          └───────────────┘           ▼                              ▼
+                                  FORWARD                         OUTPUT
+                                 (Filter)                     (Filter/DNAT)
+                                      │                              │
+                                      ▼                              ▼
+                                 POSTROUTING ◄───────────────────────┘
+                             (SNAT / MASQUERADE) ──► Egress
+</code></pre>
+<ul>
+<li><strong>SNAT / MASQUERADE</strong> (ở <code>POSTROUTING</code>): Đổi IP nguồn gói đi ra WAN (ví dụ LAN <code>10.10.1.0/24</code> ra ngoài dưới IP router).</li>
+<li><strong>DNAT / Port Forwarding</strong> (ở <code>PREROUTING</code>): Đổi IP/port đích gói từ ngoài vào server nội bộ.</li>
+<li><strong>Stateful Firewall (<code>ct state established,related accept</code>)</strong>: Dựa trên <code>conntrack</code> để cho phép chiều phản hồi mà không cần mở toang cổng.</li>
+</ul>
+<h3>Ví dụ minh họa (Dựng lab <code>client — router — server</code> bằng <code>ip netns</code> + <code>veth</code>)</h3>
+<pre><code class="language-bash"># 1. Tạo 3 namespace &amp; 2 cặp veth: [client]--(10.10.1.0/24)--[router]--(10.10.2.0/24)--[server]
+ip netns add ns_cli; ip netns add ns_rtr; ip netns add ns_srv
+ip link add v_c type veth peer name v_rc
+ip link add v_s type veth peer name v_rs
+ip link set v_c  netns ns_cli; ip link set v_rc netns ns_rtr
+ip link set v_rs netns ns_rtr; ip link set v_s  netns ns_srv
+
+# 2. Cấu hình IP, Link UP &amp; Route
+ip -n ns_cli addr add 10.10.1.10/24 dev v_c  &amp;&amp; ip -n ns_cli link set v_c up  &amp;&amp; ip -n ns_cli link set lo up
+ip -n ns_rtr addr add 10.10.1.1/24  dev v_rc &amp;&amp; ip -n ns_rtr link set v_rc up &amp;&amp; ip -n ns_rtr link set lo up
+ip -n ns_rtr addr add 10.10.2.1/24  dev v_rs &amp;&amp; ip -n ns_rtr link set v_rs up
+ip -n ns_srv addr add 10.10.2.20/24 dev v_s  &amp;&amp; ip -n ns_srv link set v_s up  &amp;&amp; ip -n ns_srv link set lo up
+
+ip -n ns_cli route add default via 10.10.1.1
+ip -n ns_srv route add default via 10.10.2.1
+ip netns exec ns_rtr sysctl -qw net.ipv4.ip_forward=1
+
+# 3. Thêm NAT + Firewall bằng nftables trên router (ví dụ SNAT chiều client → server)
+ip netns exec ns_rtr nft -f - &lt;&lt;'EOF'
+table ip nat {
+    chain postrouting {
+        type nat hook postrouting priority srcnat;
+        oifname &quot;v_rs&quot; ip saddr 10.10.1.0/24 masquerade
+    }
+}
+EOF
+
+# 4. Fault-injection 3 kịch bản độc lập &amp; khôi phục:
+# (a) Mất link:   ip -n ns_rtr link set v_rc down  ... rồi set up
+# (b) Đổi IP:     ip -n ns_cli addr replace 10.10.1.11/24 dev v_c &amp;&amp; ip -n ns_cli addr del 10.10.1.10/24 dev v_c
+# (c) Mất route:  ip -n ns_cli route del default   ... rồi add default via 10.10.1.1
+</code></pre>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy <code>rp_filter</code> (Reverse Path Filtering)</strong>: Khi test asymmetric routing, kernel âm thầm drop gói tin mà <code>tcpdump</code> vẫn thấy gói đến! Kiểm tra <code>net.ipv4.conf.all.rp_filter</code> và <code>nstat -az | grep RPFilter</code>.</li>
+<li><strong>Quên xóa bảng <code>conntrack</code> sau khi đổi NAT rule</strong>: Kết nối đang mở tiếp tục đi theo entry <code>conntrack</code> cũ (<code>conntrack -F</code> nếu cần reset sạch khi test).</li>
+</ul>
+<hr />
+<h2>7. Senior · Network Software Design, Correlation &amp; RCA</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Một dịch vụ mạng cấp production không được viết bằng <code>while(1) { connect(); sleep(1); }</code> vì sẽ tạo <strong>retry storm</strong> khi server quá tải và không phân biệt được nguyên nhân lỗi.</p>
+<pre><code class="language-text">               (LOWER_UP)          (Has global IP+Route)        (DNS OK)
+[WAIT_LINK] ──────────────► [WAIT_ADDR] ───────────────► [RESOLVE] ───► [CONNECTING]
+     ▲                           ▲                           │                │
+     │ (DEL/DOWN link)           │ (DEL addr/route)          │ (Fail/Timeout) │ (Connected)
+     └───────────────────────────┴───────────────────────────┼──► [BACKOFF] ◄─┤
+                                                             │        ▲       ▼
+                                                             └──(timer)─── [CONNECTED]
+                                                                       (EOF/ERR/HB timeout)
+</code></pre>
+<ul>
+<li><strong>Chính sách Resilience</strong>:
+<ul>
+<li><strong>Event-driven reset</strong>: Khi ở <code>BACKOFF</code>, nếu Netlink báo link vừa <code>UP</code> lại hoặc IP mới vừa cấp, rút ngắn ngay timer để thử lại sớm (không chờ mù quáng 60s).</li>
+<li><strong>Timeout phân tầng</strong>: Connect timeout (3–5s), Application Heartbeat/Keepalive timeout (10–30s), DNS timeout.</li>
+<li><strong>Exponential Backoff + Full Jitter</strong>: <code>delay = random(0, min(max_cap, base * 2^retry))</code> kèm giới hạn <code>retry</code> (ví dụ sau N lần fail tại <code>CONNECTING</code> thì quay lại <code>RESOLVE</code> vì IP của domain có thể đã đổi do failover!).</li>
+</ul>
+</li>
+<li><strong>Tương quan (Correlate) đa nguồn sự cố</strong>:
+<ul>
+<li>Đồng bộ mốc thời gian 3 nguồn: <strong>App Log</strong> (ghi kèm <code>CLOCK_REALTIME</code> ISO-8601 + <code>CLOCK_MONOTONIC</code> ms) + <strong>Kernel Event</strong> (<code>dmesg -T</code> / Netlink log) + <strong>Packet Capture</strong> (<code>tcpdump -tttt -w cap.pcap</code>).</li>
+<li>Ghép thành một timeline duy nhất theo từng millisecond để xác định ai xảy ra trước: PHY flap → Netlink <code>DELLINK</code> → App đóng socket, hay Server gửi <code>RST</code> → App kẹt không phát hiện vì thiếu timeout.</li>
+</ul>
+</li>
+<li><strong>RCA &amp; Regression Test</strong>: Một báo cáo RCA chuẩn gồm: <em>Timeline bằng chứng → Root Cause (5 Whys) → Tác động → Fix → Regression test tự động</em> (script <code>ip netns</code> tái hiện đúng lỗi cũ trước khi fix và pass sau khi fix).</li>
+</ul>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Xử lý sự cố ngoài hiện trường (field issue) trên hàng nghìn thiết bị IoT/gateway khi nhà mạng đổi IP, DHCP lease hết hạn, hoặc switch restart gây bão kết nối đồng thời (Thundering Herd).</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy dùng <code>CLOCK_REALTIME</code> cho timer/backoff</strong>: Khi NTP/PTP nhảy giờ ngược hoặc nhảy tiến vài năm lúc boot, timer dùng <code>CLOCK_REALTIME</code> sẽ đóng băng hoặc nổ sớm → <strong>luôn dùng <code>CLOCK_MONOTONIC</code></strong> cho mọi timeout/backoff.</li>
+<li><strong>Bẫy cache DNS vĩnh viễn</strong>: Không phân giải lại tên miền khi kết nối chết làm daemon bám mãi vào IP cũ của server đã die.</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<p>Khi throughput đạt ngưỡng Gbps hoặc latency cần xuống mức microsecond, ứng dụng phải tối ưu ở tầng kernel datapath và NIC:</p>
+<table>
+<thead>
+<tr>
+<th>Kỹ thuật</th>
+<th>Bản chất &amp; Lợi ích</th>
+<th>Khi nào dùng / Lưu ý</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>eBPF / XDP</strong></td>
+<td>Chạy bytecode kiểm chứng an toàn ngay tại driver NIC (XDP) <strong>trước khi cấp phát <code>sk_buff</code></strong>. Có thể <code>XDP_DROP</code> (chống DDoS hàng chục Mpps), <code>XDP_TX</code>, <code>XDP_REDIRECT</code>.</td>
+<td>Cần lọc/forward tốc độ cực cao; debug bằng <code>bpftool prog show</code> &amp; tracepipe.</td>
+</tr>
+<tr>
+<td><strong>Traffic Shaping (<code>tc</code>)</strong></td>
+<td>Quản lý hàng đợi egress: <strong>HTB</strong> (Hierarchy Token Bucket) giới hạn/chia băng thông theo class; <strong>FQ-CoDel</strong> kiểm soát hàng đợi chủ động, triệt tiêu <strong>bufferbloat</strong> (giảm latency tail khi đường truyền bão hòa).</td>
+<td>Gateway/router ưu tiên gói điều khiển/VoIP trước gói tải firmware.</td>
+</tr>
+<tr>
+<td><strong>Hardware Offload</strong></td>
+<td>Đẩy việc cắt/ghép gói &amp; tính checksum xuống phần cứng NIC: <strong>TSO/GSO</strong> (segmentation lúc gửi), <strong>GRO</strong> (gộp gói lúc nhận), <strong>TX/RX Checksum Offload</strong> (<code>ethtool -k eth0</code>).</td>
+<td><strong>Bẫy kinh điển</strong>: <code>tcpdump</code> bắt gói <em>trước</em> khi NIC tính checksum/TSO nên thường hiện &quot;bad checksum&quot; hoặc frame &gt; 1500B trên chiều TX — đó là bình thường!</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Phương pháp Benchmark chuẩn (Before vs After)</strong>:</p>
+<ol>
+<li><strong>Cô lập môi trường</strong>: Tắt CPU frequency scaling (<code>performance</code> governor), pin IRQ NIC vào 1 core và app vào core khác (<code>taskset</code>, <code>/proc/irq/&lt;n&gt;/smp_affinity</code>).</li>
+<li><strong>Đo đủ 3 trục song song</strong>:
+<ul>
+<li><em>Throughput</em>: <code>iperf3 -c &lt;ip&gt; -t 30 -P 4</code></li>
+<li><em>Latency (đặc biệt p99/p99.9, không chỉ trung bình!)</em>: <code>sockperf ping-pong</code> hoặc <code>netperf -t TCP_RR -- -o min_latency,mean_latency,p99_latency</code></li>
+<li><em>CPU &amp; SoftIRQ</em>: <code>mpstat -P ALL 1</code> (chú ý cột <code>%soft</code> — nghẽn ở <code>NET_RX</code> SoftIRQ) và <code>perf top</code> / <code>ethtool -S eth0</code> (kiểm tra <code>rx_missed_errors</code>, <code>rx_dropped</code>).</li>
+</ul>
+</li>
+<li><strong>Thay đổi đúng 1 biến mỗi lần đo</strong> (ví dụ bật <code>tc qdisc replace dev eth0 root fq_codel</code>), lặp lại ít nhất 3 lần để xác nhận cải thiện có ý nghĩa thống kê.</li>
+</ol>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li>Vì sao trong chương trình non-blocking TCP dùng <code>epoll</code>, một lần <code>send()</code> trả về <code>EAGAIN</code> không được coi là lỗi ngắt kết nối, còn <code>recv()</code> trả về <code>0</code> lại mang ý nghĩa hoàn toàn khác?</li>
+<li>Khi Host A (<code>192.168.1.10/24</code>) gửi gói tới <code>8.8.8.8</code> qua Gateway <code>192.168.1.1</code>, địa chỉ MAC đích trong Ethernet frame rời khỏi Host A là của ai? Địa chỉ IP đích có đổi qua router không (giả sử chưa bật NAT)?</li>
+<li>Tại sao khi viết daemon theo dõi mạng bằng <code>NETLINK_ROUTE</code>, bạn phải <code>bind()</code> vào multicast group <strong>trước</strong> khi gửi <code>RTM_GETLINK</code> (<code>NLM_F_DUMP</code>), và phải làm gì nếu <code>recv()</code> trả về <code>ENOBUFS</code>?</li>
+<li>Trong bài toán hàng nghìn thiết bị nhúng cùng mất kết nối khi server restart, chuyện gì xảy ra nếu chỉ dùng Exponential Backoff mà quên <strong>Jitter</strong>?</li>
+<li>Bạn chạy <code>tcpdump -ni eth0</code> trên board và thấy gói TX hiện <code>length 4380</code> (&gt; MTU 1500) kèm cảnh báo <code>cksum incorrect</code> — đây là lỗi driver hay hiện tượng bình thường? Dùng lệnh gì để xác minh?</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình và vận hành mạng</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../03-service-firewall/README.html">← 07.03</a> · <a href="../../ROADMAP.html">Chọn phần tiếp theo</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

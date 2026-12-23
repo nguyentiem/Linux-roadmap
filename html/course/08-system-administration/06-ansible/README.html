@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>08.06 · Tự động hóa cấu hình với Ansible</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>08.06 · Tự động hóa cấu hình với Ansible</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Quản trị hệ thống và SRE</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../05-hardening-va-ban-va/README.html">← 08.05</a> · <a href="../07-observability/README.html">08.07 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L28</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Vì sao chạy playbook lần hai vẫn báo changed?</h2>
+<p><img src="diagrams/28.drawio.svg" alt="Luôn chạy lệnh → Không so trạng thái → Báo đổi mỗi lần" /></p>
+<p><strong>Cơ chế.</strong> Một tác vụ command thường báo đã chạy dù kết quả mong muốn đã tồn tại. Module file có thể so trạng thái thực với mô tả thư mục cần có.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Trong lab, dùng file với state=directory cho một thư mục thử. Chạy hai lần. Nếu không có tác vụ khác sửa thư mục, lần hai tác vụ này phải báo ok. Kiểm tra thêm quyền thực tế.</p>
+<p><a href="diagrams/28.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../02-linux-fundamentals/09-shell-scripting/README.html">Liên hệ bài 13 — Shell scripting có kiểm soát lỗi</a></p>
+<h2>Mục tiêu: viết trạng thái cần có thay vì nhớ từng lệnh đã chạy</h2>
+<p>Bạn vừa cấu hình một dịch vụ trên máy thử. Khi có máy thứ hai, chép các lệnh thủ công có thể quên bước, đặt quyền khác hoặc khởi động lại không cần thiết. Sau một tuần, một người sửa file bằng tay; làm sao biết máy lệch khỏi cấu hình chuẩn và đưa nó trở lại?</p>
+<p><strong>Ansible</strong> là công cụ tự động hóa tác vụ và cấu hình: bạn viết mô tả, công cụ kết nối tới các máy rồi thực hiện công việc tương ứng. <strong>Desired state — trạng thái mong muốn</strong> là kết quả cần có, ví dụ “file chứa đúng một thông điệp, quyền 0644”, thay vì “thêm một dòng mỗi lần chạy”. <strong>Configuration management — quản lý cấu hình</strong> là duy trì máy/dịch vụ theo trạng thái ấy và phát hiện/sửa sai lệch.</p>
+<p>Sau bài này, bạn cần đọc inventory/playbook, giải thích kết quả changed, kiểm chứng chạy lại và sửa drift, phân biệt dự báo check mode với thử thật, lập quy trình mở rộng có kiểm soát. Cần bài 13, 15, 27. Lab cơ bản quản lý file trong thư mục riêng trên localhost; không cần sudo và không thay dịch vụ hệ thống.</p>
+<h2>1. Ai điều khiển ai, và công cụ chạy ở đâu?</h2>
+<p><strong>Control node — máy điều khiển</strong> chạy Ansible và giữ các mô tả cấu hình. <strong>Managed node — máy được quản lý</strong> nhận tác vụ. <strong>Host — máy/đối tượng đích</strong> là một mục trong danh sách quản lý; tên host trong inventory có thể là bí danh thay vì tên mạng thật.</p>
+<p><strong>Inventory — danh sách đích và cách kết nối</strong> gom host theo nhóm, như <code>lab</code> hoặc <code>web</code>. <strong>SSH — giao thức truy cập từ xa có mã hóa</strong> thường được dùng để kết nối máy Linux; <strong>local connection — kết nối cục bộ</strong> thực hiện ngay trên máy điều khiển. Localhost không tạo cách ly: nếu tác vụ sửa <code>/etc</code>, nó sửa <code>/etc</code> của máy đang chạy, dù mang tên “lab”.</p>
+<pre><code class="language-text">Máy điều khiển
+   Inventory: chọn đúng host và cách kết nối
+   Playbook: chọn việc và trạng thái mong muốn
+                    |
+                    v
+          Module thực hiện trên host đích
+                    |
+                    v
+          Kết quả: ok / changed / failed
+                    |
+                    v
+          Kiểm tra trạng thái và chức năng thật
+</code></pre>
+<p>Đọc từ trên xuống: chọn đích trước, rồi thực hiện; đầu ra công cụ chưa thay bước kiểm tra dịch vụ. Một lỗi inventory có thể làm tác vụ đúng chạy trên máy sai, nên bước <code>--list-hosts</code> ở lab quan trọng.</p>
+<p><strong>Module — đơn vị công cụ thực hiện một loại tác vụ</strong> như tạo thư mục, chép file hoặc quản lý dịch vụ. Với nhiều module Linux thường dùng, Python cần có trên máy đích; không phải mọi module/kết nối có cùng yêu cầu. <strong>ansible-core</strong> cung cấp lõi chạy và module tích hợp; gói <strong>ansible</strong> có thể bổ sung tập collection. <strong>Collection — bộ module/plugin theo tên miền</strong> giúp tổ chức công cụ. <strong>FQCN — tên đầy đủ của module</strong>, như <code>ansible.builtin.copy</code>, chỉ rõ bộ cung cấp để tránh trùng tên. <a href="https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_intro.html">Mô hình playbook của Ansible</a>.</p>
+<p>Kiểm tra công cụ có mặt và bản đang chạy:</p>
+<pre><code class="language-bash">command -v ansible-playbook ansible-doc
+ansible-playbook --version
+</code></pre>
+<p><code>command -v</code> chỉ tìm lệnh trong môi trường hiện tại, không kiểm tra SSH hay quyền máy đích. Nếu chưa cài, dùng hướng dẫn Ansible phù hợp Python/distro; nên dùng môi trường công cụ riêng trên VM học, không pha phiên bản ngẫu nhiên vào máy vận hành. <strong>Distro — bản phân phối Linux</strong> đóng gói phần mềm và cấu hình; điều kiện cài khác theo phiên phát hành.</p>
+<h2>2. Play, task, variable và template nối nhau thế nào?</h2>
+<p><strong>Playbook — tập mô tả các lượt cấu hình</strong> là file dạng <strong>YAML — định dạng dữ liệu văn bản dùng thụt dòng</strong>. Một <strong>play — lượt áp dụng</strong> chọn nhóm host rồi liệt kê tác vụ. <strong>Task — tác vụ</strong> gọi một module với dữ liệu cụ thể. Theo cách chạy mặc định, tác vụ được thực hiện theo thứ tự; các chế độ chiến lược khác có thể thay cách phối hợp giữa host.</p>
+<p><strong>Variable — biến</strong> là giá trị có tên để tham số hóa, ví dụ <code>course_message</code>. <strong>Template — khuôn tạo file</strong> kết hợp văn bản với biến; <strong>Jinja</strong> là cú pháp Ansible dùng cho biểu thức như <code>{{ course_message }}</code>. Với file ngắn ta dùng <code>copy.content</code>; với file cấu hình dài thường dùng module <code>template</code> và file khuôn riêng.</p>
+<p>Một ví dụ khái niệm: inventory chọn <code>web</code>, biến đặt cổng 8080, template tạo file cấu hình, module kiểm tra/chuyển nội dung đến máy đích. Đổi một biến không tự chứng minh ứng dụng hỗ trợ giá trị đó: phải kiểm tra cấu hình bằng công cụ của ứng dụng.</p>
+<p><strong>Become — chuyển sang danh tính có quyền cần thiết</strong> cho phép tác vụ chạy dưới user khác, thường qua sudo. <strong>Root — tài khoản quản trị</strong> có quyền rộng; <strong>sudo</strong> thực hiện lệnh theo chính sách quyền. <code>become: true</code> không tự cấp quyền và không chỉ tác động máy điều khiển: nó áp cho tác vụ trên đích theo cấu hình. Lab cơ bản đặt <code>become: false</code>; nhánh quản lý <code>/srv</code> hay systemd mới cần xét quyền. <a href="https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_privilege_escalation.html">Ansible become</a>.</p>
+<h2>3. Idempotency là chạy lại không đổi gì hay không cần làm gì?</h2>
+<p><strong>Idempotency — tính áp dụng lại vẫn giữ cùng kết quả cuối</strong> nghĩa là khi trạng thái mong muốn đã có, chạy cùng mô tả không tạo thay đổi vô nghĩa tiếp. <strong>Drift — sai lệch khỏi cấu hình chuẩn</strong> là trạng thái bị sửa ngoài mô tả, như người dùng đổi nội dung file bằng tay.</p>
+<p>Module <code>copy</code> có thể so nội dung hiện tại với nội dung cần có. Nếu khác, nó sửa rồi báo <code>changed</code>; nếu giống và thuộc tính cũng đúng, nó báo <code>ok</code> không changed. Nếu file có đúng nội dung nhưng sai quyền, vẫn có thay đổi hợp lệ. <a href="https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/copy_module.html">Module copy</a>.</p>
+<p>So với lệnh <code>echo ... &gt;&gt; file</code>: dấu <code>&gt;&gt;</code> nối thêm vào cuối, nên mỗi lần chạy có thêm một dòng. Trong khi đó desired state “file có đúng nội dung X” thay nội dung về X và lần sau không nối thêm. Module chuyên dụng thường dễ đạt idempotency hơn một chuỗi shell; không phải mọi module hoặc playbook tự có tính này.</p>
+<p><strong>Changed — có thay đổi do tác vụ báo cáo</strong> là thông tin module cung cấp. <strong>changed_when — điều kiện tự đặt để báo changed</strong> có thể thay thông tin đó nhưng không ngăn thao tác thật; đặt <code>changed_when: false</code> cho một lệnh vẫn sửa file chỉ làm báo cáo mất trung thực. Chứng minh idempotency cần vừa xem recap vừa kiểm tra trạng thái thực.</p>
+<p>Một tác vụ đọc hoặc gathering facts vẫn có thể chạy lại dù <code>changed=0</code>. <strong>Facts — thông tin được thu từ máy đích</strong> như OS hoặc mạng; không nhất thiết cần trong lab file đơn giản nên ta tắt <code>gather_facts</code>. Zero changed không chứng minh ứng dụng đang khỏe, chỉ mô tả các tác vụ đã báo không thay đổi trong lần ấy.</p>
+<h2>4. Check mode có phải thử thật nhưng miễn phí?</h2>
+<p><strong>Check mode — chế độ dự báo thay đổi</strong>, gọi bằng <code>--check</code>, yêu cầu module hỗ trợ kiểm tra mà không áp thay đổi. <strong>Diff — khác biệt trước/sau</strong> qua <code>--diff</code> giúp nhìn nội dung dự định thay. <strong>Syntax check — kiểm tra cú pháp</strong> chỉ kiểm tra mô tả có đọc được và cấu trúc phù hợp, không chạy thử ứng dụng.</p>
+<p>Các giới hạn cần nhớ trước khi chạy:</p>
+<ul>
+<li>Module không hỗ trợ check mode có thể bị bỏ qua; kết quả không bao phủ toàn playbook.</li>
+<li>Tác vụ dựa vào kết quả của thay đổi trước có thể không có dữ liệu mong đợi; ví dụ thư mục chỉ “sẽ được tạo” nên file bên trong chưa có parent thật.</li>
+<li>Tác vụ khai <code>check_mode: false</code> vẫn có thể thực hiện thật ngay trong lần dùng <code>--check</code>; plugin/module tùy biến cũng phải được xem xét. Không coi cờ ấy là môi trường cách ly.</li>
+<li>Diff có thể hiện secret; <strong>secret — thông tin bí mật</strong> như token/mật khẩu không phù hợp in vào terminal/log. <code>no_log</code> hoặc <code>diff: false</code> có vai trò riêng, không tự bảo vệ dữ liệu đã ghi vào Git.</li>
+</ul>
+<p>Vì thế thứ tự hợp lý là xem host/tasks → cú pháp → dự báo theo hỗ trợ → thực thi trên phạm vi thử → kiểm tra thật. <a href="https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_checkmode.html">Tài liệu check/diff chuyên biệt</a>.</p>
+<h2>5. Lab: một file trong thư mục riêng, không đụng cấu hình host</h2>
+<h3>5.1. Chuẩn bị đích và inventory</h3>
+<p>Điều kiện: Ansible/Python phù hợp đã cài, Bash và một phiên người dùng thường. <strong>Shell — trình nhận lệnh</strong> như Bash chạy các lệnh. <strong>Localhost — máy cục bộ</strong> ở đây dùng connection local. <strong>Permission — quyền đọc/ghi/thực thi</strong> giới hạn ai thao tác file; lab quản lý file của chính user.</p>
+<pre><code class="language-bash">lab_dir=$(mktemp -d)
+printf 'Lab directory: %s\n' &quot;$lab_dir&quot;
+cd &quot;$lab_dir&quot; || exit 1
+mkdir -m 0755 managed
+</code></pre>
+<p><code>mktemp -d</code> tạo thư mục riêng. Tạo <code>managed</code> trước để parent tồn tại thật ngay khi check mode dự báo; playbook vẫn quản lý trạng thái/quyền của nó. Giữ nguyên thư mục cho hai lần chạy để so sánh, không tạo một đích mới mỗi lần.</p>
+<p>Lưu <code>inventory.ini</code> trong thư mục này:</p>
+<pre><code class="language-ini">[lab]
+localhost ansible_connection=local
+</code></pre>
+<p><code>[lab]</code> là nhóm; localhost là host duy nhất; biến <code>ansible_connection=local</code> ngăn dùng SSH cho lab. Chạy từ thư mục riêng giúp giảm khả năng nhầm file cấu hình của dự án khác; vẫn xem dòng <code>config file</code> trong <code>--version</code> và hiểu cấu hình môi trường đang được nạp.</p>
+<h3>5.2. Viết playbook và đọc từng phần</h3>
+<p>Lưu <code>site.yml</code>:</p>
+<pre><code class="language-yaml">---
+- name: Maintain a local course marker
+  hosts: lab
+  gather_facts: false
+  become: false
+  vars:
+    lab_target_dir: &quot;{{ playbook_dir }}/managed&quot;
+    course_message: &quot;Managed by Ansible&quot;
+  tasks:
+    - name: Ensure course directory has the desired mode
+      ansible.builtin.file:
+        path: &quot;{{ lab_target_dir }}&quot;
+        state: directory
+        mode: &quot;0755&quot;
+    - name: Maintain course marker content
+      ansible.builtin.copy:
+        dest: &quot;{{ lab_target_dir }}/status.txt&quot;
+        content: &quot;{{ course_message }}\n&quot;
+        mode: &quot;0644&quot;
+</code></pre>
+<p><code>playbook_dir</code> là thư mục của playbook, giúp đường đích không phụ thuộc thư mục làm việc của lệnh trên host. Nó chỉ phù hợp ví dụ local này; đường thư mục control không tự tồn tại trên máy remote. <code>state: directory</code> yêu cầu là thư mục; file module có thể tạo nếu thiếu. <a href="https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/file_module.html">Module file</a>.</p>
+<p>Các mode được viết trong dấu nháy để tránh YAML xử lý như số khác cơ số. <strong>0755</strong> nghĩa chủ sở hữu đọc/ghi/đi qua thư mục, group và người khác đọc/đi qua; <strong>0644</strong> nghĩa chủ đọc/ghi file, group/người khác đọc. Đây là file thông điệp không bí mật; secret cần quyền khác và cơ chế phù hợp. Không đặt owner/group root trong lab vì user đang quản lý file của mình.</p>
+<h3>5.3. Chạy và đối chiếu trạng thái thật</h3>
+<pre><code class="language-bash">ansible-playbook -i inventory.ini site.yml --list-hosts
+ansible-playbook -i inventory.ini site.yml --list-tasks
+ansible-playbook -i inventory.ini site.yml --syntax-check
+ansible-playbook -i inventory.ini site.yml --check --diff
+# Check mode không được tạo status.txt trong playbook mẫu này.
+test ! -e managed/status.txt
+ansible-playbook -i inventory.ini site.yml
+cat managed/status.txt
+stat -c '%a %n' managed managed/status.txt
+ansible-playbook -i inventory.ini site.yml
+</code></pre>
+<p><code>-i</code> chọn inventory, tránh để công cụ dùng đích mặc định khác. <code>--list-hosts</code> phải chỉ có localhost. <code>test ! -e</code> kiểm tra file chưa tồn tại, mã 0 là đúng kỳ vọng; nó không in gì. Sau lần thật, <code>cat</code> in nội dung và <code>stat</code> in quyền/đường dẫn trên Linux GNU. Lần sau chỉ báo trạng thái hiện có.</p>
+<p>Recap <strong>minh họa</strong> cho thư mục đã được chuẩn bị:</p>
+<pre><code class="language-text">Lần thật đầu: localhost : ok=2 changed=1 unreachable=0 failed=0
+Lần thật sau: localhost : ok=2 changed=0 unreachable=0 failed=0
+</code></pre>
+<p><code>ok</code> là số tác vụ thành công, trong đó changed có thể là tập con, không cộng hai cột thành tổng. <code>unreachable</code> là lỗi không thực hiện được kết nối/thực thi theo đường cần thiết; <code>failed</code> là tác vụ thất bại. Số cụ thể có thể đổi khi thêm task/facts hoặc thuộc tính thư mục chưa đúng. Nếu thấy cảnh báo tự khám phá Python interpreter, đọc đường interpreter đã chọn: đó không tự là failed, nhưng đường ấy phải phù hợp với module/Python bạn dùng. Với môi trường cần tái tạo, cố định interpreter theo tài liệu phiên bản và xác minh đường có thật trên host đích. Điểm cần kiểm chứng là failed/unreachable bằng 0, nội dung/quyền đúng và lần sau không tạo thay đổi khi đầu vào không đổi.</p>
+<h3>5.4. Tạo drift rồi kiểm tra công cụ sửa đúng</h3>
+<pre><code class="language-bash">printf 'Changed manually\n' &gt; managed/status.txt
+ansible-playbook -i inventory.ini site.yml --check --diff
+cat managed/status.txt
+ansible-playbook -i inventory.ini site.yml
+cat managed/status.txt
+ansible-playbook -i inventory.ini site.yml
+</code></pre>
+<p>Sau check, <code>cat</code> vẫn phải là <code>Changed manually</code>: công cụ chỉ dự báo. Sau lần thật, <code>Managed by Ansible</code> xuất hiện trở lại; lần tiếp kỳ vọng changed=0. Nếu sửa file bằng tay là yêu cầu hợp lệ lâu dài, hãy cập nhật desired state, không để con người và automation liên tục ghi đè nhau.</p>
+<p>Thử đổi <code>course_message</code> trong playbook rồi chạy để thấy một thay đổi có chủ đích. Giữ bản trước và sau để so. Không xem <code>changed=0</code> như mục tiêu tuyệt đối: đổi cấu hình mong muốn đúng phải có thay đổi đúng.</p>
+<h2>6. Handler giúp tránh restart thừa ra sao?</h2>
+<p><strong>Handler — tác vụ phản ứng khi được thông báo</strong> thường dùng nạp lại/khởi động lại sau đổi cấu hình. <strong>Notify — gửi thông báo nội bộ trong lượt Ansible</strong> ở đây không gửi email/chat; task báo changed kích hoạt handler tương ứng. Nhiều task thông báo cùng một handler thường chỉ làm handler chạy một lần tại điểm xử lý thông báo, mặc định ở cuối phần play phù hợp. <a href="https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_handlers.html">Handlers</a>.</p>
+<p>Với dịch vụ bài 15, <strong>systemd</strong> là bộ quản lý dịch vụ; <strong>unit</strong> là mô tả đối tượng như service. <strong>Daemon reload — yêu cầu systemd đọc lại unit</strong> khác <strong>service restart — dừng/chạy lại ứng dụng</strong>. Đổi file unit rồi chỉ restart có thể chưa cập nhật hiểu biết của manager; đổi file cấu hình ứng dụng không luôn cần daemon reload.</p>
+<p>Mô hình triển khai trên clone, không là playbook phải chạy trong lab này:</p>
+<pre><code class="language-text">Task tạo user/thư mục đúng quyền
+              ↓
+Task template file cấu hình + kiểm tra hợp lệ
+              ↓ nếu changed
+Task template unit → notify đọc lại unit
+              ↓ nếu changed
+Handler đọc lại unit trước → handler restart khi cần
+              ↓
+Health check qua giao diện dịch vụ
+</code></pre>
+<p>Thứ tự handler phụ thuộc thứ tự định nghĩa, không chỉ thứ tự tên trong notify. Đảm bảo đọc lại unit trước restart và giữ service started/enabled riêng theo yêu cầu. <code>state: restarted</code> chạy vô điều kiện mỗi lần làm gián đoạn không cần thiết; <code>state: started</code> thường bảo đảm chạy mà không ép restart nếu đã chạy. Nếu task sau failed, handler được thông báo có thể không chạy theo mặc định; <code>force_handlers</code> và xử lý lỗi phải được thiết kế, không bật máy móc.</p>
+<p>Để thấy cú pháp mà không restart dịch vụ thật, trong <code>site.yml</code> của lab hãy thêm <code>notify</code> ở cùng mức với <code>ansible.builtin.copy</code>, rồi thêm <code>handlers</code> ở cùng mức với <code>tasks</code>:</p>
+<pre><code class="language-yaml">    - name: Maintain course marker content
+      ansible.builtin.copy:
+        dest: &quot;{{ lab_target_dir }}/status.txt&quot;
+        content: &quot;{{ course_message }}\n&quot;
+        mode: &quot;0644&quot;
+      notify: Report marker update
+  handlers:
+    - name: Report marker update
+      ansible.builtin.debug:
+        msg: &quot;The marker changed; a real service handler would react here.&quot;
+</code></pre>
+<p>Đây là phần thay task copy và bổ sung handler, không là playbook độc lập. Đổi <code>course_message</code> rồi chạy thật: task copy changed và có dòng <code>RUNNING HANDLER</code> in thông điệp. Chạy lại khi file đúng: không có thông báo mới nên không có handler này. <code>debug</code> chỉ in thông điệp, không restart dịch vụ hay gửi tin ra ngoài. Thử đó xác nhận đường notify→handler, chưa xác nhận một handler systemd thật có thứ tự/phục hồi đúng.</p>
+<p><strong>Template validate — kiểm tra file khuôn đã tạo trước khi thay file đích</strong> hỗ trợ nhiều công cụ cấu hình qua tham số validate của module. Cú pháp kiểm tra đúng ứng dụng và quyền phải được thử; không coi YAML hợp lệ là unit/ứng dụng hợp lệ. <a href="https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/template_module.html">Module template</a>.</p>
+<h2>7. Từ một host đến nhiều host: điều gì phải thêm?</h2>
+<p><strong>Provisioning — cấp hạ tầng ban đầu</strong> tạo máy, mạng, ổ lưu trữ. Configuration management cấu hình hệ điều hành/dịch vụ trên đích có sẵn. Một công cụ có thể hỗ trợ cả hai nhưng trách nhiệm và đường phục hồi khác nhau.</p>
+<p>Với remote host, inventory ghi địa chỉ, user SSH và cách chọn khóa. <strong>Host key — khóa nhận diện server</strong> phải được xác minh; <strong>user key — khóa của người đăng nhập</strong> phải được server chấp nhận. Kiểm tra một kết nối thủ công theo bài 27 trước, không tắt host key checking toàn cục để tránh lỗi thiết lập.</p>
+<p><strong>Git</strong> giữ lịch sử desired state; <strong>commit</strong> là mốc thay đổi có thể xem lại. Không commit secret hoặc danh sách host nhạy cảm ngoài phạm vi cho phép. <strong>Ansible Vault — cơ chế mã hóa dữ liệu Ansible</strong> bảo vệ dữ liệu khi lưu nếu quản lý khóa đúng, không ngăn dữ liệu hiện ra sau giải mã qua debug/diff hoặc bị người có quyền đích đọc.</p>
+<p>Quy trình nên có những chốt cụ thể:</p>
+<ol>
+<li>Review diff và host đích; kiểm tra cú pháp/dự báo phù hợp.</li>
+<li>Áp dụng một host thử hoặc một nhóm nhỏ; <strong>canary — đích thử trước</strong> giúp phát hiện ảnh hưởng trước mở rộng.</li>
+<li>Kiểm tra chức năng, log và trạng thái người dùng nhìn thấy, không chỉ recap.</li>
+<li>Mở rộng theo <strong>batch — nhóm nhỏ mỗi lượt</strong> với <code>serial</code> phù hợp; dùng <code>--limit</code> để giới hạn host. Batch giảm phạm vi cùng lúc, không tự hoàn tác host đã đổi.</li>
+<li>Nếu cần quay lại, lấy phiên bản cấu hình đã biết tốt và áp dụng có kiểm chứng. <strong>Rollback — phục hồi trạng thái trước</strong> không tự xảy ra do playbook failed.</li>
+</ol>
+<p><strong>Pin version — cố định phiên bản theo yêu cầu</strong> giúp tái tạo công cụ/gói/cấu hình. <code>state: latest</code> phụ thuộc kho hiện tại nên kết quả có thể khác hôm sau; <code>present</code> không tự khóa phiên bản. Nếu cần vá mới, phải cập nhật version theo quy trình, không giữ cũ vô thời hạn vì muốn tái tạo.</p>
+<p>Rollback cấu hình không tự đảo migration dữ liệu; <strong>migration — đổi cấu trúc/nội dung dữ liệu</strong> cần kế hoạch riêng ở bài 30. Giữ bằng chứng công cụ/bản module đã chạy để biết nguyên nhân khi hành vi đổi theo phiên bản.</p>
+<h2>8. Lỗi thường gặp và cách đọc lại</h2>
+<table>
+<thead>
+<tr>
+<th>Hiện tượng</th>
+<th>Kiểm tra đầu tiên</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Chạy localhost mà sửa hệ thật</td>
+<td>Local không cách ly; xem đường đích, become và module</td>
+</tr>
+<tr>
+<td>Host ngoài ý định xuất hiện</td>
+<td>Xem inventory, pattern và <code>--list-hosts</code>, dùng limit phù hợp</td>
+</tr>
+<tr>
+<td>YAML báo lỗi thụt dòng</td>
+<td>Dùng dấu cách nhất quán, không dùng tab; đọc dòng lỗi và dòng trước</td>
+</tr>
+<tr>
+<td>Check báo lỗi parent chưa có</td>
+<td>Thay đổi dự báo trước chưa tạo thật; thiết kế điều kiện/chuẩn bị lab, không ép tác vụ thật để giấu lỗi</td>
+</tr>
+<tr>
+<td>Lần sau luôn changed</td>
+<td>Xem lệnh nối thêm, timestamp biến đổi, mode/owner hoặc restart vô điều kiện</td>
+</tr>
+<tr>
+<td>Changed=0 nhưng file sai</td>
+<td>Kiểm tra đúng host/đường, đầu vào biến và changed_when có che thay đổi không</td>
+</tr>
+<tr>
+<td>Service lỗi dù recap thành công</td>
+<td>Kiểm tra cấu hình ứng dụng, handler, health và log</td>
+</tr>
+<tr>
+<td>Diff lộ mật khẩu</td>
+<td>Dừng thu/chia sẻ đầu ra, xử lý secret đã lộ theo bài 27 và đổi cách quản lý</td>
+</tr>
+</tbody>
+</table>
+<h2>9. Tự kiểm tra và hồ sơ nộp</h2>
+<ol>
+<li>Chạy cùng mô tả hai lần, lần sau changed=0 có đủ chứng minh mọi thứ ổn? <strong>Đối chiếu:</strong> phải kiểm tra nội dung/quyền và chức năng; recap không là health check.</li>
+<li>Check mode có bảo đảm không có tác vụ thật? <strong>Đối chiếu:</strong> không với tác vụ <code>check_mode: false</code> hoặc hành vi tùy biến; cần đọc playbook và module.</li>
+<li>Vì sao <code>shell: echo X &gt;&gt; file</code> dễ không idempotent? <strong>Đối chiếu:</strong> nối một dòng mỗi lần; copy/template quản lý nội dung cuối.</li>
+<li>Hai task notify cùng handler có buộc restart hai lần? <strong>Đối chiếu:</strong> thường handler được gộp mỗi điểm xử lý, cần hiểu thứ tự/thời điểm chạy.</li>
+<li>Dùng Git revert có tự phục hồi dữ liệu dịch vụ không? <strong>Đối chiếu:</strong> không; chỉ đổi mô tả, còn phải áp dụng và xử lý dữ liệu nếu đã thay.</li>
+<li>Local connection có đủ an toàn để thử một playbook root chưa đọc? <strong>Đối chiếu:</strong> không; nó chạy ngay trên máy điều khiển.</li>
+</ol>
+<p>Nộp inventory/playbook, host đích, phiên bản Ansible, kết quả hai lần thật, file/quyền thực tế và thử drift. Kèm một kế hoạch rollback có tiêu chí chức năng; nếu công cụ chưa cài, ghi rõ chỉ đã kiểm tra YAML chứ chưa chứng minh idempotency bằng Ansible.</p>
+<p><strong>Tự nhắc lại:</strong> inventory chọn đích; play chọn việc; module đưa trạng thái về desired state; biến/template giữ dữ liệu cấu hình; handler phản ứng khi cần. Kiểm chứng bằng lần chạy lại, drift và hành vi thật. Bài 29 bổ sung cách nhìn dịch vụ khỏe qua log, metric và trace.</p>
+<h2>Nguồn đối chiếu</h2>
+<ul>
+<li><a href="https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_intro.html">Playbook</a>, <a href="https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_checkmode.html">check/diff mode</a>, <a href="https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_handlers.html">handlers</a>, <a href="https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_privilege_escalation.html">become</a>.</li>
+<li><a href="https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/file_module.html">file</a>, <a href="https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/copy_module.html">copy</a>, <a href="https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/template_module.html">template</a>: đối chiếu hỗ trợ check/diff và tham số theo bản cài qua <code>ansible-doc</code>.</li>
+</ul>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Quản trị hệ thống và SRE</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../05-hardening-va-ban-va/README.html">← 08.05</a> · <a href="../07-observability/README.html">08.07 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

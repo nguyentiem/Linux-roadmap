@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06.01 · Build kernel và Linux tối giản trong QEMU</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>06.01 · Build kernel và Linux tối giản trong QEMU</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Embedded Linux và BSP</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-linux-device-driver/README.html">06.02 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L38</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Vì sao kernel tự build không tìm thấy ổ gốc?</h2>
+<p><img src="diagrams/38.drawio.svg" alt="Driver là module → Module nằm trên đĩa → Chưa đọc được đĩa" /></p>
+<p><strong>Cơ chế.</strong> Muốn đọc ổ gốc cần driver, nhưng driver lại nằm trong chính hệ thống tệp chưa gắn được. Initramfs có thể cung cấp module sớm để phá vòng phụ thuộc.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Với QEMU dùng virtio-blk, kiểm tra cấu hình transport, driver khối và filesystem gốc. Nếu boot không có initramfs, thử tích hợp các phần cần thiết vào kernel và giữ nguyên ảnh đĩa.</p>
+<p><a href="diagrams/38.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../02-linux-fundamentals/11-boot-va-shutdown/README.html">Liên hệ bài 14 — Toàn bộ quá trình boot và shutdown</a></p>
+<h2>Mục tiêu và phạm vi: một Linux nhỏ cần những phần nào?</h2>
+<p>Bạn muốn biết Linux hoạt động ra sao khi bỏ desktop và bộ quản lý dịch vụ lớn. Ta xây một nhân thử nghiệm, cung cấp vài chương trình tối thiểu trong bộ nhớ rồi cho QEMU chạy hệ ấy. “Build thành công” chỉ là có sản phẩm biên dịch; để boot được còn cần đúng kiến trúc, cấu hình, định dạng dữ liệu và chương trình đầu tiên.</p>
+<p><strong>Build — tạo chương trình từ mã nguồn</strong> thường gồm cấu hình, biên dịch và liên kết. <strong>Kernel — nhân hệ điều hành</strong> là lõi quản lý CPU, bộ nhớ và thiết bị. <strong>QEMU</strong> mô hình hóa một máy để chạy <strong>guest — hệ khách</strong> trong phạm vi riêng; <strong>host — hệ chủ</strong> chạy QEMU và cung cấp tài nguyên. Bài chỉ boot kernel trong guest, không cài vào đường khởi động host.</p>
+<p>Sau bài này, bạn cần phân biệt source/config/image/initramfs, biết giải thích từ QEMU đến PID 1, tạo một archive root filesystem tối giản và chẩn đoán lỗi init/console. Cần bài 14, 16, 23, 37, nhưng các thuật ngữ cần dùng được nhắc lại.</p>
+<p><strong>Môi trường cụ thể:</strong> Linux x86-64, bộ công cụ C/build phù hợp phiên bản kernel, QEMU x86-64, BusyBox static cùng kiến trúc. Chuẩn bị nhiều GiB trống và RAM đủ cho source/build; <strong>GiB</strong> bằng 2^30 byte. Build tốn tài nguyên đáng kể nên làm trong máy/VM thử được phép. Không dùng <code>make install</code>, <code>modules_install</code>, cập nhật bootloader hoặc reboot host để làm bài. Nếu chưa có công cụ/nguồn thích hợp, hoàn thành nhánh kiểm tra archive và ghi rõ chưa build/boot.</p>
+<h2>1. Những sản phẩm nào khác nhau dù đều gọi là “Linux”?</h2>
+<p><strong>Source — mã nguồn</strong> là văn bản chương trình và quy tắc build. <strong>Compiler — trình biên dịch</strong> chuyển mã như C thành mã máy; <strong>linker — trình liên kết</strong> ghép các phần thành sản phẩm thực thi. <strong>Toolchain — bộ công cụ cho một kiến trúc</strong> gồm compiler/linker và công cụ hỗ trợ.</p>
+<p><strong>Kconfig</strong> là hệ mô tả tùy chọn và phụ thuộc cấu hình của kernel. <strong><code>.config</code></strong> ghi các lựa chọn cụ thể. <strong>Kernel image — ảnh nhân</strong> là sản phẩm dùng để nạp/chạy nhân; trên lab x86, target <code>bzImage</code> tạo <code>arch/x86/boot/bzImage</code>. Nó không tự bao gồm tất cả chương trình user space.</p>
+<p><strong>Module — thành phần kernel có thể nạp rời</strong> cung cấp chức năng như một driver khi cấu hình hỗ trợ. <strong>Driver — trình điều khiển thiết bị</strong> giúp nhân giao tiếp phần cứng/thiết bị ảo. Với tùy chọn phù hợp: <code>CONFIG_X=y</code> đưa vào nhân, <code>m</code> build module, tắt thì không có. Không phải mọi tùy chọn đều cho <code>m</code>, và phụ thuộc có thể làm lựa chọn không được giữ sau bước cập nhật config. <a href="https://docs.kernel.org/kbuild/kconfig.html">Kconfig</a>.</p>
+<p><strong>User space — chương trình ngoài nhân</strong> gồm ứng dụng, thư viện và shell. <strong>Init — chương trình khởi tạo đầu tiên của user space</strong> có trách nhiệm giữ vòng đời hệ tối thiểu và khởi chạy các phần cần thiết. <strong>Process — tiến trình</strong> là một chương trình đang hoạt động; <strong>PID — số nhận diện tiến trình</strong> của init trong môi trường boot thông thường là 1.</p>
+<p><strong>Root filesystem — cây tệp gốc</strong> chứa những đường như <code>/init</code>, <code>/bin</code>, <code>/dev</code>. <strong>Filesystem — hệ tổ chức tệp</strong> quản lý tên, nội dung và thông tin tệp. <strong>Initramfs — archive dùng cung cấp cây tệp ban đầu trong RAM</strong> được nhân giải nén vào rootfs để có init và công cụ sớm. Lab chạy toàn bộ user space nhỏ từ đó, không chuyển sang disk.</p>
+<pre><code class="language-text">Mã nguồn + .config + toolchain → kernel image
+BusyBox + /init + thư mục/nút thiết bị → initramfs
+                         \             /
+                          QEMU nạp cả hai
+                                  |
+                                  v
+                         kernel guest khởi tạo
+                                  |
+                                  v
+                       giải nén rootfs → chạy /init (PID 1)
+                                  |
+                                  v
+                          shell và công cụ user space
+</code></pre>
+<p>Đọc hai nhánh vào QEMU: nhân và dữ liệu user space là hai sản phẩm riêng, cùng cần để có shell dùng được. <a href="https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html">Rootfs/initramfs của kernel</a>.</p>
+<h2>2. Kiến trúc compiler, kernel và BusyBox phải khớp gì?</h2>
+<p><strong>Architecture — kiến trúc lệnh</strong> quy định mã CPU hiểu, như x86-64 hoặc AArch64. <strong>Native compilation — biên dịch cho cùng kiến trúc đang chạy</strong> khác <strong>cross-compilation — biên dịch cho kiến trúc đích khác máy build</strong>. <strong>Target — đích</strong> của toolchain phải phù hợp kernel/user space guest; tên máy host không tự quyết định tất cả sản phẩm.</p>
+<p>Ví dụ host x86-64 có thể build kernel AArch64 bằng toolchain cross phù hợp, nhưng phải chạy QEMU AArch64 với machine/boot/console phù hợp và BusyBox AArch64. Không đổi <code>ARCH</code> rồi dùng nguyên mọi lệnh x86 của bài.</p>
+<p><strong>Device Tree — cây mô tả phần cứng</strong> cung cấp dữ liệu cấu trúc về thiết bị/địa chỉ/kết nối trên nhiều nền tảng embedded. Nó không là driver: driver vẫn cần có và hiểu dữ liệu. <strong>Firmware — phần mềm khởi tạo nền tảng</strong> cung cấp một số thông tin/đường boot; PC x86 thường dùng <strong>ACPI — giao diện bảng thông tin/quản lý nền tảng</strong> thay vì suy mọi máy dùng Device Tree. <a href="https://docs.kernel.org/devicetree/usage-model.html">Device Tree usage model</a>.</p>
+<h2>3. Chọn source và ghi bằng chứng trước khi build</h2>
+<p>Tải một release phù hợp từ <a href="https://www.kernel.org/">kernel.org</a>, không chép số “mới nhất” cố định trong bài vì nó thay đổi. <strong>Release — phiên bản được phát hành</strong> khác source thay đổi theo nhánh phát triển. Ghi phiên bản, URL, thời điểm, config và toolchain dùng để có thể tái tạo.</p>
+<p><strong>Checksum/hash — dấu tính từ nội dung</strong> như SHA-256 giúp phát hiện file đổi so với giá trị đối chiếu. <strong>Signature — chữ ký số</strong> giúp xác minh nguồn theo khóa được tin cậy; checksum lấy từ cùng nơi không tin cậy không tự xác nhận tác giả. Với kernel.org, chữ ký archive <code>.tar.sign</code> được kiểm tra theo hướng dẫn đối với dữ liệu tar thích hợp, không mặc định ký trực tiếp file <code>.tar.xz</code>. <a href="https://www.kernel.org/signature.html">Kernel releases signatures</a>.</p>
+<p><strong>Shell — trình nhận lệnh</strong>, như Bash, chạy các lệnh. Chuẩn bị thư mục lab riêng rồi giải nén source đã kiểm chứng vào đó. Không có placeholder phiên bản chưa thay trong lệnh download của bài; ghi đường source thật vào biến <code>kernel_src</code> khi bắt đầu. <code>make kernelversion</code> trong source cho phiên bản của mã ấy, không phải nhân host đang chạy.</p>
+<p>Các công cụ thường cần: compiler C, GNU make, flex/bison tạo bộ phân tích, bc tính toán, thư viện phát triển ELF/OpenSSL, cpio/gzip, QEMU và BusyBox static. <strong>ELF</strong> là định dạng tệp mã thực thi/phần đối tượng phổ biến Linux; <strong>OpenSSL</strong> cung cấp thư viện mật mã dùng ở một số bước build. Danh sách gói và mức phiên bản tối thiểu tùy kernel/distro; xem tài liệu source đang dùng. <a href="https://docs.kernel.org/admin-guide/quickly-build-trimmed-linux.html">Hướng dẫn build kernel</a>.</p>
+<h2>4. Lab A: cấu hình và build image x86 trong thư mục output riêng</h2>
+<p>Điều kiện: source đã giải nén/kiểm chứng, cây source chưa được build trực tiếp lẫn lộn, công cụ/phần trống đủ. <strong>Output directory — thư mục sản phẩm build</strong> tách khỏi source giúp lưu config/artifact riêng; <code>O=</code> của Kbuild chọn nó. Không trộn các lệnh có <code>O=</code> và không <code>O=</code> trong cùng quá trình.</p>
+<p>Trong Bash, thay đường source dưới đây bằng đường thật trước khi chạy; biến output được tạo riêng:</p>
+<pre><code class="language-bash">kernel_src='/duong/dan/that/toi/linux-source'
+test -f &quot;$kernel_src/Makefile&quot; || exit 1
+kernel_src=$(realpath &quot;$kernel_src&quot;)
+build_dir=$(mktemp -d)
+make -C &quot;$kernel_src&quot; O=&quot;$build_dir&quot; ARCH=x86_64 defconfig
+&quot;$kernel_src/scripts/config&quot; --file &quot;$build_dir/.config&quot; --enable BLK_DEV_INITRD
+&quot;$kernel_src/scripts/config&quot; --file &quot;$build_dir/.config&quot; --enable RD_GZIP
+&quot;$kernel_src/scripts/config&quot; --file &quot;$build_dir/.config&quot; --enable DEVTMPFS
+&quot;$kernel_src/scripts/config&quot; --file &quot;$build_dir/.config&quot; --enable SERIAL_8250
+&quot;$kernel_src/scripts/config&quot; --file &quot;$build_dir/.config&quot; --enable SERIAL_8250_CONSOLE
+&quot;$kernel_src/scripts/config&quot; --file &quot;$build_dir/.config&quot; --enable BINFMT_ELF
+&quot;$kernel_src/scripts/config&quot; --file &quot;$build_dir/.config&quot; --enable BINFMT_SCRIPT
+&quot;$kernel_src/scripts/config&quot; --file &quot;$build_dir/.config&quot; --enable PROC_FS
+&quot;$kernel_src/scripts/config&quot; --file &quot;$build_dir/.config&quot; --enable SYSFS
+make -C &quot;$kernel_src&quot; O=&quot;$build_dir&quot; ARCH=x86_64 olddefconfig
+grep -E '^CONFIG_(BLK_DEV_INITRD|RD_GZIP|DEVTMPFS|SERIAL_8250|SERIAL_8250_CONSOLE|BINFMT_ELF|BINFMT_SCRIPT|PROC_FS|SYSFS)=' \
+    &quot;$build_dir/.config&quot;
+make -C &quot;$kernel_src&quot; O=&quot;$build_dir&quot; ARCH=x86_64 -j2 bzImage
+kernel_image=&quot;$build_dir/arch/x86/boot/bzImage&quot;
+test -s &quot;$kernel_image&quot; || exit 1
+sha256sum &quot;$kernel_image&quot; &quot;$build_dir/.config&quot;
+</code></pre>
+<p><code>-C</code> chọn source; <code>defconfig</code> tạo cấu hình mặc định của target, không là bản tối thiểu tuyệt đối. <code>scripts/config</code> chỉnh mong muốn; <code>olddefconfig</code> giải các tùy chọn mới/phụ thuộc với mặc định, nên cần xem <strong>kết quả cuối</strong>. Các mục lab cần <code>=y</code>, đặc biệt chức năng phải dùng trước khi có cơ chế nạp module. Nếu dòng thiếu/tắt/module, xem phụ thuộc qua <code>menuconfig</code>, không tiếp tục chỉ vì lệnh chỉnh đã trả 0. <code>-j2</code> giới hạn hai job build, không tự giới hạn toàn bộ RAM dùng.</p>
+<p>Vai trò từng nhóm config:</p>
+<table>
+<thead>
+<tr>
+<th>Nhóm</th>
+<th>Cần cho điều gì?</th>
+<th>Thiếu thì kiểm tra ở đâu?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>BLK_DEV_INITRD/RD_GZIP</td>
+<td>Nhận và giải nén archive gzip ban đầu</td>
+<td>Log giải nén/không tìm init</td>
+</tr>
+<tr>
+<td>DEVTMPFS</td>
+<td>Cây các nút thiết bị ở <code>/dev</code> sau mount</td>
+<td>Thiết bị cần thiết không hiện sau init</td>
+</tr>
+<tr>
+<td>SERIAL_8250/CONSOLE</td>
+<td>Console serial x86 của lab</td>
+<td>Không thấy log trên ttyS0</td>
+</tr>
+<tr>
+<td>BINFMT_ELF/SCRIPT</td>
+<td>Chạy BusyBox ELF và <code>/init</code> script</td>
+<td>Init tồn tại nhưng không thực thi</td>
+</tr>
+<tr>
+<td>PROC_FS/SYSFS</td>
+<td>Cây thông tin tiến trình/thiết bị để quan sát</td>
+<td>Mount tương ứng lỗi hoặc thiếu dữ liệu</td>
+</tr>
+</tbody>
+</table>
+<p><code>.config</code> ghi đúng chưa chứng minh image đã build từ chính config ấy; giữ output và hash/bằng chứng lệnh. Với lỗi thiếu header/library, giải quyết theo bản source và distro, không vô hiệu tùy chọn bảo mật một cách tùy tiện để hết lỗi. <a href="https://docs.kernel.org/kbuild/kbuild.html">Kbuild output và biến build</a>.</p>
+<h2>5. BusyBox static giúp rootfs nhỏ ra sao?</h2>
+<p><strong>BusyBox</strong> gom nhiều công cụ vào một chương trình: gọi <code>busybox mount</code> chạy chức năng mount, <code>busybox sh</code> chạy shell. <strong>Applet — chức năng công cụ nằm trong BusyBox</strong> phải được bật khi build BusyBox; binary static vẫn có thể thiếu applet cần.</p>
+<p><strong>Static binary — chương trình đã liên kết thư viện cần vào sản phẩm</strong> tránh phải mang loader/thư viện động thông thường vào rootfs. <strong>Dynamic binary — chương trình cần thành phần tải/thư viện lúc chạy</strong> có thể không chạy dù file đã copy. <strong>Loader/interpreter của ELF — chương trình nạp động</strong> được ghi trong đoạn INTERP; nếu thiếu ở rootfs, lỗi có thể là “not found”. <a href="https://busybox.net/FAQ.html">BusyBox FAQ</a>.</p>
+<p>Chọn đường BusyBox static cùng x86-64 từ gói/bản build thích hợp. Không mặc định <code>/usr/bin/busybox</code> của mọi distro là static:</p>
+<pre><code class="language-bash">busybox_static='/duong/dan/that/toi/busybox-static'
+file &quot;$busybox_static&quot;
+readelf -l &quot;$busybox_static&quot;
+&quot;$busybox_static&quot; --list
+</code></pre>
+<p><code>file</code> mô tả kiến trúc/liên kết; <code>readelf</code> cho chương trình ELF có yêu cầu interpreter hay không. <code>--list</code> cần thấy <code>sh</code>, <code>mount</code>, <code>uname</code>, <code>cat</code>, <code>ps</code>; không có INTERP là một bằng chứng quan trọng nhưng còn cần đúng kiến trúc và kiểu liên kết thực tế. Không tiếp tục nhánh boot nếu chưa xác nhận.</p>
+<h2>6. Lab B: tạo initramfs mà không mknod bằng root</h2>
+<h3>6.1. Vì sao cần console trước khi <code>/init</code> mount <code>/dev</code>?</h3>
+<p><strong>Console — kênh điều khiển/log chính</strong> của guest giúp đọc lỗi và gõ lệnh. <strong>Device node — nút thiết bị trong cây tệp</strong> là đối tượng để chương trình truy cập thiết bị theo số định danh; nó không là file văn bản chứa dữ liệu thiết bị. <code>/dev/console</code> cần có trước lúc init mount devtmpfs để nhân chuẩn bị các luồng nhập/xuất của init.</p>
+<p><strong>Mount — gắn một filesystem vào một thư mục</strong> làm dữ liệu của filesystem ấy xuất hiện qua đường đó. <strong>Mount point — thư mục điểm gắn</strong> ở đây là <code>/dev</code>, <code>/proc</code>, <code>/sys</code>. <strong>Devtmpfs</strong> cung cấp nút thiết bị trong RAM; <strong>procfs</strong> cung cấp thông tin tiến trình/nhân dưới <code>/proc</code>; <strong>sysfs</strong> biểu diễn thông tin thiết bị/quan hệ nhân dưới <code>/sys</code>.</p>
+<p>Ví dụ sau mount proc, <code>/proc/cmdline</code> chứa tham số nhân; nó không là file cấu hình đã chép từ host. Mount xảy ra <strong>bên trong guest</strong> theo script, không gắn filesystem vào host.</p>
+<h3>6.2. Dùng gen_init_cpio để đặt node trong archive</h3>
+<p><strong>Cpio newc — định dạng archive</strong> chứa tên, kiểu đối tượng và dữ liệu mà initramfs Linux có thể dùng. <code>gen_init_cpio</code> của source kernel tạo archive từ danh sách, có thể mô tả device node mà không tạo node trên filesystem host. Chỉ build công cụ tạo archive nhỏ này nếu đã có source/gcc; không build/cài kernel host:</p>
+<pre><code class="language-bash">rootfs_dir=$(mktemp -d /tmp/linux-rootfs.XXXXXX)
+mkdir -p &quot;$rootfs_dir/bin&quot;
+cp &quot;$busybox_static&quot; &quot;$rootfs_dir/bin/busybox&quot;
+cat &gt; &quot;$rootfs_dir/init&quot; &lt;&lt;'INIT'
+#!/bin/sh
+/bin/busybox mount -t devtmpfs devtmpfs /dev || exit 1
+/bin/busybox mount -t proc proc /proc || exit 1
+/bin/busybox mount -t sysfs sysfs /sys || exit 1
+echo 'Minimal Linux ready'
+while true; do
+    /bin/sh
+    echo 'Shell exited; PID 1 stays alive'
+done
+INIT
+# Helper chạy trên host: compiler native, không là compiler cross của guest.
+gcc -O2 -o &quot;$rootfs_dir/gen_init_cpio&quot; &quot;$kernel_src/usr/gen_init_cpio.c&quot;
+cat &gt; &quot;$rootfs_dir/archive.list&quot; &lt;&lt;LIST
+dir /bin 0755 0 0
+dir /dev 0755 0 0
+dir /proc 0755 0 0
+dir /sys 0755 0 0
+dir /tmp 1777 0 0
+file /bin/busybox $rootfs_dir/bin/busybox 0755 0 0
+slink /bin/sh busybox 0777 0 0
+file /init $rootfs_dir/init 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+LIST
+initramfs_file=&quot;$rootfs_dir/initramfs.cpio.gz&quot;
+&quot;$rootfs_dir/gen_init_cpio&quot; &quot;$rootfs_dir/archive.list&quot; &gt; &quot;$rootfs_dir/initramfs.cpio&quot; || exit 1
+gzip -c &quot;$rootfs_dir/initramfs.cpio&quot; &gt; &quot;$initramfs_file&quot;
+gzip -t &quot;$initramfs_file&quot;
+gzip -dc &quot;$initramfs_file&quot; | cpio -it
+</code></pre>
+<p>Danh sách đặt UID/GID 0 cho đối tượng archive, không đổi owner của file host. <code>nod ... c 5 1</code> mô tả console loại ký tự, major 5/minor 1 theo giao diện Linux. <code>slink</code> tạo liên kết <code>/bin/sh</code> đến busybox; init có mode thực thi 0755 trong archive dù file nguồn không cần chmod riêng. Mẫu đường <code>/tmp/linux-rootfs.XXXXXX</code> không có khoảng trắng giúp cú pháp đường nguồn trong danh sách rõ; nếu dùng đường khác, đối chiếu format/helper source. <a href="https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html">Tài liệu initramfs</a>.</p>
+<p><strong>Shebang — dòng chọn chương trình chạy script</strong> là <code>#!/bin/sh</code>; nhân tìm <code>/bin/sh</code>, symlink đến BusyBox đã có. Nếu init kết thúc, hệ tối giản này mất process chủ chốt và có thể panic. <strong>Panic — nhân dừng vận hành bình thường vì lỗi nghiêm trọng</strong> ở đây chỉ là lỗi guest nếu thử trong QEMU; không cố tạo panic host. Vòng <code>while true</code> giữ PID 1 sống sau khi người dùng thoát shell. Nó không là init production hoàn chỉnh: chưa xử lý signal/reaping mọi process mồ côi như một hệ dịch vụ đầy đủ.</p>
+<p><code>gzip -t</code> chỉ kiểm tra luồng nén, <code>cpio -it</code> liệt kê archive; phải thấy <code>init</code>, <code>bin/busybox</code>, <code>bin/sh</code>, <code>dev/console</code>. Chúng chưa chứng minh kernel có đủ config hoặc BusyBox đúng kiến trúc. Dừng nếu helper compile lỗi; đọc phiên bản source vì helper/toolchain có thể thay.</p>
+<h2>7. Lab C: boot guest không gắn disk host hoặc mạng</h2>
+<p>Điều kiện: image/archive hoàn tất và QEMU x86-64 đã cài. Các biến phải còn giá trị trong cùng Bash. Lệnh chạy VM thử với 256 MiB RAM, một vCPU, không disk host và không card mạng:</p>
+<pre><code class="language-bash">qemu-system-x86_64 -accel tcg -m 256M -smp 1 \
+  -kernel &quot;$kernel_image&quot; -initrd &quot;$initramfs_file&quot; \
+  -append 'console=ttyS0 rdinit=/init' \
+  -nographic -no-reboot -nic none
+</code></pre>
+<p><code>-accel tcg</code> chọn mô phỏng CPU, không cần quyền KVM nhưng có thể chậm. <code>-kernel/-initrd</code> đưa hai artifact vào boot; <strong>kernel command line — tham số gửi cho nhân khi khởi động</strong> nằm ở <code>-append</code>. <code>console=ttyS0</code> chọn serial console; <code>rdinit=/init</code> chọn init sớm trong initramfs. <code>-nographic</code> dùng terminal thay giao diện đồ họa; <code>-no-reboot</code> tránh vòng boot lại khó đọc lỗi; <code>-nic none</code> bỏ card mạng mặc định. <a href="https://www.qemu.org/docs/master/system/invocation.html">QEMU invocation</a>.</p>
+<p>Đầu ra minh họa là dòng <code>Minimal Linux ready</code> rồi dấu nhắc shell. Trong guest:</p>
+<pre><code class="language-sh">/bin/busybox uname -a
+/bin/busybox cat /proc/cmdline
+/bin/busybox ps
+/bin/busybox ls /dev
+</code></pre>
+<p><code>uname</code> báo kernel guest bạn build, không kernel host; <code>/proc/cmdline</code> phải chứa <code>console=ttyS0 rdinit=/init</code>; <code>ps</code> cho PID 1 <code>/init</code> và shell con; <code>/dev</code> xác nhận devtmpfs đã gắn. BusyBox output khác procps-ng, không chờ cùng cột như hệ đầy đủ.</p>
+<p>Shell có thể báo không có <strong>job control — điều khiển công việc terminal</strong> vì chưa có <strong>controlling terminal — terminal gắn với phiên tiến trình</strong> hoàn chỉnh. Điều đó khác không boot được. Dùng Ctrl+A rồi X theo bộ multiplex terminal của QEMU để thoát. Thay đổi rootfs guest trong RAM mất khi thoát; không có disk bền để lưu chúng.</p>
+<p>Nếu không thấy log, không vội sửa host: kiểm tra đúng console, QEMU frontend và các config serial. Nếu thiếu công cụ QEMU, ghi rõ chưa chạy, không coi archive hợp lệ là đã boot.</p>
+<h2>8. Chẩn đoán theo bước cuối cùng đã thành công</h2>
+<table>
+<thead>
+<tr>
+<th>Hiện tượng</th>
+<th>Giả thuyết và bằng chứng cần xem</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Build dừng</td>
+<td>Dòng lỗi đầu có ý nghĩa, dependency/toolchain, config/source và thư mục output</td>
+</tr>
+<tr>
+<td>QEMU không nạp image</td>
+<td>Path/size artifact, kiến trúc QEMU và định dạng image</td>
+</tr>
+<tr>
+<td>Không có serial log</td>
+<td>SERIAL_8250_CONSOLE=y, console=ttyS0, frontend nographic</td>
+</tr>
+<tr>
+<td>Không giải nén được archive</td>
+<td>gzip/newc, BLK_DEV_INITRD/RD_GZIP và thông báo boot</td>
+</tr>
+<tr>
+<td>Không có init chạy được</td>
+<td><code>/init</code>, mode 0755, shebang, BINFMT_SCRIPT và <code>/bin/sh</code></td>
+</tr>
+<tr>
+<td>File có nhưng “not found”</td>
+<td>ELF interpreter/thư viện động hoặc kiến trúc, không chỉ <code>ls</code></td>
+</tr>
+<tr>
+<td>Mount proc/sys/dev thất bại</td>
+<td>Filesystem built-in và đúng đường đã có trong archive</td>
+</tr>
+<tr>
+<td>Panic sau thoát init</td>
+<td>PID 1 kết thúc; kiểm tra script/vòng đời init</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Log — nhật ký sự kiện</strong> của build/boot là bằng chứng; ghi đúng phiên bản/image/config trước khi sửa. Mỗi lượt đổi một yếu tố rồi thử lại để biết điều gì có tác dụng. Không giảm lỗi thành “QEMU hỏng” nếu boot đã tới init và thông báo chỉ thiếu loader.</p>
+<p><strong>Kdump — cơ chế thu bộ nhớ khi kernel crash</strong> dùng nhân thu dump và cấu hình riêng; <strong>crash dump — dữ liệu trạng thái khi lỗi</strong> giúp điều tra nhưng có thể chứa thông tin nhạy cảm. Đây là nhánh nghiên cứu nâng cao trên VM có kế hoạch riêng, không cần cấu hình hay cố gây panic để hoàn thành lab. <a href="https://docs.kernel.org/admin-guide/kdump/kdump.html">Kdump kernel guide</a>.</p>
+<h2>9. Tự kiểm tra và hồ sơ nộp</h2>
+<ol>
+<li>Kernel image build được nhưng thiếu BusyBox/init: có shell không? <strong>Đối chiếu:</strong> không; nhân và user space là hai nhánh riêng.</li>
+<li>Config SERIAL console đặt=m có đủ cho log sớm trước module không? <strong>Đối chiếu:</strong> lab cần built-in=y và dependency phù hợp.</li>
+<li>Copy BusyBox động vào rootfs mà không loader: file tồn tại có bảo đảm chạy? <strong>Đối chiếu:</strong> không; kiểm tra INTERP/kiến trúc/thư viện.</li>
+<li>Gen_init_cpio đặt file UID 0 có đổi quyền root file host không? <strong>Đối chiếu:</strong> không, đó là metadata archive.</li>
+<li>Hệ không có systemd có phải Linux không? <strong>Đối chiếu:</strong> có nếu chạy Linux kernel với init/user space phù hợp; systemd chỉ là một lựa chọn user space.</li>
+<li>Boot initramfs được có chứng minh đủ driver root disk thật? <strong>Đối chiếu:</strong> không; lab không có disk đó và chưa thử đường truy cập.</li>
+</ol>
+<p>Nộp source version/nguồn kiểm chứng, <code>.config</code>, hash artifact, lệnh build/boot, script init, danh sách archive và log <code>Minimal Linux ready</code> nếu đã boot. Ghi riêng bước chỉ kiểm tra cú pháp/archive và bước thực sự chạy; không dùng log minh họa làm bằng chứng.</p>
+<p><strong>Tự nhắc lại:</strong> source+config+toolchain tạo kernel; rootfs/initramfs cấp chương trình đầu tiên; kernel chạy PID 1 rồi user space dùng thiết bị qua nhân. Mỗi artifact có kiến trúc/phụ thuộc riêng. QEMU giữ thử nghiệm trong guest; build/boot thành công không tự là kernel phù hợp máy thật.</p>
+<h2>Nguồn đối chiếu</h2>
+<ul>
+<li><a href="https://docs.kernel.org/admin-guide/quickly-build-trimmed-linux.html">Kernel build guide</a>, <a href="https://docs.kernel.org/kbuild/kconfig.html">Kconfig</a>, <a href="https://docs.kernel.org/kbuild/kbuild.html">Kbuild</a>, <a href="https://www.kernel.org/signature.html">kernel signatures</a>.</li>
+<li><a href="https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html">Initramfs/rootfs</a>, <a href="https://docs.kernel.org/admin-guide/init.html">init troubleshooting</a>, <a href="https://docs.kernel.org/devicetree/usage-model.html">Device Tree</a>.</li>
+<li><a href="https://busybox.net/FAQ.html">BusyBox FAQ</a>, <a href="https://www.qemu.org/docs/master/system/invocation.html">QEMU invocation</a>, <a href="https://docs.kernel.org/admin-guide/kdump/kdump.html">kdump</a>: đối chiếu bản công cụ/source đang dùng.</li>
+</ul>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Embedded Linux và BSP</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-linux-device-driver/README.html">06.02 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

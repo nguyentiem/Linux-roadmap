@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>08.04 · Linux Security &amp; Isolation</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>08.04 · Linux Security &amp; Isolation</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Quản trị hệ thống và SRE</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../03-xac-thuc-va-mac/README.html">← 08.03</a> · <a href="../05-hardening-va-ban-va/README.html">08.05 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B16</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · Quyền, capability và cách ly (bài <a href="../../02-linux-fundamentals/07-user-va-phan-quyen/README.html">10</a>, <a href="../03-xac-thuc-va-mac/README.html">26</a>, <a href="../09-container-cgroups/README.html">36</a>). <strong>Trọng tâm thực hành</strong> · Quản lý quyền trong tiến trình.</p>
+<h2>Hạ quyền xong sao vẫn đọc được tệp?</h2>
+<p>Khi mở thành công tệp thường, tiến trình đã có FD với chế độ đọc. Đổi UID thường không thu hồi FD đó. Trong lab phân biệt kết quả đọc qua FD cũ với mở lại đường dẫn sau khi hạ quyền.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Hiểu mô hình bảo vệ nhiều lớp (Defense-in-Depth) của Linux — từ phân quyền tiến trình (UID/Capabilities), phòng thủ khai thác bộ nhớ (ASLR/NX/Canary), kiểm soát truy cập bắt buộc (SELinux/AppArmor/Seccomp) cho đến cô lập tiến trình hoàn chỉnh (Namespaces/Cgroups/Containers). Trên MCU không có MMU, một lỗi tràn buffer có thể chiếm toàn chip ngay lập tức; trên Linux, mục tiêu là <strong>hạn chế tối đa quyền (Least Privilege)</strong> và <strong>khoanh vùng thiệt hại (Containment)</strong> ngay cả khi một dịch vụ bị tấn công chiếm quyền điều khiển.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Phòng thủ Đa tầng (5 Lớp) &amp; Bản chất Cô lập Container trên Linux</h2>
+<p><img src="diagrams/16-security-defense-in-depth.drawio.svg" alt="Phòng thủ Đa tầng (5 Lớp) &amp; Bản chất Cô lập Container trên Linux" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/16-security-defense-in-depth.drawio.svg"><code>diagrams/16-security-defense-in-depth.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Cột trái (5 lớp Defense-in-Depth)</strong>: Một tiến trình được bảo vệ nhiều tầng nối tiếp: <em>Binary Hardening</em> (ASLR, NX, Canary, RELRO) → <em>Least Privilege</em> (UID ≠ 0 + đúng Capabilities) → <em>Seccomp-BPF</em> (lọc syscall) → <em>MAC</em> (SELinux/AppArmor) → <em>Read-Only RootFS (<code>dm-verity</code>)</em>.</li>
+<li><strong>Cột phải (Bản chất Container)</strong>: Docker không phải máy ảo — nó ghép <strong>Namespaces</strong> (cô lập thứ tiến trình <em>nhìn thấy</em>) + <strong>Cgroups v2</strong> (giới hạn tài nguyên <em>dùng được</em>) + <strong>OverlayFS</strong> + Seccomp/Capabilities, tất cả vẫn chạy chung <strong>một Host Linux Kernel</strong>.</li>
+</ul>
+<hr />
+<details>
+<summary>Ôn lại kiến thức nền nếu cần</summary>
+<h2>1. UID/GID, File Permissions, Linux Capabilities &amp; Privilege Separation</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>UID &amp; GID (User ID / Group ID)</strong>:
+Mỗi tiến trình trong <code>struct cred</code> không chỉ có 1 UID mà mang <strong>3 định danh UID</strong> (và tương tự cho GID):
+<ul>
+<li><strong>Real UID (<code>ruid</code>)</strong>: Ai là người khởi chạy tiến trình.</li>
+<li><strong>Effective UID (<code>euid</code>)</strong>: Quyền thực tế mà kernel dùng để kiểm tra khi tiến trình mở file hay gọi syscall (<code>euid == 0</code> là <code>root</code>).</li>
+<li><strong>Saved Set-User-ID (<code>suid</code>)</strong>: Lưu lại <code>euid</code> đặc quyền trước đó (ví dụ từ binary gắn bit <code>setuid</code> như <code>/usr/bin/passwd</code>), cho phép tiến trình tạm hạ đặc quyền (<code>seteuid(ruid)</code>) khi làm việc thường và khôi phục lại khi thực sự cần.</li>
+</ul>
+</li>
+<li><strong>File Permissions (DAC — Discretionary Access Control)</strong>:
+Mô hình chủ sở hữu truyền thống <code>rwx</code> cho <code>User / Group / Other</code> cùng 3 bit đặc biệt: <strong>SUID</strong> (<code>4xxx</code>, chạy với <code>euid</code> của chủ file), <strong>SGID</strong> (<code>2xxx</code>), <strong>Sticky Bit</strong> (<code>1xxx</code> trên <code>/tmp</code>, chỉ chủ file mới được xóa).</li>
+<li><strong>Linux Capabilities (Nguyên lý Least Privilege)</strong>:
+Thay vì mô hình nhị phân &quot;toàn quyền <code>root</code> hoặc không có gì&quot;, Linux chia nhỏ đặc quyền <code>root</code> thành ~40 <strong>Capabilities</strong> độc lập để cấp đúng quyền tối thiểu cho từng tiến trình non-root:
+<ul>
+<li><code>CAP_NET_BIND_SERVICE</code>: Cho phép bind cổng &lt; 1024 (như port 80/443) mà không cần chạy <code>root</code>.</li>
+<li><code>CAP_NET_ADMIN</code>: Cấu hình interface mạng, bảng định tuyến, firewall (<code>ip</code>, <code>nft</code>, VPN daemon).</li>
+<li><code>CAP_SYS_ADMIN</code>: Rất rộng (mount FS, thao tác namespace, điều khiển kernel) — <strong>thực chất gần tương đương <code>root</code></strong>, cực kỳ hạn chế cấp!</li>
+<li>Các tập bit capability của tiến trình gồm: <em>Permitted</em>, <em>Effective</em>, <em>Inheritable</em>, <em>Bounding</em>, <em>Ambient</em> (xem qua <code>grep Cap /proc/&lt;PID&gt;/status</code> và giải mã bằng <code>capsh --decode=&lt;hex&gt;</code>).</li>
+</ul>
+</li>
+<li><strong>Privilege Separation (Tách biệt đặc quyền)</strong>:
+Thiết kế kiến trúc phần mềm tách một dịch vụ lớn thành <strong>2 (hoặc nhiều) tiến trình</strong>: một tiến trình nhỏ, mã nguồn đơn giản giữ đặc quyền tối thiểu (đọc private key, bind port) và một tiến trình worker không đặc quyền xử lý dữ liệu không tin cậy từ mạng (như <strong>OpenSSH <code>sshd</code></strong>, <strong>Nginx master/worker</strong>, <strong>Chromium</strong>).</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Cấp riêng quyền bind port &lt; 1024 cho web server thay vì chạy bằng root
+sudo setcap 'cap_net_bind_service=+ep' /usr/local/bin/my_httpd
+getcap /usr/local/bin/my_httpd
+
+# Hoặc cấu hình sạch trực tiếp trong systemd service (chuẩn sản phẩm Embedded Linux)
+# [Service]
+# User=my_netd
+# AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+# CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+# NoNewPrivileges=yes
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Trên gateway IoT/router, tuyệt đối không chạy MQTT broker, HTTP server hay Web UI dưới quyền <code>root</code>. Tạo user riêng (ví dụ <code>mqttd</code>), cấp mỗi <code>CAP_NET_BIND_SERVICE</code> nếu cần mở port 443/8883, và đặt <code>NoNewPrivileges=yes</code> để ngay cả khi bị khai thác RCE, kẻ tấn công cũng không nâng được quyền qua binary SUID.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Tránh lạm dụng <code>CAP_SYS_ADMIN</code> hay <code>CAP_DAC_OVERRIDE</code></strong>: Cấp chúng cho tiến trình đồng nghĩa với việc trao chìa khóa leo thang lên <code>root</code> toàn hệ thống.</li>
+<li>Gắn <code>setcap</code> trên file binary không được bảo toàn khi copy bằng <code>cp</code> thường hoặc qua filesystem không hỗ trợ extended attributes (<code>xattr</code> — ví dụ FAT32 hoặc SquashFS build thiếu xattr).</li>
+</ul>
+<hr />
+</details>
+<h2>2. Cơ chế Phòng thủ Bộ nhớ (ASLR, NX Bit, Stack Canary, RELRO, PIE)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>C/C++ rất dễ phát sinh lỗi hỏng bộ nhớ (stack/heap buffer overflow). Linux phối hợp giữa <strong>Compiler</strong>, <strong>Dynamic Loader</strong> và <strong>Phần cứng MMU</strong> để biến lỗi memory corruption thành crash an toàn thay vì bị chiếm quyền thực thi mã độc (RCE):</p>
+<table>
+<thead>
+<tr>
+<th>Cơ chế</th>
+<th>Tầng thực thi</th>
+<th>Bản chất bảo vệ</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>ASLR</strong> (Address Space Layout Randomization)</td>
+<td>Kernel (<code>/proc/sys/kernel/randomize_va_space = 2</code>)</td>
+<td>Ngẫu nhiên hóa địa chỉ nền của Stack, Heap, <code>mmap</code>/thư viện <code>.so</code> và binary (khi bật <strong>PIE</strong>) mỗi lần chạy → kẻ tấn công không đoán được địa chỉ hàm/gadget để nhảy tới.</td>
+</tr>
+<tr>
+<td><strong>PIE</strong> (Position-Independent Executable)</td>
+<td>Compiler/Linker (<code>-fPIE -pie</code>)</td>
+<td>Cho phép bản thân phân đoạn <code>.text</code>/<code>.data</code> của binary chính cũng được ASLR đặt ở địa chỉ ngẫu nhiên (không cố định ở <code>0x400000</code>).</td>
+</tr>
+<tr>
+<td><strong>NX Bit</strong> (No-Execute / <strong>W^X</strong>)</td>
+<td>Phần cứng MMU (bit NX/XN trên Page Table)</td>
+<td>Thực thi nguyên tắc <strong>Write XOR Execute</strong>: vùng ghi được (Stack, Heap) <strong>không thể thực thi</strong>; vùng thực thi (<code>.text</code>) <strong>không thể ghi</strong>. Chặn hoàn toàn việc chèn shellcode lên stack rồi nhảy vào chạy.</td>
+</tr>
+<tr>
+<td><strong>Stack Canary</strong></td>
+<td>Compiler (<code>-fstack-protector-strong</code>)</td>
+<td>Chèn một giá trị bí mật ngẫu nhiên (lấy từ <code>AT_RANDOM</code>) nằm giữa biến cục bộ và <strong>Return Address</strong> trên stack. Trước lệnh <code>ret</code>, hàm kiểm tra canary; nếu bị buffer overflow ghi đè → gọi <code>__stack_chk_fail()</code> lập tức abort tiến trình.</td>
+</tr>
+<tr>
+<td><strong>RELRO</strong> (Relocation Read-Only)</td>
+<td>Linker (<code>-Wl,-z,relro,-z,now</code>)</td>
+<td><strong>Full RELRO</strong> giải quyết toàn bộ hàm động ngay lúc nạp rồi khóa bảng <strong>GOT</strong> (Global Offset Table) thành <code>read-only</code> → chặn tấn công ghi đè con trỏ hàm trong GOT.</td>
+</tr>
+</tbody>
+</table>
+<pre><code>Stack Layout (địa chỉ cao -&gt; thấp):
+[ Return Address ]  &lt;-- Mục tiêu của Buffer Overflow
+[ Saved RBP / FP ]
+[ Stack Canary   ]  &lt;-- Bị ghi đè trước khi chạm Return Address -&gt; __stack_chk_fail()!
+[ char buf[64]   ]  &lt;-- Vùng ghi dữ liệu (NX bit = 1: không thể thực thi mã)
+</code></pre>
+<h3>Ví dụ minh họa (Biên dịch Hardened Binary &amp; Kiểm tra)</h3>
+<pre><code class="language-bash"># Cờ hardening tiêu chuẩn cho sản phẩm Embedded C/C++
+gcc -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+    -fPIE -pie -Wl,-z,relro,-z,now -Wl,-z,noexecstack \
+    -o secure_app main.c
+
+# Kiểm tra các lớp bảo vệ thực tế trong file ELF (dùng readelf hoặc checksec)
+readelf -l secure_app | grep -E 'GNU_STACK|GNU_RELRO'  # GNU_STACK chỉ có RW (không có E = bật NX)
+readelf -h secure_app | grep Type                      # DYN = đã bật PIE
+readelf -s secure_app | grep __stack_chk_fail          # có symbol = đã bật Canary
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Các bản build Yocto/Buildroot thương mại (yêu cầu chứng chỉ bảo mật IEC 62443, ISO 21434 ô tô) bật mặc định <code>security_flags.inc</code> (Full RELRO + PIE + Stack Protector Strong + Fortify Source) cho toàn bộ gói phần mềm mạng và hệ thống.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy Stack thực thi ngầm (<code>GNU_STACK RWE</code>)</strong>: Chỉ cần <strong>một file <code>.o</code> assembly cũ</strong> thiếu dòng <code>.section .note.GNU-stack,&quot;&quot;,@progbits</code> được link vào, linker có thể biến toàn bộ stack của binary thành <strong>executable</strong>, vô hiệu hóa hoàn toàn NX bit! Luôn kiểm tra bằng <code>readelf -l</code> hoặc thêm <code>-Wl,-z,noexecstack</code>.</li>
+<li><code>-fstack-protector</code> (bản cũ) chỉ bảo vệ hàm có mảng <code>char[] ≥ 8 byte</code>; luôn dùng <strong><code>-fstack-protector-strong</code></strong> để bao phủ cả struct, mảng kiểu khác và biến lấy địa chỉ.</li>
+</ul>
+<hr />
+<h2>3. Mandatory Access Control (SELinux, AppArmor) &amp; Seccomp</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Mô hình DAC truyền thống (UID/Permissions) có điểm yếu chí mạng: nếu tiến trình bị chiếm quyền, nó truy cập được <em>mọi</em> file mà user đó sở hữu. Các cơ chế <strong>LSM (Linux Security Modules)</strong> và <strong>Seccomp</strong> bổ sung lớp chính sách bắt buộc do kernel cưỡng chế:</p>
+<ul>
+<li><strong>SELinux (Security-Enhanced Linux — Label-based MAC)</strong>:
+Mọi đối tượng (tiến trình, file, socket, port) đều gắn một <strong>Security Context (Label)</strong> dạng <code>user:role:type:level</code> (ví dụ <code>system_u:system_r:httpd_t:s0</code> và file <code>httpd_sys_content_t</code>). Chính sách <strong>Type Enforcement</strong> quy định rõ <code>httpd_t</code> chỉ được phép đọc <code>httpd_sys_content_t</code> — ngay cả khi tiến trình chạy dưới <code>root</code>, nó vẫn bị chặn nếu chạm sang file có nhãn khác!
+<ul>
+<li>Chế độ hoạt động: <strong><code>enforcing</code></strong> (chặn và ghi log AVC denial), <strong><code>permissive</code></strong> (chỉ ghi log, không chặn — dùng khi phát triển policy), <code>disabled</code>.</li>
+</ul>
+</li>
+<li><strong>AppArmor (Path-based MAC)</strong>:
+Thay vì gán nhãn phức tạp vào inode/xattr, AppArmor kiểm soát truy cập trực tiếp dựa trên <strong>đường dẫn file (file path)</strong> và capabilities thông qua các file profile dễ đọc (<code>/etc/apparmor.d/</code>). Dễ viết và bảo trì hơn SELinux rất nhiều, phổ biến trên Ubuntu và nhiều hệ thống Embedded Linux.</li>
+<li><strong>Seccomp (<code>seccomp-bpf</code>)</strong>:
+Bộ lọc <strong>System Call</strong> gắn thẳng vào tiến trình bằng chương trình <strong>cBPF</strong> (thông qua <code>prctl(PR_SET_SECCOMP)</code> hoặc thư viện <code>libseccomp</code>). Giúp thu hẹp mạnh <strong>bề mặt tấn công vào Kernel (Kernel Attack Surface)</strong>: ví dụ một tiến trình parse JSON/video chỉ cần <code>read</code>, <code>write</code>, <code>brk</code>, <code>exit_group</code> — mọi syscall lạ khác (<code>execve</code>, <code>socket</code>, <code>ptrace</code>, <code>io_uring</code>) sẽ lập tức bị chặn (<code>EPERM</code> hoặc giết tiến trình <code>SIGSYS</code>).</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* Seccomp-BPF bằng libseccomp: chỉ cho phép các syscall tối thiểu */
+#include &lt;seccomp.h&gt;
+void apply_sandbox(void) {
+    scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_KILL_PROCESS); // mặc định giết nếu gọi syscall lạ
+    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(read), 0);
+    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(write), 0);
+    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(exit_group), 0);
+    seccomp_load(ctx);
+    seccomp_release(ctx);
+}
+</code></pre>
+<pre><code class="language-bash"># Kiểm tra trạng thái SELinux &amp; AppArmor
+getenforce &amp;&amp; ls -Z /etc/shadow          # SELinux: chế độ + security context
+sudo aa-status                           # AppArmor: danh sách profile enforce/complain
+# Trên systemd, áp dụng Seccomp cực nhanh không cần sửa code:
+# SystemCallFilter=@system-service ~@privileged ~@resources
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Android</strong> bắt buộc dùng <strong>SELinux Enforcing</strong> cho mọi ứng dụng và HAL daemon.</li>
+<li><strong>Systemd services</strong>, trình duyệt (Chrome/Firefox), container runtime (Docker/containerd) dùng <strong>Seccomp-BPF</strong> chặn hơn 40+ syscall nguy hiểm (<code>kexec_load</code>, <code>init_module</code>, <code>bpf</code>, <code>mount</code>) để ngăn lỗ hổng 0-day trong kernel bị khai thác từ User Space.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Đừng tắt SELinux/AppArmor ngay khi thấy lỗi <code>Permission Denied</code></strong>: Chuyển sang <code>permissive</code>/<code>complain</code> mode, đọc log audit (<code>ausearch -m avc</code> / <code>dmesg</code>) để bổ sung đúng rule tối thiểu thay vì <code>setenforce 0</code> vĩnh viễn.</li>
+<li><strong>Bẫy nâng cấp <code>glibc</code> với Seccomp</strong>: Khi cập nhật toolchain/glibc mới, một hàm quen thuộc như <code>open()</code> có thể chuyển sang gọi <code>openat2()</code>, hay <code>fork()</code> chuyển sang <code>clone3()</code> — whitelist Seccomp quá cứng sẽ đột ngột giết ứng dụng bằng <code>SIGSYS</code>! Phải test hồi quy kỹ mỗi khi nâng cấp BSP.</li>
+</ul>
+<hr />
+<h2>4. Namespaces, Cgroups, <code>chroot</code>, Container &amp; Docker</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Trong Linux <strong>không có khái niệm &quot;Container&quot; ở tầng Kernel</strong>. Container thực chất chỉ là các tiến trình Linux thông thường được bọc lại bởi sự kết hợp của <strong>Namespaces + Cgroups + Layered FS + Security Policies</strong>:</p>
+<ul>
+<li><strong>Namespaces (Cô lập tầm nhìn — &quot;Tiến trình nhìn thấy gì&quot;)</strong>:
+Kernel ảo hóa các tài nguyên toàn cục thành từng không gian riêng cho nhóm tiến trình (tạo qua <code>clone()</code> / <code>unshare()</code> / <code>setns()</code>):
+<ul>
+<li><strong><code>pid</code></strong>: Cây PID riêng (tiến trình đầu tiên trong container có <code>PID = 1</code>).</li>
+<li><strong><code>net</code></strong>: Ngăn xếp mạng riêng (interface <code>eth0</code>/<code>lo</code>, IP, routing table, firewall/iptables, port độc lập).</li>
+<li><strong><code>mnt</code></strong>: Cây mount filesystem riêng (<code>/</code> độc lập).</li>
+<li><strong><code>uts</code></strong>: Hostname và domain name riêng.</li>
+<li><strong><code>ipc</code></strong>: System V IPC và POSIX message queue riêng.</li>
+<li><strong><code>user</code></strong>: Ánh xạ UID/GID độc lập (<code>root</code> UID 0 bên trong container tương ứng với một user không đặc quyền UID 100000 bên ngoài host!).</li>
+<li><strong><code>cgroup</code></strong>: Ẩn cấu trúc cây cgroup thật của host.</li>
+</ul>
+</li>
+<li><strong>Cgroups (Control Groups — Giới hạn tài nguyên — &quot;Tiến trình được dùng bao nhiêu&quot;)</strong>:
+Sử dụng <strong>cgroups v2</strong> (cây phân cấp thống nhất tại <code>/sys/fs/cgroup/</code>), ngăn chặn một tiến trình/container làm cạn kiệt tài nguyên toàn hệ thống (noisy neighbor / DoS):
+<ul>
+<li><strong>CPU</strong> (<code>cpu.max</code>): Giới hạn hạn mức CPU (ví dụ <code>50000 100000</code> = tối đa 50% của 1 core).</li>
+<li><strong>RAM</strong> (<code>memory.max</code>, <code>memory.high</code>): Giới hạn RAM tối đa (vượt ngưỡng sẽ kích OOM Killer chỉ trong cgroup đó, không kéo chết dịch vụ khác).</li>
+<li><strong>I/O</strong> (<code>io.max</code>): Giới hạn IOPS/băng thông đọc-ghi theo thiết bị block.</li>
+<li><strong>PIDs</strong> (<code>pids.max</code>): Chống tấn công <strong>fork bomb</strong> làm hết bảng tiến trình kernel.</li>
+</ul>
+</li>
+<li><strong><code>chroot</code> (và vì sao <code>chroot</code> KHÔNG PHẢI security sandbox)</strong>:
+<code>chroot</code> chỉ thay đổi thư mục gốc (<code>/</code>) của tiến trình. Nó <strong>không cô lập</strong> PID, mạng, thiết bị <code>/dev</code>, IPC, hay capabilities. Một tiến trình có quyền <code>root</code> bên trong <code>chroot</code> có thể thoát ra ngoài (chroot escape) trong vài dòng C đơn giản (tạo thư mục con → <code>chroot()</code> vào đó mà không <code>chdir()</code> → <code>chdir(&quot;../../..&quot;)</code> ra ngoài root thật của host, hoặc <code>mknod</code> tạo node đĩa gốc rồi mount!).</li>
+<li><strong>Container &amp; Docker (Bản chất kiến trúc)</strong>:</li>
+</ul>
+<pre><code>+-------------------------------------------------------------------+
+|                        Container (Docker / Podman)                |
+|  [ Isolation ]  Namespaces (pid, net, mnt, uts, ipc, user, cgroup)|
+|  [ Quotas    ]  Cgroups v2 (cpu.max, memory.max, io.max, pids.max)|
+|  [ RootFS    ]  OverlayFS (lowerdir read-only image + upperdir rw)|
+|  [ Hardening ]  Dropped Capabilities + Seccomp-BPF + AppArmor/SE  |
++-------------------------------------------------------------------+
+|                    Shared Linux Kernel (Host OS)                  |
++-------------------------------------------------------------------+
+</code></pre>
+<h3>Ví dụ minh họa (Tự tạo mini-container không cần Docker bằng lệnh Linux thuần)</h3>
+<pre><code class="language-bash"># 1. Tạo môi trường cô lập pid + net + uts + mnt + user (không cần quyền root!)
+unshare --user --map-root-user --pid --fork --uts --net --mount /bin/sh
+# Bên trong shell mới: PID là 1, chỉ có loopback 'lo', hostname riêng
+
+# 2. Tạo Cgroup v2 giới hạn 50% CPU, 128 MB RAM và tối đa 64 tiến trình
+sudo mkdir /sys/fs/cgroup/my_app
+echo &quot;50000 100000&quot;   | sudo tee /sys/fs/cgroup/my_app/cpu.max
+echo &quot;134217728&quot;      | sudo tee /sys/fs/cgroup/my_app/memory.max
+echo &quot;64&quot;             | sudo tee /sys/fs/cgroup/my_app/pids.max
+echo &lt;PID_APP&gt;        | sudo tee /sys/fs/cgroup/my_app/cgroup.procs
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Embedded Linux hiện đại</strong> (Edge Gateway, Automotive, Industrial PC): Chạy các ứng dụng bên thứ ba trong Docker/Podman hoặc trực tiếp bằng <code>systemd</code> (bản thân systemd hỗ trợ sẵn cgroups v2, namespaces <code>PrivateNetwork=</code>, <code>ProtectSystem=strict</code>, <code>DynamicUser=yes</code> mà không tốn tài nguyên chạy Docker daemon).</li>
+<li><strong>Network Lab</strong>: Dùng <code>ip netns add</code> (Network Namespace) + <code>veth</code> pair để mô phỏng hàng chục router/client ngay trên 1 máy Linux duy nhất.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Container KHÔNG phải Virtual Machine (VM)</strong>: Mọi container đều dùng chung <strong>một Linux Kernel duy nhất</strong>. Một lỗ hổng leo thang đặc quyền trong Kernel hoặc cấu hình <code>--privileged</code> (mở toàn bộ capabilities và thiết bị <code>/dev</code>) sẽ làm sụp đổ hoàn toàn ranh giới cách ly container-host.</li>
+<li><strong>Tránh chạy tiến trình trong Docker bằng <code>root</code> mặc định</strong>: Luôn chỉ định <code>USER</code> không đặc quyền trong <code>Dockerfile</code>, mount rootfs <code>--read-only</code>, và bật <code>--cap-drop=ALL</code> rồi chỉ <code>--cap-add</code> đúng thứ cần thiết.</li>
+<li>Trên hệ thống Embedded hạn chế RAM/Flash, <code>dockerd</code> + containerd có thể tốn 50–100 MB RAM; cân nhắc dùng <strong>Podman</strong> (daemonless) hoặc tận dụng trực tiếp <strong>systemd sandboxing</strong> nhẹ hơn nhiều.</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ul>
+<li><strong>Hardening dịch vụ Embedded Linux chỉ bằng <code>systemd</code> (Zero-code Sandboxing)</strong>: Chạy <code>systemd-analyze security &lt;service&gt;</code> để chấm điểm rủi ro (0.0–10.0) từng daemon. Chỉ cần thêm các directive như <code>DynamicUser=yes</code>, <code>ProtectSystem=strict</code>, <code>PrivateTmp=yes</code>, <code>ProtectKernelTunables=yes</code>, <code>RestrictAddressFamilies=AF_INET AF_UNIX</code>, <code>MemoryDenyWriteExecute=yes</code> (cưỡng chế W^X ở runtime qua Seccomp) và <code>SystemCallFilter=</code> là đã cô lập dịch vụ ngang ngửa một container nhẹ.</li>
+<li><strong>Cân bằng giữa Hardening và Real-time/Debug</strong>:
+<ul>
+<li><code>ASLR</code> và <code>Stack Canary</code> có overhead gần như bằng 0 → luôn bật ở production.</li>
+<li><code>MemoryDenyWriteExecute=yes</code> sẽ làm vỡ các runtime dùng JIT (LuaJIT, V8/Node.js, Python ctypes) vì JIT cần cấp trang nhớ vừa ghi vừa thực thi.</li>
+<li>Cẩn trọng với <strong>User Namespace</strong> trên kernel cũ: nhiều lỗ hổng kernel leo thang quyền khai thác tính năng cho phép user thường tạo <code>user_ns</code> để chạm vào code mạng/netfilter vốn trước đây chỉ <code>root</code> mới gọi được; nhiều bản Linux nhúng đóng tắt <code>kernel.unprivileged_userns_clone=0</code> nếu không dùng rootless container.</li>
+</ul>
+</li>
+<li><strong>Kiểm toán tấn công (Attack Surface Minimization)</strong>: Lớp bảo mật mạnh nhất trên Embedded Linux là <strong>thứ không tồn tại thì không thể bị khai thác</strong> — gỡ bỏ <code>gcc</code>, <code>gdb</code>, <code>nc</code>, <code>curl</code>, shell không cần thiết trên RootFS production, khóa cổng UART/JTAG, và định kỳ quét CVE cho mọi thư viện động.</li>
+</ul>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li>Giải thích sự khác biệt giữa <strong>Real UID</strong>, <strong>Effective UID</strong> và <strong>Saved Set-User-ID</strong>. Vì sao cấp <code>CAP_NET_BIND_SERVICE</code> cho tiến trình non-root an toàn hơn rất nhiều so với chạy tiến trình đó bằng <code>root</code> hoặc cấp <code>CAP_SYS_ADMIN</code>?</li>
+<li>Kẻ tấn công tìm được lỗ hổng <strong>Stack Buffer Overflow</strong> trong một daemon C của bạn. Trình bày cụ thể cách <strong>Stack Canary</strong>, <strong>NX Bit</strong>, <strong>ASLR/PIE</strong> và <strong>Full RELRO</strong> lần lượt ngăn chặn từng kỹ thuật khai thác.</li>
+<li>So sánh <strong>SELinux</strong>, <strong>AppArmor</strong> và <strong>Seccomp-BPF</strong>. Trong một hệ thống thực tế, vì sao người ta thường dùng kết hợp Seccomp với SELinux/AppArmor thay vì chỉ chọn một?</li>
+<li>Vì sao <code>chroot</code> <strong>không được coi là một security sandbox</strong>, và điều gì khiến một <strong>Container (Docker)</strong> cô lập tốt hơn <code>chroot</code> nhưng vẫn yếu hơn về mặt cách ly so với một <strong>Virtual Machine</strong>?</li>
+<li>Bạn đang chạy 3 ứng dụng quan trọng trên một board Embedded Linux 512 MB RAM (không dùng Docker). Làm thế nào dùng <strong>Cgroups v2</strong> để đảm bảo một ứng dụng bị memory leak hoặc fork bomb không thể kéo sập 2 ứng dụng còn lại?</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Quản trị hệ thống và SRE</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../03-xac-thuc-va-mac/README.html">← 08.03</a> · <a href="../05-hardening-va-ban-va/README.html">08.05 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

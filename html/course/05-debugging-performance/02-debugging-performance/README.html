@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05.02 · Debugging &amp; Performance</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>05.02 · Debugging &amp; Performance</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Gỡ lỗi và hiệu năng</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../01-phuong-phap-hieu-nang/README.html">← 05.01</a> · <a href="../03-cpu-memory-performance/README.html">05.03 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B15</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · Đo hiệu năng và backtrace (bài <a href="../01-phuong-phap-hieu-nang/README.html">31</a>, <a href="../03-cpu-memory-performance/README.html">32</a>, <a href="../05-debug-tracing-crash/README.html">34</a>). <strong>Trọng tâm thực hành</strong> · Tìm lỗi bộ nhớ với sanitizer.</p>
+<h2>Sao chỉ thỉnh thoảng mới lỗi sau free?</h2>
+<p>Vùng nhớ đã trả có thể chưa bị dùng lại ngay. Ví dụ hàng đợi chỉ giữ con trỏ nhưng producer đã free trước khi consumer đọc. Chạy bản lab có ASan và so vị trí giải phóng với lần đọc để xác định ai phải giữ dữ liệu.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Nắm vững bộ công cụ chẩn đoán lỗi (crash, memory corruption, race condition, syscall) và phân tích hiệu năng/độ trễ trên hệ thống Linux &amp; Embedded Linux. Khác với MCU chỉ cần cắm JTAG/SWD đặt breakpoint dừng cả CPU, trên Linux hệ thống chạy hàng chục tiến trình đa luồng kèm bộ nhớ ảo và kernel — cần kết hợp nhuần nhuyễn <strong>remote debugger</strong>, <strong>post-mortem analysis</strong>, <strong>sanitizers</strong>, <strong>kernel/userspace tracer</strong> và <strong>quan sát trực tiếp <code>/proc</code></strong>.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Bản đồ Công cụ Debug &amp; Profiling theo Triệu chứng và Quy trình Triage 60 giây</h2>
+<p><img src="diagrams/15-debug-perf-methodology.drawio.svg" alt="Bản đồ Công cụ Debug &amp; Profiling theo Triệu chứng và Quy trình Triage 60 giây" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/15-debug-perf-methodology.drawio.svg"><code>diagrams/15-debug-perf-methodology.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>4 cột triệu chứng (Trên)</strong>: Ánh xạ thẳng từ loại lỗi vào đúng công cụ: <em>Crash/Logic</em> (<code>gdbserver</code>, Core Dump, <code>decode_stacktrace.sh</code>, <code>strace</code>) · <em>Memory/Race</em> (ASan, TSan, Valgrind, <code>/proc/PID/smaps</code>) · <em>CPU/Off-CPU</em> (<code>perf</code>, <code>bpftrace</code>/<code>offcputime</code>, <code>vmstat</code>/<code>iostat</code>, PSI) · <em>RT Latency</em> (<code>cyclictest</code>, <code>hwlatdetect</code>, <code>ftrace</code>).</li>
+<li><strong>Thanh quy trình 5 bước (Dưới)</strong>: Luôn đi từ trên xuống (Top-Down): đọc <code>dmesg</code>/<code>journalctl</code> → khoanh nút cổ chai bằng <code>vmstat</code>/<code>top</code>/<code>iostat</code> → soi <code>/proc/PID/*</code> → trace bằng <code>perf</code>/<code>eBPF</code>/<code>ftrace</code> → tái hiện và xác minh lại bằng con số đo trước/sau.</li>
+</ul>
+<hr />
+<h2>1. GDB, GDB Server, Core Dump, <code>strace</code> &amp; <code>ltrace</code></h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>GDB &amp; GDB Server (Remote Cross-Debugging)</strong>:
+Trên board nhúng, RAM và Flash hạn chế nên ta tách đôi:
+<ul>
+<li><strong>Target (ARM/RISC-V)</strong>: chạy <code>gdbserver</code> siêu nhẹ (~400 KB) bám vào tiến trình qua <code>ptrace</code>, thực thi lệnh điều khiển thanh ghi/breakpoint trên CPU đích; binary trên target có thể đã <code>strip</code> để tiết kiệm Flash.</li>
+<li><strong>Host (x86_64)</strong>: chạy <strong><code>gdb-multiarch</code></strong> (hoặc <code>aarch64-linux-gnu-gdb</code>), nạp file binary <strong>còn nguyên debug symbols (<code>-g</code>, định dạng DWARF)</strong> và chỉ định <strong><code>set sysroot</code></strong> trỏ tới bản sao thư viện (<code>.so</code>) của target để giải mã backtrace xuyên qua <code>libc</code>/<code>libpthread</code>.</li>
+</ul>
+</li>
+<li><strong>Core Dump (Post-Mortem Debug)</strong>:
+Ảnh chụp toàn bộ bộ nhớ, thanh ghi và stack của tiến trình ngay tại thời điểm crash (SIGSEGV, SIGABRT, SIGBUS).
+<ul>
+<li>Bật giới hạn kích thước: <code>ulimit -c unlimited</code> (hoặc <code>LimitCORE=infinity</code> trong systemd unit).</li>
+<li>Quy định nơi lưu &amp; đặt tên: <code>/proc/sys/kernel/core_pattern</code> (ví dụ <code>/var/crash/core.%e.%p.%t</code> hoặc pipe thẳng vào chương trình nén/lưu <code>|/usr/bin/gzip &gt; ...</code>).</li>
+<li>Phân tích ngoại tuyến trên máy Host với <code>gdb-multiarch &lt;unstripped_bin&gt; &lt;core_file&gt;</code> — không cần tái hiện lỗi trực tiếp!</li>
+</ul>
+</li>
+<li><strong><code>strace</code> (System Call Tracer)</strong>: Dùng <code>ptrace</code> chặn mọi điểm vào/ra <strong>System Call</strong> giữa User Space và Kernel Space cùng thời gian thực thi, tham số và mã lỗi <code>errno</code> (<code>ENOENT</code>, <code>EACCES</code>, <code>EAGAIN</code>). Cực kỳ mạnh khi tiến trình không có source code hoặc Debug Symbols.</li>
+<li><strong><code>ltrace</code> (Library Call Tracer)</strong>: Tương tự <code>strace</code> nhưng bắt các lời gọi hàm <strong>thư viện động (shared library)</strong> thông qua bảng PLT (<code>malloc</code>, <code>strcpy</code>, <code>SSL_write</code>...).</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># 1. Remote cross-debugging qua TCP
+# [Trên Target]
+gdbserver :2345 /usr/bin/app_stripped --config /etc/app.conf
+# [Trên Host]
+gdb-multiarch ./build/app_unstripped \
+  -ex &quot;set sysroot /opt/sdk/sysroots/cortexa53-poky-linux&quot; \
+  -ex &quot;target remote 192.168.1.50:2345&quot;
+
+# 2. Bật Core Dump &amp; phân tích post-mortem
+ulimit -c unlimited
+echo &quot;/tmp/core.%e.%p&quot; | sudo tee /proc/sys/kernel/core_pattern
+# Sau khi crash, copy file core về host:
+gdb-multiarch ./build/app_unstripped core.app.1421 -ex &quot;bt full&quot; -ex &quot;info threads&quot;
+
+# 3. Theo dõi syscall mở file, lỗi mạng và thống kê độ trễ syscall (-c)
+strace -f -tt -T -e trace=openat,read,write,connect -p &lt;PID&gt;
+strace -c -p &lt;PID&gt;                  # bảng tổng hợp thời gian theo từng syscall
+ltrace -f -e malloc+free ./my_app   # theo dõi lời gọi hàm thư viện động
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Thiết bị ngoài hiện trường crash bất chợt lúc 2 giờ sáng: hệ thống tự sinh Core Dump nén lại gửi về server, kỹ sư mở bằng <code>gdb-multiarch</code> xem chính xác dòng C/C++ và giá trị biến cục bộ gây segfault. Dùng <code>strace</code> để tìm nhanh vì sao service báo &quot;file not found&quot; hoặc bị treo ở <code>futex()</code>/<code>poll()</code>.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Mismatch binary &amp; core/target</strong>: Binary unstripped trên host phải khớp <strong>Build-ID</strong> (<code>readelf -n</code>) với binary chạy trên target; lệch dù chỉ 1 lần biên dịch lại cũng làm backtrace hoàn toàn sai lệch.</li>
+<li><strong><code>strace</code> gây chậm gấp 10–50 lần</strong> do mỗi syscall làm 2 lần context switch <code>ptrace</code> — tránh gắn <code>strace</code> lên tiến trình xử lý lưu lượng mạng/real-time cao ở môi trường production (hãy dùng <code>eBPF</code>/<code>perf</code>).</li>
+<li>Không biên dịch với <code>-O0</code> khi cần giữ sát hành vi lỗi production; dùng <strong><code>-Og -g</code></strong> hoặc <strong><code>-O2 -g</code></strong> (kết hợp <code>-fno-omit-frame-pointer</code> để unwind stack chính xác).</li>
+</ul>
+<hr />
+<h2>2. Valgrind, AddressSanitizer (ASan) &amp; ThreadSanitizer (TSan)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Đây là các công cụ phát hiện nhóm lỗi nguy hiểm và khó tái hiện nhất trong C/C++: <strong>Memory Leak, Heap/Stack Buffer Overflow, Use-After-Free, Uninitialized Read và Data Race</strong>.</p>
+<table>
+<thead>
+<tr>
+<th>Tiêu chí</th>
+<th>Valgrind (Memcheck)</th>
+<th>AddressSanitizer (ASan)</th>
+<th>ThreadSanitizer (TSan)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Cơ chế hoạt động</strong></td>
+<td>Dynamic Binary Instrumentation (JIT dịch mã máy khi chạy)</td>
+<td><strong>Compile-time instrumentation</strong> (<code>-fsanitize=address</code>) + Shadow Memory + Redzone</td>
+<td><strong>Compile-time instrumentation</strong> (<code>-fsanitize=thread</code>) theo dõi happens-before &amp; lockset</td>
+</tr>
+<tr>
+<td><strong>Lỗi phát hiện</strong></td>
+<td>Leak, Out-of-bounds (heap), Use-after-free, <strong>Uninitialized read</strong></td>
+<td>Heap/Stack/Global overflow, Use-after-free, Use-after-return, Leak (LSan)</td>
+<td><strong>Data Race</strong> (đọc/ghi đồng thời không đồng bộ), Deadlock lock-order</td>
+</tr>
+<tr>
+<td><strong>Overhead CPU</strong></td>
+<td>Rất lớn (<strong>10x – 50x</strong>)</td>
+<td>Thấp (<strong>~2x</strong>)</td>
+<td>Trung bình (<strong>5x – 15x</strong>)</td>
+</tr>
+<tr>
+<td><strong>Overhead RAM</strong></td>
+<td>~2x</td>
+<td>~2x – 3x (cần vùng địa chỉ ảo lớn cho shadow memory)</td>
+<td>~5x – 10x</td>
+</tr>
+<tr>
+<td><strong>Phù hợp Embedded</strong></td>
+<td>Khó chạy trực tiếp trên board yếu; phù hợp chạy unit test trên PC x86</td>
+<td>Rất tốt trên board ARM64/ARM32 đủ RAM (≥ 512 MB) &amp; CI/CD</td>
+<td>Chủ yếu chạy trên Host x86/ARM64 (yêu cầu 64-bit)</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># 1. Biên dịch và chạy với AddressSanitizer + UndefinedBehaviorSanitizer
+gcc -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -o app_asan main.c
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 ./app_asan
+
+# 2. Phát hiện Data Race đa luồng với ThreadSanitizer (không bật chung với ASan)
+gcc -O1 -g -fsanitize=thread -pthread -o app_tsan worker.c
+./app_tsan
+
+# 3. Kiểm tra bằng Valgrind Memcheck (không cần biên dịch lại, chỉ cần -g)
+valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes ./app_debug
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Tích hợp <strong>ASan + UBSan + TSan</strong> trực tiếp vào pipeline CI/CD cho mọi Pull Request C/C++ để bắt lỗi bộ nhớ và race condition từ sớm. Dùng <strong>Valgrind</strong> khi cần bắt lỗi đọc biến chưa khởi tạo (<code>--track-origins=yes</code>) hoặc kiểm tra binary đóng gói sẵn không có mã nguồn để biên dịch lại.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Không thể bật ASan và TSan trong cùng một lần biên dịch</strong> (xung đột ánh xạ Shadow Memory); phải tạo hai build target riêng.</li>
+<li>Với <strong>ASan trên board Embedded</strong>, đảm bảo <code>libasan.so</code> có mặt trên RootFS (hoặc link tĩnh cẩn thận), và lưu ý trên ARM32 có thể gặp giới hạn virtual address space; dùng <code>ASAN_OPTIONS=detect_leaks=0</code> nếu không muốn LSan chậm hoặc không hỗ trợ kiến trúc.</li>
+<li>Dùng <code>prctl</code>/custom memory pool trong C: ASan không thấy overflow bên trong arena tự cấp phát nếu không dùng API đánh dấu <code>ASAN_POISON_MEMORY_REGION()</code>.</li>
+</ul>
+<hr />
+<h2>3. Profiling, Tracing &amp; Latency Measurement (<code>perf</code>, <code>ftrace</code>, <code>eBPF</code>, <code>cyclictest</code>)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong><code>perf</code> (Linux Performance Counters)</strong>:
+Công cụ <strong>profiling</strong> chính thức của kernel, dựa trên <strong>Statistical Sampling</strong> tận dụng bộ đếm phần cứng <strong>Hardware PMU</strong> (CPU cycles, instructions, L1/LLC cache misses, branch mispredictions) kết hợp sự kiện phần mềm (page faults, context switches). Overhead cực thấp (~1–3%). Kết hợp script xuất ra <strong>FlameGraph</strong> (biểu đồ ngọn lửa: trục X là tỷ lệ % thời gian CPU, trục Y là độ sâu call stack → thanh càng rộng càng tốn CPU).</li>
+<li><strong><code>ftrace</code> (Function Tracer)</strong>:
+Khung tracing tích hợp sẵn trong nhân Linux (<code>/sys/kernel/tracing/</code>), chuyên sâu để soi bên trong Kernel Space:
+<ul>
+<li>Tracer <code>function</code> / <strong><code>function_graph</code></strong>: ghi lại chính xác cây gọi hàm kernel kèm thời gian thực thi từng hàm (microsecond) giống biểu đồ C.</li>
+<li><strong><code>trace-cmd</code></strong>: CLI thân thiện bọc quanh <code>ftrace</code> để record thành file <code>trace.dat</code> và xem bằng GUI <strong>KernelShark</strong>.</li>
+</ul>
+</li>
+<li><strong><code>eBPF</code> (Extended Berkeley Packet Filter)</strong>:
+Máy ảo an toàn trong kernel (có <strong>Verifier</strong> kiểm chứng không vòng lặp vô hạn, không truy cập bộ nhớ trái phép, rồi biên dịch JIT ra mã máy). Cho phép nạp chương trình đo lường động <strong>không cần biên dịch lại kernel hay nạp LKM</strong>:
+<ul>
+<li><strong><code>kprobes</code> / <code>kretprobes</code></strong>: gắn hook vào đầu/cuối bất kỳ hàm <strong>Kernel</strong> nào.</li>
+<li><strong><code>uprobes</code> / <code>uretprobes</code></strong>: gắn hook vào bất kỳ hàm <strong>User Space</strong> nào.</li>
+<li><strong><code>tracepoints</code></strong>: gắn vào các điểm cố định ổn định trong kernel (<code>sched:sched_switch</code>, <code>syscalls:sys_enter_read</code>).</li>
+<li><strong><code>bpftrace</code></strong>: ngôn ngữ scripting 1-dòng cực mạnh dùng trên eBPF để vẽ histogram độ trễ, thống kê I/O, bắt nguyên nhân latency spike theo thời gian thực.</li>
+</ul>
+</li>
+<li><strong>Latency Measurement (Đo độ trễ thời gian thực)</strong>:
+<ul>
+<li><strong><code>cyclictest</code></strong> (thuộc bộ <code>rt-tests</code>): Tạo thread RT ngủ bằng <code>clock_nanosleep()</code> định kỳ (ví dụ 1 ms) và đo độ lệch thực tế khi thức dậy (<code>Min / Avg / Max latency</code>) — thước đo chuẩn vàng cho <strong>PREEMPT_RT</strong>.</li>
+<li><strong><code>hwlatdetect</code></strong>: Dùng kernel tracer tìm <strong>độ trễ phần cứng ẩn</strong> (SMI — System Management Interrupt trên x86 hoặc firmware/ATF pause trên ARM) mà OS không thể preempt.</li>
+<li><strong>Timestamping</strong>: Đo thời gian chính xác bằng <code>clock_gettime(CLOCK_MONOTONIC_RAW)</code> ở user space, <code>ktime_get_ns()</code> trong kernel, hoặc <strong>Hardware Timestamping (PTP / <code>SO_TIMESTAMPING</code>)</strong> ở NIC cho độ chính xác nano-giây.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># 1. perf sampling toàn hệ thống 30 giây và tạo dữ liệu cho FlameGraph
+perf record -F 99 -a -g -- sleep 30
+perf report --stdio
+# Xuất FlameGraph: perf script | stackcollapse-perf.pl | flamegraph.pl &gt; cpu.svg
+
+# 2. ftrace với trace-cmd: soi đường đi bên trong driver khi thực thi lệnh
+trace-cmd record -p function_graph -g my_driver_write ./trigger_io
+trace-cmd report
+
+# 3. bpftrace: vẽ histogram độ trễ của syscall read() theo đơn vị nano-giây
+bpftrace -e 'tracepoint:syscalls:sys_enter_read { @start[tid] = nsecs; }
+             tracepoint:syscalls:sys_exit_read /@start[tid]/ {
+                 @ns = hist(nsecs - @start[tid]); delete(@start[tid]); }'
+
+# 4. Đo scheduling latency (5 phút, chạy trên CPU 3, ưu tiên FIFO 80, chu kỳ 1000us)
+cyclictest -t1 -p 80 -a 3 -i 1000 -m -D 5m -h 200
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>CPU đột ngột tăng 100% trên gateway mạng → chạy <code>perf</code> + FlameGraph 10 giây tìm ngay hàm nóng nhất.</li>
+<li>Hệ thống điều khiển động cơ/CNC bị giật khung chu kỳ 1 ms → dùng <code>cyclictest</code> xác định max latency, dùng <code>hwlatdetect</code> loại trừ lỗi firmware, rồi dùng <code>ftrace</code> (<code>wakeup_rt</code>/<code>irqsoff</code>) bắt đúng driver tắt ngắt quá lâu.</li>
+<li>Điều tra độ trễ đọc/ghi đĩa bất thường trên production → chạy <code>bpftrace</code> (hoặc công cụ BCC <code>biolatency</code>, <code>runqlat</code>) trực tiếp mà không làm dừng dịch vụ.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Call stack bị đứt (broken stack) trong <code>perf</code></strong>: Trình biên dịch ARM/x86 mặc định bỏ Frame Pointer (<code>-fomit-frame-pointer</code>). Phải biên dịch ứng dụng/kernel với <code>-fno-omit-frame-pointer</code> hoặc thu thập bằng <code>--call-graph dwarf</code> (nặng hơn).</li>
+<li><strong>Chạy <code>cyclictest</code> không có tải nền là vô nghĩa</strong>: Phải kết hợp công cụ tạo tải (<code>stress-ng --cpu 4 --io 2 --vm 1</code> hoặc <code>hackbench</code> + flood ping) thì giá trị <code>Max latency</code> mới phản ánh đúng worst-case thực tế.</li>
+<li>Trên kernel Embedded tối giản, nhớ bật <code>CONFIG_PERF_EVENTS</code>, <code>CONFIG_FUNCTION_TRACER</code>, <code>CONFIG_BPF_SYSCALL</code>, <code>CONFIG_DEBUG_INFO_BTF</code> trong <code>menuconfig</code> để dùng được đầy đủ <code>perf</code>/<code>ftrace</code>/<code>eBPF</code>.</li>
+</ul>
+<hr />
+<h2>4. Giám sát Hệ thống &amp; Chẩn đoán Trực tiếp (<code>dmesg</code>, <code>journalctl</code>, <code>/proc</code>)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Khi tiếp cận một hệ thống Linux đang gặp sự cố, bước đầu tiên luôn là <strong>triage nhanh bằng bộ công cụ chuẩn</strong>:</p>
+<table>
+<thead>
+<tr>
+<th>Công cụ / File</th>
+<th>Dữ liệu quan sát</th>
+<th>Lệnh thực chiến tiêu biểu</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong><code>dmesg</code></strong></td>
+<td>Ring buffer log của <strong>Kernel</strong> (boot, driver <code>probe</code>, USB, OOM Killer, Kernel Oops/Panic)</td>
+<td><code>dmesg -T --level=err,warn</code> (kèm timestamp), <code>dmesg -w</code> (theo dõi live)</td>
+</tr>
+<tr>
+<td><strong><code>journalctl</code></strong></td>
+<td>Log tập trung của <strong>systemd</strong> (cả kernel lẫn mọi service userspace)</td>
+<td><code>journalctl -u myapp.service -b -1 -p err</code> (xem lỗi từ lần boot trước)</td>
+</tr>
+<tr>
+<td><strong><code>top</code> / <code>htop</code></strong></td>
+<td>Tổng quan CPU (<code>%us</code>, <code>%sy</code>, <code>%wa</code> I/O wait, <code>%si</code> SoftIRQ), RAM, Load Average theo thời gian thực</td>
+<td><code>top -H -p &lt;PID&gt;</code> (soi từng thread của 1 tiến trình)</td>
+</tr>
+<tr>
+<td><strong><code>ps</code></strong></td>
+<td>Ảnh chụp danh sách tiến trình/luồng, trạng thái (<code>R</code>, <code>S</code>, <code>D</code> uninterruptible sleep, <code>Z</code> zombie)</td>
+<td><code>ps -eo pid,tid,psr,cls,rtprio,stat,pcpu,rss,comm</code></td>
+</tr>
+<tr>
+<td><strong><code>vmstat</code></strong></td>
+<td>Tóm tắt bộ nhớ ảo, swap (<code>si</code>/<code>so</code>), context switch (<code>cs</code>), interrupt (<code>in</code>), CPU runqueue (<code>r</code>)</td>
+<td><code>vmstat 1</code> (cập nhật mỗi 1 giây)</td>
+</tr>
+<tr>
+<td><strong><code>iostat</code></strong></td>
+<td>Thông lượng &amp; độ trễ đĩa/eMMC (<code>%util</code>, <code>await</code>, <code>r/s</code>, <code>w/s</code> — thuộc gói <code>sysstat</code>)</td>
+<td><code>iostat -xz 1</code></td>
+</tr>
+<tr>
+<td><strong><code>/proc/&lt;PID&gt;/maps</code></strong></td>
+<td>Toàn bộ vùng bộ nhớ ảo (VMA) của tiến trình: code, heap, stack, <code>.so</code>, quyền <code>rwxp</code></td>
+<td><code>cat /proc/&lt;PID&gt;/maps</code></td>
+</tr>
+<tr>
+<td><strong><code>/proc/&lt;PID&gt;/smaps</code></strong></td>
+<td>Chi tiết tiêu thụ RAM thật từng VMA: <strong><code>RSS</code></strong>, <strong><code>PSS</code></strong> (Proportional Set Size — chia đều trang shared), <strong><code>Private_Dirty</code></strong></td>
+<td><code>cat /proc/&lt;PID&gt;/smaps_rollup</code></td>
+</tr>
+<tr>
+<td><strong><code>/proc/&lt;PID&gt;/fd</code></strong></td>
+<td>Danh sách tất cả <strong>File Descriptor</strong> đang mở (file, socket, pipe, eventfd) → phát hiện <strong>FD Leak</strong></td>
+<td><code>ls -l /proc/&lt;PID&gt;/fd | wc -l</code></td>
+</tr>
+<tr>
+<td><strong><code>/proc/&lt;PID&gt;/status</code></strong></td>
+<td>Trạng thái tổng hợp: <code>VmRSS</code>, <code>VmSwap</code>, <code>Threads</code>, <code>CapEff</code> (capabilities), <code>voluntary_ctxt_switches</code></td>
+<td>`grep -E 'Vm</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa (Phát hiện nhanh Memory Leak &amp; FD Leak trên target không có Valgrind)</h3>
+<pre><code class="language-bash">PID=$(pidof my_daemon)
+# 1. Theo dõi Private_Dirty (bộ nhớ riêng tăng liên tục -&gt; rò rỉ bộ nhớ thật)
+watch -n 5 &quot;grep -E 'Rss|Pss|Private_Dirty' /proc/$PID/smaps_rollup&quot;
+# 2. Theo dõi số lượng FD đang mở và loại FD bị rò rỉ (ví dụ socket CLOSE_WAIT)
+ls -l /proc/$PID/fd
+cat /proc/$PID/limits | grep &quot;open files&quot;
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Quy trình kiểm tra 60 giây đầu tiên (USE Method — Utilization, Saturation, Errors) khi nhận báo cáo &quot;thiết bị chạy chậm hoặc bị treo&quot;: <code>dmesg -T</code> → <code>vmstat 1</code> → <code>top -H</code> → <code>iostat -xz 1</code> → kiểm tra <code>/proc/&lt;PID&gt;/smaps_rollup</code> và <code>/proc/&lt;PID&gt;/fd</code>.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Hiểu nhầm <code>RSS</code> khi đo RAM của nhiều tiến trình</strong>: Nếu 10 tiến trình cùng load <code>libc.so</code> và <code>libqt.so</code>, cộng tổng <code>RSS</code> sẽ phóng đại mức tiêu thụ RAM lên nhiều lần vì đếm trùng vùng shared. Hãy dùng <strong><code>PSS</code></strong> trong <code>/proc/&lt;PID&gt;/smaps_rollup</code> để đo chính xác dung lượng RAM thực tế tiến trình chiếm dụng.</li>
+<li>Tiến trình ở trạng thái <strong><code>D</code> (Uninterruptible Sleep)</strong> trong <code>ps</code>/<code>top</code> không thể bị <code>kill -9</code> vì đang chờ I/O hoặc lock trong kernel — kiểm tra ngay <code>cat /proc/&lt;PID&gt;/stack</code> để xem nó đang kẹt ở hàm kernel nào!</li>
+<li><code>top</code> báo CPU rảnh nhưng ứng dụng chậm? Chú ý cột <strong><code>%wa</code> (I/O wait)</strong> và <strong><code>%si</code> (SoftIRQ)</strong>; nếu <code>%si</code> cao bất thường nghĩa là CPU đang ngộp xử lý ngắt mạng/USB.</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ul>
+<li><strong>Phương pháp điều tra theo tầng (Top-Down Methodology)</strong>: Đừng vội đoán mò sửa code!
+<ol>
+<li><strong>Xác định nút cổ chai thuộc lớp nào</strong>: CPU-bound (<code>top</code>/<code>vmstat</code>), I/O-bound (<code>iostat</code>), Memory/Page-fault (<code>vmstat</code>/<code>smaps</code>), hay Lock/Syscall contention (<code>perf</code>/<code>strace</code>/<code>/proc/PID/stack</code>).</li>
+<li><strong>Thu hẹp phạm vi bằng công cụ có overhead thấp trước</strong> (<code>perf</code>, <code>bpftrace</code>, <code>/proc</code>), chỉ dùng công cụ nặng (<code>gdb</code>, <code>strace</code>, <code>Valgrind</code>) khi đã khoanh đúng tiến trình và điều kiện tái hiện.</li>
+</ol>
+</li>
+<li><strong>Off-CPU FlameGraph</strong>: <code>perf record</code> thông thường chỉ đo lúc tiến trình <strong>đang chạy trên CPU (On-CPU)</strong>. Nếu ứng dụng chậm do chờ mutex, chờ disk I/O hay chờ socket (đang ngủ Off-CPU), <code>perf</code> sẽ không thấy nó! Khi đó hãy dùng eBPF (<code>offcputime</code> trong BCC/bpftrace) hoặc <code>perf sched</code> để vẽ biểu đồ thời gian tiến trình bị chặn.</li>
+<li><strong>Giải mã Kernel Oops/Panic trên Embedded</strong>: Khi thấy dòng <code>PC is at my_func+0x2c/0x80</code> trong <code>dmesg</code>, dùng <code>aarch64-linux-gnu-addr2line -e vmlinux -f -i &lt;addr&gt;</code> hoặc <code>scripts/decode_stacktrace.sh vmlinux</code> để quy đổi thẳng ra đúng số dòng mã nguồn C trong kernel.</li>
+<li><strong>Nhận diện Thrashing &amp; OOM sớm</strong>: Theo dõi <strong>PSI (Pressure Stall Information)</strong> tại <code>/proc/pressure/{cpu,memory,io}</code> (Linux ≥ 4.20) để biết chính xác % thời gian tiến trình bị đình trệ vì thiếu RAM/IO trước cả khi OOM Killer ra tay.</li>
+</ul>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li>Trên board ARM64 có 256 MB RAM, ứng dụng C++ bị crash ngẫu nhiên ngoài thực địa. Bạn thiết lập cơ chế <strong>Core Dump</strong> và dùng <strong><code>gdb-multiarch</code></strong> trên máy Host x86_64 như thế nào để đọc được đúng backtrace (nhắc rõ vai trò của <code>sysroot</code> và unstripped binary)?</li>
+<li>Tại sao không nên chạy <code>Valgrind</code> trực tiếp trên thiết bị nhúng thời gian thực, và khi nào nên chọn <strong>ASan</strong> vs <strong>TSan</strong> vs <strong>Valgrind</strong>?</li>
+<li>Ứng dụng của bạn chỉ chiếm 2% CPU trên <code>top</code> nhưng thời gian phản hồi một request mất tới 500 ms. <code>perf</code> CPU sampling có tìm ra nguyên nhân không? Bạn sẽ dùng công cụ nào thay thế?</li>
+<li>Giải thích sự khác biệt giữa <code>RSS</code>, <code>PSS</code> và <code>Private_Dirty</code> trong <code>/proc/&lt;PID&gt;/smaps</code>. Chỉ số nào tin cậy nhất để xác định một daemon đang bị rò rỉ bộ nhớ (memory leak)?</li>
+<li>Bạn nghi ngờ một driver ngoại vi đang giữ spinlock/tắt ngắt quá lâu khiến độ trễ của thread <code>SCHED_FIFO</code> vọt lên 4 ms. Nêu quy trình phối hợp <code>cyclictest</code>, <code>hwlatdetect</code> và <code>ftrace</code> để chứng minh và tìm đúng tên hàm kernel thủ phạm.</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Gỡ lỗi và hiệu năng</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../01-phuong-phap-hieu-nang/README.html">← 05.01</a> · <a href="../03-cpu-memory-performance/README.html">05.03 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

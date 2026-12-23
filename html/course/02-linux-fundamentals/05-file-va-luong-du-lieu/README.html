@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02.05 · Thao tác file, pipe và redirect</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>02.05 · Thao tác file, pipe và redirect</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../04-thu-muc-va-file/README.html">← 02.04</a> · <a href="../06-xu-ly-van-ban/README.html">02.06 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L08</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Vì sao cùng hai phép chuyển hướng lại ra kết quả khác?</h2>
+<p><img src="diagrams/08.drawio.svg" alt="stdout ra terminal → Sao chép sang stderr → Đổi riêng stdout" /></p>
+<p><strong>Cơ chế.</strong> Bash áp dụng chuyển hướng từ trái sang phải. Cú pháp 2&gt;&amp;1 sao chép đích hiện tại của stdout cho stderr. Thay stdout về sau không cập nhật bản sao.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> So sánh <code>bash -c 'echo loi &gt;&amp;2' 2&gt;&amp;1 &gt;/dev/null</code> với thứ tự <code>&gt;/dev/null 2&gt;&amp;1</code>. Chỉ lệnh đầu hiện chữ loi trên terminal.</p>
+<p><a href="diagrams/08.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../03-terminal-va-shell/README.html">Liên hệ bài 06 — Terminal, shell và cách tự tra cứu</a></p>
+<h2>Mục tiêu</h2>
+<p>Sau bài 06–07, bạn đã biết nhập lệnh và tìm file. Bài này giải quyết một việc thực tế: đọc danh sách trong <code>input.txt</code>, đếm số lần xuất hiện của từng dòng, lưu báo cáo và giữ thông báo lỗi riêng để kiểm tra.</p>
+<p>Sau bài này, bạn cần tự giải thích được:</p>
+<ul>
+<li>Dữ liệu đi vào và đi ra chương trình qua những đường nào; vì sao dữ liệu và lỗi cần tách riêng.</li>
+<li>Cách <code>&gt;</code>, <code>&gt;&gt;</code>, <code>&lt;</code>, <code>2&gt;</code>, <code>2&gt;&amp;1</code> và <code>|</code> thay đổi đường đi ấy.</li>
+<li>Vì sao thứ tự redirect có thể đổi kết quả hoặc làm mất nội dung file.</li>
+<li>Cách ghép công cụ, đọc mã kết thúc và phát hiện lỗi trong chuỗi lệnh.</li>
+<li>Sự khác nhau giữa sao chép, đổi tên, chuyển sang nơi lưu khác và xóa tên file.</li>
+</ul>
+<p>Phạm vi thực hành là <strong>Linux với Bash và các công cụ GNU</strong>. Bash là chương trình đọc và diễn giải lệnh; GNU cung cấp những công cụ như <code>cat</code>, <code>cp</code>, <code>sort</code>. Trên thiết bị nhúng, BusyBox có thể cung cấp các công cụ cùng tên nhưng ít tùy chọn hơn. Các đầu ra bên dưới được ghi là <strong>minh họa</strong>; hãy chạy lab để quan sát máy của bạn, không suy ra phiên bản hay ngôn ngữ thông báo từ ví dụ.</p>
+<h2>1. Trước khi nối lệnh, cần hiểu những thành phần nào?</h2>
+<h3>1.1. File, byte và luồng dữ liệu có quan hệ gì?</h3>
+<p><strong>File (tệp)</strong> thông thường là nơi lưu một dãy dữ liệu có tên, chẳng hạn <code>input.txt</code>. <strong>Byte</strong> là đơn vị dữ liệu gồm 8 bit; bit là một giá trị 0 hoặc 1. Chữ, ảnh và chương trình đều được biểu diễn bằng byte. Với văn bản tiếng Việt, một ký tự có thể cần nhiều byte, nên số byte không đồng nghĩa số ký tự.</p>
+<p><strong>Luồng dữ liệu (stream)</strong> là dữ liệu được đọc hoặc ghi theo trình tự. Khi <code>cat input.txt</code> đọc file rồi ghi ra màn hình, nó chuyển byte từ một nguồn sang một đích. <code>cat</code> là công cụ đọc các file và nối nội dung của chúng ra đầu ra; nó không cần hiểu <code>alpha</code> có nghĩa gì. Nếu không có tên file, <code>cat</code> thường đọc từ đầu vào chuẩn, được giải thích ở mục 2.</p>
+<pre><code class="language-bash">printf 'alpha\nbeta\nalpha\n' &gt; input.txt
+wc -c input.txt
+wc -l input.txt
+</code></pre>
+<p><code>printf</code> tạo văn bản theo mẫu; <code>\n</code> trong mẫu này tạo ký tự xuống dòng. <code>wc</code> đếm dữ liệu: <code>-c</code> đếm byte, <code>-l</code> đếm ký tự xuống dòng. <strong>Minh họa:</strong> file này có 17 byte và 3 ký tự xuống dòng. Một dòng cuối không kết thúc bằng xuống dòng sẽ không được <code>wc -l</code> tính thêm; công cụ này không phải phép đếm mọi “dòng nhìn thấy” trong trình soạn thảo.</p>
+<h3>1.2. Ai hiểu dấu <code>&gt;</code>: chương trình hay shell?</h3>
+<p><strong>Shell</strong> là bộ diễn giải lệnh: nhận câu lệnh, hiểu dấu nháy và các toán tử như <code>&gt;</code>, chuẩn bị đầu vào/đầu ra rồi thực hiện lệnh. Bash là một loại shell. <strong>Terminal</strong> là giao diện nhận bàn phím và hiển thị chữ; terminal và shell là hai thành phần khác nhau. Trong phiên tương tác thông thường, terminal đưa những gì bạn gõ cho shell xử lý.</p>
+<p><strong>Process (tiến trình)</strong> là một chương trình đang được thực thi, có tài nguyên và trạng thái riêng. Chạy công cụ <code>cat</code> thường tạo một tiến trình <code>cat</code>. Một số lệnh như <code>printf</code> được Bash thực hiện ngay bên trong shell, nên không phải mỗi lệnh đều tạo tiến trình mới.</p>
+<p><strong>Kernel (nhân hệ điều hành)</strong> là phần lõi quản lý tài nguyên và thực hiện việc truy cập file, thiết bị, bộ nhớ cho chương trình. Chương trình yêu cầu kernel đọc/ghi qua <strong>system call (lời gọi hệ thống)</strong>, tức giao diện yêu cầu dịch vụ của kernel, ví dụ <code>read()</code> và <code>write()</code>.</p>
+<p>Với <code>cat input.txt &gt; output.txt</code>, Bash hiểu <code>&gt;</code> và chuẩn bị nơi ghi; <code>cat</code> nhận tên <code>input.txt</code>, đọc nội dung rồi ghi qua đường đầu ra đã được chuẩn bị. Kernel thực hiện thao tác mở, đọc và ghi bên dưới. Kiểm tra shell hiện tại bằng <code>printf '%s\n' &quot;$BASH_VERSION&quot;</code>: trong Bash, biến này chứa phiên bản Bash đang chạy. Dấu <code>$</code> yêu cầu shell lấy giá trị biến; dấu nháy kép giữ giá trị thành một đối số. Biến <code>$SHELL</code> thường phản ánh shell đăng nhập được cấu hình, không đủ để kết luận shell hiện tại.</p>
+<h3>1.3. “File descriptor” có phải tên file không?</h3>
+<p><strong>File descriptor (FD, số mô tả file)</strong> là một số nhỏ mà tiến trình dùng để tham chiếu một tài nguyên đang mở. Nó giống số hiệu của một cửa đọc/ghi: chương trình dùng số đó thay vì tra lại tên đường dẫn mỗi lần. FD có thể tham chiếu file thông thường, terminal hoặc đường truyền giữa các tiến trình; không phải mọi FD đều tương ứng một file lưu trên đĩa.</p>
+<p><strong>Đường dẫn</strong> như <code>./input.txt</code> giúp tìm file: <code>.</code> là thư mục hiện tại. Khi mở thành công, kernel cấp FD; chương trình đọc qua FD ấy. Việc đổi tên file sau đó không tự làm FD đang mở mất hiệu lực. FD chỉ có ý nghĩa trong tiến trình sở hữu nó; FD 3 của hai tiến trình không nhất thiết trỏ cùng tài nguyên. Đây là mô hình được mô tả trong <a href="https://man7.org/linux/man-pages/man2/open.2.html">Linux man-pages: open(2)</a>.</p>
+<h2>2. Vì sao một chương trình thường có ba đường dữ liệu chuẩn?</h2>
+<p><strong>Đầu vào chuẩn (stdin)</strong> là nguồn chương trình có thể đọc khi không dùng một nguồn riêng. <strong>Đầu ra chuẩn (stdout)</strong> là nơi chương trình ghi kết quả. <strong>Đầu ra lỗi chuẩn (stderr)</strong> là nơi ghi thông báo chẩn đoán, cảnh báo hoặc lỗi. Theo quy ước, chúng dùng FD 0, 1 và 2.</p>
+<p>Bảng sau mô tả một phiên chạy lệnh tương tác thông thường, trước khi đổi hướng:</p>
+<table>
+<thead>
+<tr>
+<th>FD</th>
+<th>Tên</th>
+<th>Vai trò</th>
+<th>Đích/nguồn thường gặp</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>stdin</td>
+<td>Đọc dữ liệu đầu vào</td>
+<td>Terminal, thường nhận dữ liệu bạn gõ</td>
+</tr>
+<tr>
+<td>1</td>
+<td>stdout</td>
+<td>Ghi kết quả để người hoặc công cụ khác dùng</td>
+<td>Terminal</td>
+</tr>
+<tr>
+<td>2</td>
+<td>stderr</td>
+<td>Ghi chẩn đoán để kiểm tra quá trình chạy</td>
+<td>Terminal</td>
+</tr>
+</tbody>
+</table>
+<p>Hai đầu ra cùng hiện trên màn hình nên dễ bị tưởng là một. Tách chúng giúp báo cáo chỉ chứa dữ liệu, còn lỗi đi vào file riêng. Đây là quy ước của công cụ: chương trình vẫn có thể ghi thông báo sai kênh hoặc tự mở file riêng. Không phải mọi chương trình đều đọc stdin hay dùng đủ ba FD.</p>
+<p>Để quan sát trên Linux:</p>
+<pre><code class="language-bash">ls -l /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2
+</code></pre>
+<p><code>$$</code> là mã số tiến trình của Bash; <code>/proc</code> là cây thông tin do kernel cung cấp về hệ thống đang chạy. <code>ls -l</code> hiển thị chi tiết, trong đó mũi tên cho thấy tài nguyên được tham chiếu. Nếu hiện <code>/dev/pts/...</code>, đó thường là terminal giả lập; <code>pipe:[...]</code> biểu thị pipe. Bạn đang xem FD của shell, không phải của mọi chương trình. <code>/proc</code> có thể bị hạn chế trong một số môi trường; cách xem này không phải yêu cầu để làm các lab cơ bản.</p>
+<h2>3. Redirect thay đổi nguồn hoặc đích như thế nào?</h2>
+<p><strong>Redirect (chuyển hướng)</strong> là thao tác shell đổi nguồn đọc hoặc đích ghi của một FD. Ví dụ <code>cat &lt; input.txt &gt; output.txt</code> nối stdin với file nguồn và stdout với file đích. Nó không “chuyển file vào chương trình” theo nghĩa gửi tên file; nó mở tài nguyên rồi thiết lập đường đọc/ghi.</p>
+<p>Bảng là bản đồ nhanh; phần sau sẽ giải thích từng cơ chế:</p>
+<table>
+<thead>
+<tr>
+<th>Cú pháp</th>
+<th>Điều xảy ra</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cmd &lt; input.txt</code></td>
+<td>FD 0 đọc từ file</td>
+</tr>
+<tr>
+<td><code>cmd &gt; out.txt</code></td>
+<td>FD 1 ghi vào file; tạo mới hoặc làm rỗng file có sẵn</td>
+</tr>
+<tr>
+<td><code>cmd &gt;&gt; out.txt</code></td>
+<td>FD 1 ghi nối vào cuối file; tạo file nếu chưa có</td>
+</tr>
+<tr>
+<td><code>cmd 2&gt; err.txt</code></td>
+<td>FD 2 ghi vào file lỗi, tạo mới hoặc làm rỗng</td>
+</tr>
+<tr>
+<td><code>cmd 2&gt;&gt; err.txt</code></td>
+<td>FD 2 ghi nối vào file lỗi</td>
+</tr>
+<tr>
+<td><code>cmd &gt; all.txt 2&gt;&amp;1</code></td>
+<td>FD 1 vào file, rồi FD 2 dùng cùng đích với FD 1</td>
+</tr>
+</tbody>
+</table>
+<p><code>cmd</code> là tên thay thế cho một lệnh cụ thể. Không gõ nguyên chữ đó khi thực hành. Trong <code>2&gt;</code>, số 2 phải sát dấu <code>&gt;</code>; <code>cmd 2 &gt; out.txt</code> thường đưa chuỗi <code>2</code> thành đối số của lệnh rồi chuyển stdout.</p>
+<h3>3.1. Vì sao <code>&gt;</code> có thể làm mất dữ liệu trước khi chương trình chạy?</h3>
+<p><strong>Truncate</strong> là cắt ngắn file; với <code>&gt;</code> trên file thông thường đã có, shell thường đưa kích thước về 0 trước khi thực hiện lệnh. <strong>Append</strong> là ghi nối vào cuối, cách <code>&gt;&gt;</code> hoạt động.</p>
+<p>Với <code>cat input.txt &gt; output.txt</code>, trình tự khái niệm là:</p>
+<ol>
+<li>Bash phân tích lệnh và xác định cần đổi FD 1.</li>
+<li>Bash yêu cầu mở <code>output.txt</code> để ghi: nếu chưa có thì tạo, nếu đã có thì làm rỗng theo chế độ mặc định.</li>
+<li>Bash thiết lập stdout của lệnh để ghi vào tài nguyên ấy.</li>
+<li><code>cat</code> đọc <code>input.txt</code>, ghi byte ra stdout; kernel đưa byte vào <code>output.txt</code>.</li>
+</ol>
+<p>Vì bước 2 xảy ra trước bước 4, <strong>không dùng <code>sort input.txt &gt; input.txt</code></strong>. <code>sort</code> là công cụ sắp xếp các dòng văn bản; lúc nó đọc nguồn thì nguồn đã có thể bị làm rỗng. Cùng một file được truy cập qua hai tên khác nhau cũng có thể gây vấn đề tương tự.</p>
+<p>Nếu không mở được file đích, chẳng hạn thư mục cha không tồn tại, chuyển hướng thất bại và lệnh đó không được thực hiện. Tuy nhiên các chuyển hướng trước đó trong cùng câu lệnh có thể đã tạo hoặc làm rỗng file: thất bại không có nghĩa mọi tác động trước đó được hoàn tác. Cơ chế và thứ tự xử lý được quy định trong <a href="https://www.gnu.org/software/bash/manual/html_node/Redirections.html">Bash: Redirections</a>.</p>
+<h3>3.2. <code>&lt; input.txt</code> khác <code>input.txt</code> ở điểm nào?</h3>
+<pre><code class="language-bash">cat input.txt
+cat &lt; input.txt
+wc -l input.txt
+wc -l &lt; input.txt
+</code></pre>
+<p>Hai lệnh <code>cat</code> cho cùng nội dung trong ví dụ này, nhưng khác trách nhiệm: lệnh thứ nhất để <code>cat</code> mở file theo đối số; lệnh thứ hai để shell mở file làm stdin và <code>cat</code> đọc stdin. <strong>Minh họa:</strong> <code>wc -l input.txt</code> in <code>3 input.txt</code>, còn <code>wc -l &lt; input.txt</code> thường chỉ in <code>3</code>, có thể kèm khoảng trắng căn lề. <code>wc</code> không nhận đối số tên file trong trường hợp thứ hai.</p>
+<p>Giới hạn: <code>&lt;</code> không buộc một chương trình đọc stdin nếu chương trình ấy không sử dụng nó. Nếu chạy <code>cat</code> không có đối số và không chuyển hướng trong terminal, nó chờ bạn nhập. Với chế độ terminal thông thường, <code>Ctrl+D</code> ở đầu dòng báo hết dữ liệu nhập; đây không phải một dòng chữ được thêm vào file.</p>
+<h3>3.3. Tại sao thứ tự <code>2&gt;&amp;1</code> quan trọng?</h3>
+<p><code>2&gt;&amp;1</code> nghĩa là <strong>cho FD 2 tham chiếu đích hiện tại của FD 1</strong>, không phải tạo file tên <code>1</code>, cũng không phải làm FD 2 luôn chạy theo mọi thay đổi tương lai của FD 1.</p>
+<p>Giả sử stdout ban đầu đang đi ra terminal:</p>
+<pre><code class="language-text">&gt; all.txt 2&gt;&amp;1                 2&gt;&amp;1 &gt; out.txt
+
+1. FD 1 -&gt; all.txt             1. FD 2 -&gt; terminal (đích cũ của FD 1)
+2. FD 2 -&gt; cùng đích FD 1      2. FD 1 -&gt; out.txt
+
+Kết quả: cả hai vào file       Kết quả: chỉ stdout vào file
+</code></pre>
+<p>Đọc mỗi cột từ trên xuống: shell áp dụng từng chuyển hướng từ trái sang phải. Bạn có thể kiểm tra bằng nhóm lệnh <code>{ ...; }</code>, cách gom nhiều lệnh để áp dụng một chuyển hướng chung; cần khoảng trắng sau <code>{</code> và dấu <code>;</code> trước <code>}</code>:</p>
+<pre><code class="language-bash">{ printf 'DATA\n'; printf 'ERROR\n' &gt;&amp;2; } &gt; all.txt 2&gt;&amp;1
+{ printf 'DATA\n'; printf 'ERROR\n' &gt;&amp;2; } 2&gt;&amp;1 &gt; out.txt
+cat all.txt
+cat out.txt
+</code></pre>
+<p><code>&gt;&amp;2</code> cho stdout của riêng lệnh <code>printf</code> đó dùng đích stderr, để chủ động tạo một thông báo trên kênh lỗi. <strong>Minh họa:</strong> dòng <code>ERROR</code> của nhóm thứ hai hiện ở terminal; <code>all.txt</code> có cả hai dòng, <code>out.txt</code> chỉ có <code>DATA</code>. Giả định stdout ban đầu là terminal; nếu shell đang được chạy trong một chuỗi lệnh khác, “đích cũ” có thể là pipe hoặc file.</p>
+<p>Gộp hai luồng hữu ích khi giữ nhật ký chung, nhưng mất khả năng phân biệt kênh của từng byte. Với nhiều tiến trình hoặc cơ chế giữ dữ liệu tạm trước khi ghi, thứ tự dòng trong nhật ký cũng không nhất thiết phản ánh chính xác thứ tự sự kiện thực tế.</p>
+<h2>4. Pipe giúp các công cụ phối hợp ra sao?</h2>
+<p><strong>Pipe (ống dẫn)</strong> là kênh do kernel quản lý để tiến trình ghi dữ liệu và tiến trình khác đọc dữ liệu. <strong>Pipeline</strong> là chuỗi lệnh nối bằng <code>|</code>. Với <code>a | b</code>, shell nối stdout của <code>a</code> vào stdin của <code>b</code>; stderr của <code>a</code> vẫn đi theo đích riêng. Pipe vận chuyển byte, không tự biết dòng nào là tên người, lỗi hay bản ghi.</p>
+<p>Tình huống xuyên suốt của bài dùng:</p>
+<pre><code class="language-bash">sort input.txt | uniq -c | tee counts.txt
+</code></pre>
+<p><code>uniq</code> gộp những dòng <strong>giống nhau nằm liền nhau</strong>; <code>-c</code> thêm số lần lặp. Vì hai dòng <code>alpha</code> ban đầu không liền nhau, cần <code>sort</code> đưa chúng cạnh nhau. <code>tee</code> đọc stdin, ghi cùng dữ liệu ra stdout và vào file được chỉ định, giúp vừa xem vừa lưu; mặc định nó làm rỗng file đích có sẵn, <code>tee -a</code> ghi nối.</p>
+<pre><code class="language-text">input.txt -&gt; sort -&gt; pipe -&gt; uniq -c -&gt; pipe -&gt; tee -&gt; stdout (terminal)
+                                                    |
+                                                    +-&gt; counts.txt
+
+stderr của từng công cụ ---------------------------&gt; terminal (mặc định)
+</code></pre>
+<p>Đọc mũi tên từ trái sang phải: <code>sort</code> đọc file, pipe thứ nhất mang các dòng đã sắp xếp, <code>uniq</code> đếm từng nhóm, pipe thứ hai mang báo cáo, <code>tee</code> nhân dữ liệu sang hai đích. Mũi tên stderr riêng cho thấy lỗi không tự trở thành dữ liệu đầu vào của công cụ kế tiếp.</p>
+<p><strong>Minh họa</strong>, khoảng trắng căn lề có thể khác:</p>
+<pre><code class="language-text">      2 alpha
+      1 beta
+</code></pre>
+<p>Tự kiểm tra bằng <code>cat counts.txt</code> và so sánh với dữ liệu nguồn. <code>uniq -c input.txt</code> sẽ cho ba nhóm có số đếm 1 vì nó không tìm mọi bản sao ở bất kỳ vị trí nào. Thứ tự sắp xếp còn phụ thuộc <strong>locale</strong>, tức thiết lập ngôn ngữ và quy tắc so sánh ký tự; dùng <code>LC_ALL=C sort input.txt</code> khi cần quy tắc so sánh của môi trường C ổn định cho ví dụ. <code>LC_ALL=C</code> trước lệnh chỉ đặt môi trường cho lệnh ấy.</p>
+<h3>4.1. Có phải lệnh đầu chạy xong thì lệnh sau mới chạy?</h3>
+<p>Các thành phần thường chạy đồng thời và trao đổi dữ liệu khi có thể. <strong>Buffer (bộ đệm)</strong> là vùng giữ dữ liệu tạm; pipe có dung lượng hữu hạn. Nếu bên đọc chậm và pipe đầy, bên ghi có thể phải chờ. Một công cụ cũng có thể giữ dữ liệu trong bộ đệm riêng. Chẳng hạn <code>sort</code> thường cần đọc hết đầu vào để xác định thứ tự trước khi xuất toàn bộ kết quả. Vì vậy có pipe không đồng nghĩa kết quả luôn xuất ngay lập tức.</p>
+<p><strong>EOF (end of file, hết dữ liệu)</strong> là trạng thái bên đọc nhận được khi không còn byte và mọi đầu ghi pipe đã đóng; nó không phải ký tự đặc biệt chèn vào stream. Nếu một tiến trình còn giữ đầu ghi mở, bên đọc có thể tiếp tục chờ. Đây là một nguyên nhân pipeline có vẻ “treo”. Các quy tắc bộ đệm, EOF và đầu đọc/ghi được mô tả trong <a href="https://man7.org/linux/man-pages/man7/pipe.7.html">Linux man-pages: pipe(7)</a>.</p>
+<h3>4.2. Nếu vừa dùng pipe vừa redirect thì sao?</h3>
+<pre><code class="language-bash">printf 'alpha\n' &gt; diverted.txt | wc -l
+</code></pre>
+<p>Shell thiết lập pipe trước, rồi chuyển hướng riêng của lệnh có thể thay đích stdout. Trong ví dụ, stdout của <code>printf</code> đi vào <code>diverted.txt</code>, nên <code>wc</code> đọc pipe không có dữ liệu và đếm 0. Tự kiểm tra bằng <code>cat diverted.txt</code>: dòng <code>alpha</code> nằm ở đó.</p>
+<p>Muốn đưa cả lỗi vào pipe, có thể dùng <code>a 2&gt;&amp;1 | b</code>; Bash còn có cú pháp <code>a |&amp; b</code>. Chỉ gộp khi công cụ sau thực sự phải xử lý cả chẩn đoán, nếu không các dòng lỗi sẽ làm sai báo cáo. <code>|&amp;</code> là cú pháp Bash, không nên mặc định mọi shell trên thiết bị nhúng đều hỗ trợ. Xem <a href="https://www.gnu.org/software/bash/manual/html_node/Pipelines.html">Bash: Pipelines</a>.</p>
+<h2>5. Có dữ liệu đầu ra rồi, vì sao vẫn phải kiểm tra kết thúc?</h2>
+<p><strong>Exit status (trạng thái kết thúc, thường gọi exit code)</strong> là số mà shell nhận sau khi lệnh hoàn tất: 0 thường là thành công, khác 0 báo một trạng thái khác theo quy ước công cụ. Nó tách biệt với văn bản trên stdout/stderr. Một chương trình có thể xuất một phần dữ liệu rồi thất bại; một công cụ có thể trả khác 0 để báo không tìm thấy dữ liệu dù không có lỗi hệ thống.</p>
+<p><code>$?</code> chứa trạng thái của lệnh hoặc pipeline vừa chạy. Phải lưu ngay vì lệnh tiếp theo thay giá trị này:</p>
+<pre><code class="language-bash">cat input.txt missing.txt &gt; output.txt 2&gt; error.txt
+result=$?
+printf 'exit=%s\n' &quot;$result&quot;
+</code></pre>
+<p><code>result=$?</code> tạo biến giữ kết quả, không có khoảng trắng quanh <code>=</code>. <code>%s</code> yêu cầu <code>printf</code> chèn giá trị chuỗi ở đối số sau. <strong>Minh họa:</strong> <code>cat</code> đọc được file thứ nhất, ghi ba dòng vào <code>output.txt</code>, nhưng không mở được <code>missing.txt</code>, ghi lỗi vào <code>error.txt</code> và trả khác 0. Như vậy file kết quả không rỗng vẫn chưa chứng minh mọi nguồn đã được xử lý.</p>
+<h3>5.1. Trạng thái pipeline đại diện cho lệnh nào?</h3>
+<p>Trong Bash, mặc định trạng thái pipeline là của lệnh cuối. <code>false</code> là lệnh cố ý trả thất bại, <code>true</code> cố ý trả thành công:</p>
+<pre><code class="language-bash">( set +o pipefail; false | true; printf 'default=%s\n' &quot;$?&quot; )
+( set -o pipefail; false | true; printf 'pipefail=%s\n' &quot;$?&quot; )
+</code></pre>
+<p><strong>Subshell</strong> là môi trường shell con dùng để chạy nhóm lệnh trong <code>(...)</code>; đổi tùy chọn bên trong không đổi shell làm việc bên ngoài. <code>set +o pipefail</code> tắt và <code>set -o pipefail</code> bật tùy chọn kiểm tra lỗi pipeline. <strong>Minh họa:</strong> dòng đầu là <code>default=0</code>, dòng sau là <code>pipefail=1</code>.</p>
+<p>Khi bật <code>pipefail</code>, Bash trả trạng thái khác 0 của <strong>lệnh ngoài cùng bên phải có trạng thái khác 0</strong>; nếu tất cả thành công thì trả 0. Đây không phải tổng lỗi hay luôn là lỗi xảy ra đầu tiên. Để xem từng thành phần, Bash cung cấp mảng <code>PIPESTATUS</code>, tức danh sách trạng thái theo thứ tự lệnh:</p>
+<pre><code class="language-bash">false | true
+statuses=( &quot;${PIPESTATUS[@]}&quot; )
+printf 'left=%s right=%s\n' &quot;${statuses[0]}&quot; &quot;${statuses[1]}&quot;
+</code></pre>
+<p><code>${PIPESTATUS[@]}</code> lấy mọi phần tử; chỉ số bắt đầu từ 0. Phải sao chép ngay: kể cả một lệnh gán biến khác cũng làm mất danh sách trước đó. <strong>Minh họa:</strong> <code>left=1 right=0</code>. <code>PIPESTATUS</code> là đặc tính Bash, không mặc định có trong <code>/bin/sh</code>.</p>
+<h3>5.2. <code>pipefail</code> báo lỗi có luôn nghĩa là dữ liệu cần dùng bị sai?</h3>
+<p><strong>Signal (tín hiệu)</strong> là thông báo mà hệ điều hành gửi cho tiến trình để báo sự kiện hoặc yêu cầu thay đổi hoạt động. <strong>SIGPIPE</strong> là tín hiệu thường phát sinh khi chương trình ghi vào pipe không còn đầu đọc. Ví dụ <code>head -n 1</code> là công cụ chỉ đọc/in một dòng đầu rồi kết thúc:</p>
+<pre><code class="language-bash">( set -o pipefail; yes alpha | head -n 1; printf 'status=%s\n' &quot;$?&quot; )
+</code></pre>
+<p><code>yes alpha</code> liên tục sinh dòng <code>alpha</code>. <code>head</code> lấy đủ một dòng và đóng đầu đọc; bên ghi có thể nhận SIGPIPE. Trên Linux/Bash thông thường, trạng thái minh họa là 141, tương ứng cách Bash báo 128 cộng số tín hiệu 13. Không dùng con số này làm quy tắc cho mọi hệ điều hành hay mọi chương trình: chương trình có thể xử lý tín hiệu theo cách khác.</p>
+<p>Trường hợp này công cụ cuối đã lấy đúng dữ liệu mong muốn. Cần xét mục đích pipeline và trạng thái từng lệnh thay vì coi mọi trạng thái khác 0 là cùng một lỗi. Ngược lại, trong pipeline tạo báo cáo đầy đủ, lỗi đọc nguồn hoặc ghi file cần được xử lý trước khi chấp nhận báo cáo. <code>pipefail</code> giúp phát hiện, không tự hoàn tác file đã ghi hoặc tự sửa lỗi.</p>
+<h2>6. Sao chép, đổi tên và xóa: điều gì thay đổi bên dưới?</h2>
+<h3>6.1. Vì sao phải phân biệt tên file với dữ liệu file?</h3>
+<p><strong>Filesystem (hệ thống tệp)</strong> là cách hệ điều hành tổ chức và quản lý file, thư mục và vùng lưu dữ liệu, chẳng hạn ext4. Thư mục chứa các mục liên kết tên với đối tượng file. <strong>Inode</strong> là cấu trúc ghi thông tin quản lý một đối tượng file trên các filesystem kiểu Unix: loại file, kích thước, quyền, chủ sở hữu và thông tin dẫn tới dữ liệu; tên nằm trong mục thư mục, không phải là chính inode.</p>
+<p><strong>Metadata (dữ liệu mô tả)</strong> là thông tin về file, khác với nội dung file: ví dụ kích thước, thời gian sửa, chủ sở hữu. <strong>Permission (quyền truy cập)</strong> quy định ai được đọc, ghi hoặc thực thi. File văn bản cần quyền đọc để <code>cat</code> đọc; tạo file cần quyền phù hợp trên thư mục chứa nó. <code>ls -l input.txt</code> cho thấy quyền và chủ sở hữu, <code>stat input.txt</code> cho thấy thêm kích thước, inode và số liên kết. Các lệnh này mô tả trạng thái tại thời điểm chạy, không chứng minh mọi thao tác trong tương lai sẽ được cho phép.</p>
+<p><strong>Hard link (liên kết cứng)</strong> là thêm một tên cùng tham chiếu một inode. Hai tên ấy không phải hai bản sao độc lập. Với một file mới, mô hình đơn giản là:</p>
+<pre><code class="language-text">Thư mục: input.txt -----&gt; inode -----&gt; nội dung alpha/beta/alpha
+Tiến trình: FD đang mở -&gt; tham chiếu mở tới đối tượng file ấy
+</code></pre>
+<p>Mũi tên tên file là đường tìm kiếm từ thư mục; mũi tên FD là đường tiếp tục truy cập sau khi đã mở. Bởi vậy thay tên và đóng FD là hai thao tác khác nhau. Số inode chỉ cần so sánh trong cùng filesystem; cùng số trên hai filesystem không chứng minh cùng file.</p>
+<h3>6.2. <code>cp</code> tạo bản sao như thế nào, giữ lại gì?</h3>
+<pre><code class="language-bash">cp -- input.txt copied.txt
+printf 'gamma\n' &gt;&gt; copied.txt
+cat input.txt
+cat copied.txt
+</code></pre>
+<p><code>cp</code> sao chép; <code>--</code> kết thúc phần tùy chọn để tên bắt đầu bằng <code>-</code> không bị hiểu là tùy chọn. Khi đích chưa tồn tại, ví dụ này tạo một file riêng; sửa bản sao không đổi nội dung nguồn. Tự kiểm tra: nguồn vẫn ba dòng, bản sao có thêm <code>gamma</code>. Nếu đích đã là thư mục, <code>cp input.txt thư-mục</code> thường tạo file cùng tên bên trong; luôn xác định rõ đích trước khi chạy.</p>
+<p><code>cp -a -- thu-muc-nguon thu-muc-dich</code> dùng chế độ lưu trữ của GNU: sao chép cả cây thư mục và cố giữ nhiều metadata, cùng quan hệ liên kết. <strong>Symbolic link (liên kết tượng trưng)</strong> là đối tượng chứa đường dẫn tới một tên khác; khác hard link, nó có thể trỏ tới tên không tồn tại. <code>cp -a</code> thường sao chép liên kết tượng trưng dưới dạng liên kết thay vì lấy nội dung đích.</p>
+<p>Nhưng “cố giữ” có giới hạn: người dùng thường không được đặt chủ sở hữu tùy ý; filesystem đích có thể không biểu diễn được mọi thuộc tính. GNU <code>cp -a</code> còn có thể bỏ qua một số thất bại giữ thuộc tính mở rộng mà không báo lỗi tương ứng. <strong>Thuộc tính mở rộng</strong> là các cặp tên/giá trị bổ sung gắn với file, có thể chứa thông tin bảo mật. Khi chúng quan trọng, cần kiểm tra riêng bằng công cụ phù hợp và đọc tài liệu môi trường. Không coi trạng thái 0 là chứng minh mọi metadata giống hoàn toàn.</p>
+<p>Đọc chi tiết trong <a href="https://www.gnu.org/software/coreutils/manual/html_node/cp-invocation.html">GNU Coreutils: cp</a>. Bản sao trên cùng ổ không bảo vệ khỏi hỏng ổ; nguồn đang bị chương trình khác sửa cũng có thể tạo bản sao không nhất quán. Backup là quy trình giữ bản phục hồi, có lịch sử và kiểm tra khôi phục, không chỉ một lần chạy <code>cp -a</code>.</p>
+<h3>6.3. <code>mv</code> có luôn sao chép toàn bộ dữ liệu không?</h3>
+<pre><code class="language-bash">stat -c 'device=%d inode=%i name=%n' copied.txt
+mv -- copied.txt renamed.txt
+stat -c 'device=%d inode=%i name=%n' renamed.txt
+</code></pre>
+<p><code>mv</code> chuyển hoặc đổi tên. <code>stat -c</code> của GNU in các trường đã chọn: <code>%d</code> là số nhận diện thiết bị/filesystem, <code>%i</code> là số inode, <code>%n</code> là tên. Với file thông thường trên filesystem cục bộ trong cùng thư mục lab, bạn thường thấy device và inode giữ nguyên, tên đổi. Đây là dấu hiệu đổi mục thư mục thay vì tạo bản sao nội dung mới.</p>
+<p>Đổi tên thường dùng thao tác kernel <code>rename()</code>. Khi thay một tên đích có sẵn thành công, việc thay tên có tính <strong>atomic (nguyên tử)</strong>: tiến trình khác mở tên đích không thấy một giai đoạn tên đích bị bỏ trống giữa hai trạng thái. Điều này không biến cả một chuỗi nhiều lệnh thành một giao dịch duy nhất, và tiến trình đã mở bản cũ vẫn có thể đọc bản cũ.</p>
+<p>Khi đích thuộc filesystem khác, GNU <code>mv</code> thường phải sao chép rồi xóa nguồn sau khi sao chép thành công, nên thời gian và khả năng thất bại khác hẳn. Hai thư mục khác tên chưa đủ chứng minh khác filesystem; ngược lại, đích nằm dưới cùng cây <code>/</code> vẫn có thể thuộc nơi lưu khác.</p>
+<p><strong>Mount (gắn hệ thống tệp)</strong> là đưa nội dung một filesystem vào cây thư mục tại <strong>mount point (điểm gắn)</strong>, tức thư mục làm vị trí truy cập, ví dụ filesystem USB xuất hiện dưới <code>/media/usb</code>. Đó là lý do cây thư mục có thể nối nhiều filesystem. Nếu có công cụ <code>findmnt</code>, dùng <code>findmnt -T .</code> để xem filesystem chứa thư mục hiện tại; đây là đọc thông tin, không thực hiện mount. Trong môi trường có lớp lưu trữ đặc biệt, cơ chế có thể phức tạp hơn ví dụ file cục bộ.</p>
+<p>Tham khảo <a href="https://www.gnu.org/software/coreutils/manual/html_node/mv-invocation.html">GNU Coreutils: mv</a> và <a href="https://man7.org/linux/man-pages/man2/rename.2.html">Linux man-pages: rename(2)</a>.</p>
+<h3>6.4. Đổi tên nguyên tử có bảo đảm chịu được mất điện không?</h3>
+<p>Không. <strong>Durability (độ bền của dữ liệu)</strong> là khả năng thay đổi vẫn tồn tại sau sự cố hoặc mất điện; khác với atomic là cách thay đổi được nhìn thấy khi hệ thống đang chạy. Dữ liệu có thể còn ở bộ nhớ đệm, chưa được thiết bị lưu bền vững.</p>
+<p>Ứng dụng cần cập nhật bền vững thường phải ghi file mới, yêu cầu đồng bộ bằng <code>fsync()</code>, đổi tên, rồi đồng bộ thư mục chứa tên, đồng thời kiểm tra lỗi ở từng bước. <code>fsync()</code> là lời gọi yêu cầu đưa các thay đổi của một đối tượng mở xuống nơi lưu trữ; đồng bộ file không tự bảo đảm mục tên trong thư mục đã xuống đĩa. Bài này chỉ dùng mẫu file tạm để tránh làm rỗng nguồn, không tuyên bố mẫu đó chịu được mất điện. Xem <a href="https://man7.org/linux/man-pages/man2/fsync.2.html">Linux man-pages: fsync(2)</a>.</p>
+<h3>6.5. Vì sao <code>rm</code> rồi mà dữ liệu còn có thể được đọc?</h3>
+<p><code>rm</code> gỡ tên file khỏi thư mục. Khi đó không mở lại được qua tên vừa xóa. Nhưng nếu còn hard link khác hoặc còn tham chiếu đang mở, đối tượng vẫn có thể tồn tại. Với mô hình file thông thường, khi tên cuối và tham chiếu mở cuối được giải phóng, vùng lưu có thể được tái sử dụng. Xem <a href="https://man7.org/linux/man-pages/man2/unlink.2.html">Linux man-pages: unlink(2)</a>.</p>
+<p>Điều này giải thích một phần vì sao <code>df</code> và <code>du</code> có thể lệch: <code>df</code> báo sử dụng dung lượng ở mức filesystem, <code>du</code> tính dung lượng theo các file tìm được qua cây thư mục. File không còn tên nhưng vẫn mở có thể chiếm dung lượng mà <code>du</code> không thấy. Hai công cụ còn có nguyên nhân chênh lệch khác; sẽ học kỹ ở bài 39.</p>
+<p><code>rm</code> không chuyển file vào thùng rác của giao diện đồ họa, cũng không bảo đảm ghi đè byte để xóa an toàn khỏi thiết bị. Quyền xóa thường phụ thuộc thư mục chứa tên, không đơn giản là file có cho ghi nội dung hay không. Khi gặp lỗi, kiểm tra quyền thư mục và các cơ chế bảo vệ khác; không vội thêm <code>sudo</code>.</p>
+<h2>7. Lab: tạo báo cáo, kiểm tra lỗi và thay file đúng trình tự</h2>
+<h3>7.1. Chuẩn bị môi trường riêng</h3>
+<p>Chạy các bước trong cùng một phiên Bash tương tác thông thường, không bật <code>set -e</code> (tùy chọn có thể làm shell kết thúc ở một số lệnh thất bại). Lab cố ý tạo lỗi để quan sát. Không cần quyền quản trị; tất cả file thay đổi nằm trong thư mục lab mới.</p>
+<pre><code class="language-bash">printf 'Bash=%s\n' &quot;$BASH_VERSION&quot;
+command -v cat sort uniq tee wc cp mv rm stat mktemp
+mkdir -p &quot;$HOME/linux-lab/streams&quot;
+lab_dir=$(mktemp -d &quot;$HOME/linux-lab/streams/run.XXXXXX&quot;)
+cd &quot;$lab_dir&quot;
+pwd
+printf 'alpha\nbeta\nalpha\n' &gt; input.txt
+</code></pre>
+<p><code>command -v</code> tìm lệnh mà shell sẽ dùng, giúp biết công cụ có sẵn; không chứng minh phiên bản GNU hoặc mọi tùy chọn được hỗ trợ. Có thể kiểm tra bằng <code>bash --version</code>, <code>cp --version</code>, <code>stat --version</code>. Nếu không phải GNU, tra trợ giúp công cụ trước khi dùng các tùy chọn GNU trong bài.</p>
+<p><code>mkdir -p</code> tạo cả các thư mục cha còn thiếu. <code>$HOME</code> là thư mục cá nhân; bài chỉ đọc biến này, không đổi giá trị. <code>mktemp -d</code> tạo thư mục riêng với phần <code>XXXXXX</code> được thay bằng chuỗi duy nhất. <code>$(...)</code> lấy đầu ra lệnh làm giá trị biến <code>lab_dir</code>. Chỉ tiếp tục khi <code>mktemp</code> và <code>cd</code> thành công; <code>pwd</code> phải hiện đường dẫn có phần <code>linux-lab/streams/run.…</code>. Thư mục mới tránh trùng <code>missing.txt</code> và tránh ghi đè kết quả cũ.</p>
+<h3>7.2. Tách kết quả khỏi lỗi và lưu status ngay</h3>
+<pre><code class="language-bash">cat input.txt missing.txt &gt; output.txt 2&gt; error.txt
+result=$?
+printf 'exit=%s\n' &quot;$result&quot;
+cat output.txt
+cat error.txt
+wc -l input.txt output.txt
+</code></pre>
+<p>Đọc kết quả theo thứ tự:</p>
+<ol>
+<li><code>exit</code> phải khác 0 vì <code>missing.txt</code> không tồn tại trong thư mục mới; không cần phụ thuộc chính xác số lỗi.</li>
+<li><code>output.txt</code> có ba dòng hợp lệ từ <code>input.txt</code>.</li>
+<li><code>error.txt</code> có chẩn đoán nhắc tới <code>missing.txt</code>; tiếng Anh thường là <code>No such file or directory</code>, nhưng ngôn ngữ phụ thuộc môi trường.</li>
+<li><code>wc -l</code> cho mỗi file 3 ký tự xuống dòng và một dòng tổng 6. Tổng này chỉ là phép cộng đếm, không chứng minh <code>cat</code> thành công.</li>
+</ol>
+<p>Nếu <code>output.txt</code> rỗng, kiểm tra <code>cat input.txt</code>, <code>pwd</code> và nội dung <code>error.txt</code>. Nếu không tạo được file lỗi hoặc đầu ra, lỗi có thể đến từ shell trước khi <code>cat</code> chạy; thông báo ấy không nhất thiết nằm trong file bạn định tạo.</p>
+<h3>7.3. Đếm dữ liệu qua pipeline và xác nhận báo cáo</h3>
+<pre><code class="language-bash">(
+    set -o pipefail
+    LC_ALL=C sort input.txt | uniq -c | tee counts.txt
+    result=$?
+    printf 'pipeline_exit=%s\n' &quot;$result&quot;
+)
+cat counts.txt
+wc -l input.txt
+</code></pre>
+<p>Ở đây <code>pipefail</code> chỉ bật trong subshell. Báo cáo phải có <code>2 alpha</code> và <code>1 beta</code>; tổng số đếm 3 bằng số dòng của nguồn trong ví dụ có xuống dòng đầy đủ. <code>pipeline_exit=0</code> cho biết các công cụ báo thành công; vẫn cần xác nhận báo cáo đúng yêu cầu vì mã kết thúc không đánh giá ý nghĩa nghiệp vụ. File <code>counts.txt</code> có hai dòng nhóm, nên số dòng báo cáo không phải tổng số bản ghi nguồn.</p>
+<p>Thử hai lệnh <code>false | true</code> ở mục 5 để giải thích khác biệt default/pipefail. Với pipeline thật, kiểm tra lỗi ở từng công cụ nếu báo cáo thiếu, đặc biệt khi file đích không ghi được.</p>
+<h3>7.4. Quan sát ghi nối và thứ tự chuyển hướng</h3>
+<pre><code class="language-bash">printf 'first\n' &gt; append.txt
+printf 'second\n' &gt;&gt; append.txt
+cat append.txt
+{ printf 'DATA\n'; printf 'ERROR\n' &gt;&amp;2; } &gt; all.txt 2&gt;&amp;1
+{ printf 'DATA\n'; printf 'ERROR\n' &gt;&amp;2; } 2&gt;&amp;1 &gt; out.txt
+cat all.txt
+cat out.txt
+</code></pre>
+<p><code>append.txt</code> phải giữ cả <code>first</code> và <code>second</code>. Chỉ chạy lại dòng có <code>&gt;&gt;</code> sẽ thêm một <code>second</code> nữa; ghi nối không tự loại trùng. Với hai nhóm còn lại, đối chiếu đường đi FD theo sơ đồ mục 3.3. Không suy luận “màn hình không báo lỗi” nghĩa là không có lỗi: có thể stderr đã được lưu sang nơi khác.</p>
+<h3>7.5. Thay nội dung bằng file tạm sau khi xử lý thành công</h3>
+<p>Chỉ dùng mẫu sau với file riêng trong lab, không có chương trình khác đang sửa nó:</p>
+<pre><code class="language-bash">(
+    temp_file=$(mktemp ./input.sorted.XXXXXX) || exit 1
+    if LC_ALL=C sort input.txt &gt; &quot;$temp_file&quot;; then
+        if mv -- &quot;$temp_file&quot; input.txt; then
+            printf 'Da thay input.txt bang ban da sap xep\n'
+        else
+            printf 'Khong thay duoc file; ban tam con o %s\n' &quot;$temp_file&quot; &gt;&amp;2
+            exit 1
+        fi
+    else
+        rm -- &quot;$temp_file&quot;
+        printf 'Sort that bai; giu nguyen input.txt\n' &gt;&amp;2
+        exit 1
+    fi
+)
+cat input.txt
+stat input.txt
+</code></pre>
+<p><code>||</code> chỉ chạy vế sau nếu vế trước thất bại; <code>exit 1</code> kết thúc subshell với trạng thái lỗi. <code>if ...; then ...; else ...; fi</code> chọn nhánh theo trạng thái lệnh. File tạm nằm cùng thư mục để bước đổi tên nằm trong cùng filesystem thông thường. <code>sort</code> chỉ ghi vào file tạm; chỉ khi nó báo thành công mới thay tên đích. Nếu <code>mv</code> thất bại, mẫu giữ file tạm và in vị trí để xem lại.</p>
+<p><strong>Minh họa:</strong> nguồn sau thay là <code>alpha</code>, <code>alpha</code>, <code>beta</code>. Nếu <code>sort</code> lỗi, nguồn cũ còn nguyên và bản tạm được xóa nếu <code>rm</code> thành công. Đây là mẫu tránh tự làm rỗng đầu vào, không phải cơ chế backup hay cập nhật đồng thời an toàn. File mới có inode và metadata của file tạm: <code>mktemp</code> thường tạo quyền chỉ chủ sở hữu đọc/ghi, nên quyền hoặc chủ sở hữu có thể khác nguồn cũ. Không áp dụng nguyên xi cho file cấu hình hệ thống, liên kết hoặc file đang được nhiều bên sửa; mẫu cũng chưa thực hiện đồng bộ bền vững qua mất điện.</p>
+<h3>7.6. Tự chứng minh xóa tên khác với đóng file</h3>
+<p>Đây là bài thử Bash trong subshell, chỉ xóa một file nhỏ do bạn vừa tạo:</p>
+<pre><code class="language-bash">(
+    printf 'du lieu van con\n' &gt; held.txt
+    exec 3&lt; held.txt
+    rm -- held.txt
+    if test -e held.txt; then
+        printf 'Ten van ton tai\n'
+    else
+        printf 'Ten da bi xoa\n'
+    fi
+    cat &lt;&amp;3
+    exec 3&lt;&amp;-
+)
+</code></pre>
+<p><code>exec</code> không kèm tên chương trình ở đây áp dụng chuyển hướng cho shell hiện tại: <code>3&lt;</code> mở file đọc qua FD 3, <code>&lt;&amp;3</code> cho stdin của <code>cat</code> dùng FD ấy, <code>3&lt;&amp;-</code> đóng FD 3. <code>test -e</code> kiểm tra đường dẫn còn tồn tại hay không. <strong>Minh họa:</strong> thấy <code>Ten da bi xoa</code> rồi vẫn thấy <code>du lieu van con</code>. Đây là đọc từ tham chiếu đã mở, không khôi phục tên bằng <code>cat</code>.</p>
+<p>Ví dụ chứng minh cơ chế tham chiếu mở, không chứng minh dung lượng đã giảm một lượng cụ thể: file nhỏ, cách cấp phát và lớp lưu trữ làm phép đo khác nhau. Trên filesystem mạng, xử lý tên đang mở có thể có khác biệt; ưu tiên thử trên filesystem cục bộ thông thường.</p>
+<h3>7.7. Kết quả cần giữ và cách kết thúc lab</h3>
+<p>Giữ <code>input.txt</code>, <code>output.txt</code>, <code>error.txt</code>, <code>counts.txt</code>, kèm giải thích trạng thái của <code>cat</code> và pipeline. Lưu ý sau bước 7.5, <code>input.txt</code> đã sắp xếp còn <code>output.txt</code> là nội dung ở bước 7.2; khác thứ tự không phải tự động là lỗi.</p>
+<p>Dùng <code>printf '%s\n' &quot;$lab_dir&quot;</code> để biết nơi lưu. Có thể giữ thư mục làm bài nộp; không cần xóa để hoàn thành. Khi dọn thủ công, xác nhận <code>pwd</code> và đường dẫn trước, chỉ xóa thư mục lab cụ thể do mình tạo. Không dùng lệnh xóa đệ quy với biến rỗng hoặc đường dẫn chưa kiểm tra.</p>
+<h2>8. Những lỗi thường gặp và cách kiểm tra lại</h2>
+<h3>8.1. Tên file có khoảng trắng hoặc xuống dòng</h3>
+<p>Dấu nháy giữ tên thành một đối số: <code>cp -- &quot;bao cao.txt&quot; &quot;ban sao.txt&quot;</code>. Nhưng chỉ thêm dấu nháy quanh toàn bộ đầu ra <code>ls</code> không biến nó thành danh sách tên đáng tin cậy. Tên file Linux có thể chứa khoảng trắng và ký tự xuống dòng, nên đọc “mỗi dòng là một tên” có thể chia sai.</p>
+<p><strong>NUL</strong> là byte có giá trị 0, khác ký tự chữ <code>0</code>. Nó không được xuất hiện trong tên file Linux, nên có thể dùng làm dấu phân cách rõ ràng. GNU <code>find -print0</code> xuất mỗi đường dẫn kết thúc bằng NUL. <code>find</code> là công cụ duyệt cây thư mục và chọn đối tượng theo điều kiện; <code>xargs</code> biến dữ liệu đầu vào thành các đối số cho lệnh, <code>-0</code> yêu cầu đọc phân cách NUL.</p>
+<p>Ví dụ chỉ đếm byte của từng file <code>.txt</code> dưới thư mục lab:</p>
+<pre><code class="language-bash">find . -type f -name '*.txt' -print0 | xargs -0 -r wc -c --
+</code></pre>
+<p><code>-type f</code> chọn file thông thường; mẫu <code>'*.txt'</code> có dấu nháy để shell không mở rộng trước khi <code>find</code> nhận nó. <code>-r</code> của GNU <code>xargs</code> tránh chạy lệnh khi không có tên. Đường dẫn được truyền nguyên vẹn kể cả có xuống dòng; tuy vậy cách <code>wc</code> in tên ra màn hình vẫn có thể khó đọc, và <code>xargs</code> có thể chia thành nhiều lần chạy nếu danh sách lớn, tạo nhiều dòng tổng.</p>
+<p>Một lựa chọn không cần luồng phân cách tên là <code>find . -type f -name '*.txt' -exec wc -c -- {} +</code>: <code>find</code> đưa các tên trực tiếp làm đối số, <code>{}</code> là vị trí tên được chèn và <code>+</code> yêu cầu gom nhiều tên trong mỗi lần chạy. Cả hai cách không bảo đảm file không bị đổi giữa lúc tìm và lúc xử lý. Tra <a href="https://www.gnu.org/software/findutils/manual/">GNU Findutils manual</a> và trợ giúp phiên bản địa phương; trên BusyBox hãy kiểm tra hỗ trợ <code>-print0</code>, <code>-0</code>, <code>-r</code>.</p>
+<h3>8.2. <code>Permission denied</code> khi dùng redirect</h3>
+<p>Thông báo này nghĩa là thao tác bị từ chối quyền. Với <code>cmd &gt; file</code>, kiểm tra <code>ls -ld .</code> và <code>ls -l file</code> nếu file tồn tại: <code>-d</code> yêu cầu xem bản thân thư mục thay vì liệt kê bên trong. Còn có thể do filesystem chỉ đọc hoặc chính sách bảo mật khác, nên các bit quyền cơ bản không phải toàn bộ lời giải.</p>
+<p>Trong <code>sudo cmd &gt; file</code>, <code>sudo</code> nâng quyền cho <code>cmd</code> theo chính sách cho phép, nhưng shell đang chạy vẫn thực hiện <code>&gt;</code> bằng quyền của nó. Bài lab không cần <code>sudo</code>; hãy giải quyết đường dẫn và quyền trong thư mục cá nhân trước khi học sửa file hệ thống.</p>
+<h3>8.3. Nhầm file không rỗng hoặc stderr có chữ với trạng thái thành công/thất bại</h3>
+<p>File không rỗng có thể là kết quả một phần hoặc dữ liệu cũ khi dùng append. Stderr có thể chứa cảnh báo dù lệnh thành công. Kiểm tra đồng thời: trạng thái kết thúc, chẩn đoán và nội dung có thỏa yêu cầu hay không. Lưu <code>$?</code> ngay sau thao tác quan trọng, không sau <code>cat</code> dùng để xem kết quả.</p>
+<h3>8.4. Nhầm nơi lưu với dữ liệu của pipe</h3>
+<p><code>a | b</code> không tự tạo file bền vững. Muốn giữ kết quả cần <code>&gt;</code> hoặc <code>tee</code>. <code>/dev/null</code> là đích đặc biệt bỏ dữ liệu được ghi vào, ví dụ <code>cmd &gt; /dev/null</code> bỏ stdout nhưng giữ stderr; nó không ghi báo cáo để xem lại và không chứng minh lệnh thành công.</p>
+<h3>8.5. Đưa mọi lỗi vào dữ liệu rồi đếm</h3>
+<p><code>cat input.txt missing.txt 2&gt;&amp;1 | wc -l</code> đếm cả dòng chẩn đoán. Con số có thể lớn hơn số bản ghi đúng; trạng thái mặc định còn là của <code>wc</code>. Giữ stderr riêng và kiểm tra pipeline trước khi dùng số đếm.</p>
+<h2>9. Tự kiểm tra: áp dụng vào tình huống mới</h2>
+<p>Hãy trả lời trước khi xem tiêu chí đối chiếu:</p>
+<ol>
+<li><code>cat a.txt b.txt &gt; report.txt 2&gt; errors.txt</code> tạo báo cáo có dữ liệu nhưng <code>cat</code> trả khác 0. Bạn có nên chấp nhận báo cáo đầy đủ không?</li>
+<li>Với stdout ban đầu ở terminal, <code>cmd 2&gt;&amp;1 &gt; out.txt</code> đưa lỗi đi đâu? Vì sao?</li>
+<li><code>printf 'x\n' &gt; x.txt | wc -l</code> đếm bao nhiêu? Dữ liệu nằm ở đâu?</li>
+<li>Trong Bash, <code>false | true</code> trả gì khi tắt và bật <code>pipefail</code>? Làm sao biết trạng thái từng thành phần?</li>
+<li>Vì sao <code>uniq -c input.txt</code> không nhất thiết đếm mọi lần xuất hiện của cùng một dòng?</li>
+<li>File có quyền chỉ đọc thì có chắc không xóa được tên không? <code>rm</code> có luôn giải phóng dung lượng ngay không?</li>
+<li>Đổi tên thành công trong cùng filesystem chứng minh điều gì và chưa chứng minh điều gì khi mất điện?</li>
+<li>Viết quy trình sắp xếp file mà lỗi ở <code>sort</code> không làm mất nguồn. Quy trình đó có giữ nguyên metadata không?</li>
+</ol>
+<p><strong>Tiêu chí tự đối chiếu:</strong></p>
+<ul>
+<li>Câu 1: nhận ra kết quả một phần; đọc lỗi, xác định nguồn thiếu và yêu cầu báo cáo trước khi chấp nhận.</li>
+<li>Câu 2–3: vẽ đúng đích FD theo thứ tự; stderr đi tới stdout cũ, còn <code>wc</code> nhận pipe rỗng và đếm 0, <code>x</code> nằm trong file.</li>
+<li>Câu 4: mặc định 0, bật <code>pipefail</code> là 1; sao chép <code>PIPESTATUS</code> ngay để thấy <code>[1, 0]</code>.</li>
+<li>Câu 5: <code>uniq</code> chỉ gộp nhóm liền kề; phải chọn cách sắp xếp phù hợp trước nếu muốn đếm toàn bộ.</li>
+<li>Câu 6: quyền thao tác tên phụ thuộc thư mục và cơ chế bảo vệ; hard link hoặc tham chiếu mở có thể giữ file tồn tại.</li>
+<li>Câu 7: tính nguyên tử của đổi tên khác với đồng bộ dữ liệu và tên xuống thiết bị.</li>
+<li>Câu 8: ghi file tạm, kiểm tra xử lý thành công rồi đổi tên; nhận ra metadata của file tạm và giới hạn mất điện/đồng thời.</li>
+</ul>
+<h2>10. Tóm tắt mô hình cần nhớ</h2>
+<p>Shell chuẩn bị đường đọc/ghi; chương trình xử lý byte; kernel thực hiện truy cập tài nguyên. FD 0, 1, 2 là ba đường chuẩn, không phải ba file bắt buộc trên đĩa. Redirect đổi nguồn/đích theo thứ tự, pipe nối stdout sang stdin, còn mã kết thúc là thông tin riêng cần kiểm tra.</p>
+<p>Tên file là một đường tìm tới đối tượng; bản sao, đổi tên và gỡ tên là ba việc khác nhau. Giữ báo cáo đúng đòi hỏi vừa bảo vệ nguồn vừa kiểm tra lỗi và nội dung, không chỉ thấy chữ xuất hiện trên màn hình. Bài 09 sẽ dùng các đường dữ liệu này để lọc và biến đổi văn bản.</p>
+<h2>Tài liệu để kiểm chứng và đọc tiếp</h2>
+<p>Các nguồn đã đối chiếu khi biên soạn; tài liệu trực tuyến có thể mô tả phiên bản mới hơn công cụ đã cài. Khi khác biệt, kiểm tra <code>--version</code>, trợ giúp và trang hướng dẫn trên máy:</p>
+<ul>
+<li><a href="https://www.gnu.org/software/bash/manual/html_node/Redirections.html">Bash — Redirections</a>: mở, làm rỗng, ghi nối và thứ tự chuyển hướng.</li>
+<li><a href="https://www.gnu.org/software/bash/manual/html_node/Pipelines.html">Bash — Pipelines</a>: kết nối pipe và trạng thái với <code>pipefail</code>.</li>
+<li><a href="https://www.gnu.org/software/coreutils/manual/">GNU Coreutils manual</a>: các mục <code>cat</code>, <code>sort</code>, <code>uniq</code>, <code>tee</code>, <code>wc</code>, <code>cp</code>, <code>mv</code>, <code>rm</code>, <code>stat</code>, <code>mktemp</code>.</li>
+<li><a href="https://www.gnu.org/software/findutils/manual/">GNU Findutils manual</a>: truyền tên file an toàn với <code>find</code> và <code>xargs</code>.</li>
+<li><a href="https://man7.org/linux/man-pages/man2/open.2.html">Linux open(2)</a>, <a href="https://man7.org/linux/man-pages/man7/pipe.7.html">pipe(7)</a>, <a href="https://man7.org/linux/man-pages/man2/unlink.2.html">unlink(2)</a>, <a href="https://man7.org/linux/man-pages/man2/rename.2.html">rename(2)</a>, <a href="https://man7.org/linux/man-pages/man2/fsync.2.html">fsync(2)</a>: cơ chế kernel và giới hạn.</li>
+</ul>
+<p><code>man</code> là công cụ đọc trang hướng dẫn cài trên máy; thử <code>man bash</code>, <code>man cp</code>, <code>man tee</code>, <code>man 7 pipe</code>. Số 7 chọn nhóm trang về khái niệm; số 2 trong <code>man 2 rename</code> chọn nhóm lời gọi hệ thống, tránh nhầm với công cụ cùng tên. Thiết bị tối giản có thể không cài <code>man</code>; khi ấy dùng tài liệu trực tuyến và trợ giúp của chính công cụ.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../04-thu-muc-va-file/README.html">← 02.04</a> · <a href="../06-xu-ly-van-ban/README.html">02.06 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

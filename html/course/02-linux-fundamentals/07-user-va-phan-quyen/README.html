@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02.07 · User, group và quyền truy cập</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>02.07 · User, group và quyền truy cập</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../06-xu-ly-van-ban/README.html">← 02.06</a> · <a href="../08-package-va-thu-vien/README.html">02.08 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L10</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Biết tên tệp mà không liệt kê được thư mục có đọc được không?</h2>
+<p><img src="diagrams/10.drawio.svg" alt="Biết đường dẫn → Có quyền đi qua → Kiểm tra quyền tệp" /></p>
+<p><strong>Cơ chế.</strong> Trên thư mục, quyền x cho phép tra tên đã biết, còn r cho phép liệt kê tên. Khi tra đến tệp, nhân kiểm tra riêng quyền mở đọc.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Với tài khoản thường sở hữu thư mục mode 100 và tệp mode 400, nếu các thư mục cha cho đi qua và không có hạn chế khác, cat theo tên được nhưng ls thư mục bị từ chối. Dùng <code>namei -l</code> để xem từng cấp.</p>
+<p><a href="diagrams/10.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../08-system-administration/03-xac-thuc-va-mac/README.html">Liên hệ bài 26 — Xác thực, capabilities và kiểm soát truy cập bắt buộc</a></p>
+<h2>Mục tiêu</h2>
+<p>Bạn đã biết tìm file, đọc văn bản và chuyển hướng dữ liệu ở bài 07–09. Nhưng tại sao cùng một file, có người đọc được còn người khác gặp <code>Permission denied</code>? Tại sao file chỉ đọc vẫn bị xóa? Và tại sao vừa thêm người dùng vào nhóm mà phiên đang mở vẫn không truy cập được?</p>
+<p>Bài này dùng tình huống xuyên suốt: Alice cần viết ghi chú trong thư mục dùng chung của nhóm <code>labteam</code>, còn người ngoài nhóm không được truy cập. Sau bài học, bạn cần:</p>
+<ul>
+<li>Phân biệt tài khoản được cấu hình với danh tính của chương trình thực sự đang chạy.</li>
+<li>Đọc được chủ sở hữu, nhóm và các quyền <code>rwx</code>; giải thích khác biệt giữa quyền file và quyền thư mục.</li>
+<li>Dự đoán quyền khi tạo file với <code>umask</code>, và hiểu vai trò setgid, sticky bit, ACL.</li>
+<li>Tạo thư mục cộng tác trong máy thực hành, kiểm tra truy cập bằng đúng người dùng, tạo lỗi rồi khôi phục.</li>
+<li>Chẩn đoán theo từng tầng thay vì cấp quyền <code>777</code> cho mọi thứ.</li>
+</ul>
+<p><strong>Môi trường:</strong> Linux trong <strong>VM (máy ảo)</strong>, tức một máy thực hành chạy trên máy chủ nhưng có hệ điều hành và dữ liệu riêng, với quyền dùng <code>sudo</code>. <code>sudo</code> là công cụ chạy một lệnh dưới danh tính khác theo chính sách cho phép, thường là <code>root</code>. Phần lab quản trị dùng các công cụ shadow-utils như <code>useradd</code>, <code>usermod</code>, công cụ GNU và <code>/bin/bash</code>; thiết bị nhúng dùng BusyBox có thể khác tên lệnh/tùy chọn. Có phần thử cơ bản không cần tạo tài khoản, và phần ACL tùy chọn nếu hệ thống hỗ trợ.</p>
+<p>Lệnh trong bài là hướng dẫn thực hành, không phải thông báo rằng các tài khoản ấy đã được tạo trên máy của bạn. Đầu ra ghi <strong>minh họa</strong> có tên, số ID và thời gian có thể khác khi tự chạy.</p>
+<h2>1. Linux đang quyết định quyền cho ai?</h2>
+<h3>1.1. User và group giải quyết vấn đề gì?</h3>
+<p><strong>User (người dùng/tài khoản)</strong> là danh tính dùng để phân biệt người hoặc dịch vụ trên hệ thống. Tài khoản <code>alice</code> có thể đại diện cho một người; tài khoản của web server đại diện cho dịch vụ, không nhất thiết có người đăng nhập trực tiếp. Nhờ tách danh tính, lỗi của một dịch vụ không mặc nhiên cho nó quyền sửa file của mọi người.</p>
+<p><strong>Group (nhóm)</strong> gom các danh tính để cấp quyền chung. Thay vì cấp riêng cho từng người trong đội, bạn có thể đặt file thuộc nhóm <code>labteam</code> rồi cho nhóm quyền đọc/ghi. Một file có một chủ sở hữu user và một nhóm sở hữu; điều đó không có nghĩa chỉ thành viên nhóm ấy mới có mọi quyền với file — còn phải xét các lớp quyền và cơ chế bổ sung.</p>
+<p><strong>UID (user ID)</strong> là số nhận diện người dùng; <strong>GID (group ID)</strong> là số nhận diện nhóm. Kernel chủ yếu kiểm tra những con số này, không dựa vào cách tên <code>alice</code> được viết. <strong>Kernel (nhân hệ điều hành)</strong> là phần lõi quản lý tài nguyên và xử lý yêu cầu đọc/ghi file của chương trình.</p>
+<pre><code class="language-bash">id
+id -u
+id -g
+id -G
+</code></pre>
+<p><code>id</code> xem danh tính hiện tại; <code>-u</code> in UID hiệu lực, <code>-g</code> in GID hiệu lực, <code>-G</code> in các GID nhóm. <strong>Minh họa:</strong></p>
+<pre><code class="language-text">uid=1000(alice) gid=1000(alice) groups=1000(alice),1050(labteam)
+</code></pre>
+<p>Ở đây tên trong ngoặc giúp người đọc; 1000 và 1050 mới là giá trị số dùng để đối chiếu. Các số là ví dụ, không dùng chúng thay cho kết quả thật. <code>root</code> thường có UID 0, là danh tính quản trị; không kết luận mọi tài khoản tên “admin” đều tương đương root.</p>
+<h3>1.2. Tên được tra cứu từ đâu, khác gì với tiến trình đang chạy?</h3>
+<p><strong>User space (không gian chương trình thông thường)</strong> là nơi các công cụ như shell, <code>id</code>, <code>getent</code> chạy, bên ngoài phần lõi kernel. Chúng tra tên và thông tin tài khoản qua cơ chế của hệ thống. Với hệ dùng GNU C Library, <strong>NSS (Name Service Switch)</strong> là cơ chế chọn nguồn tra cứu tên, có thể từ file cục bộ hoặc dịch vụ danh tính bên ngoài.</p>
+<pre><code class="language-bash">getent passwd &quot;$(id -u)&quot;
+getent group &quot;$(id -g)&quot;
+</code></pre>
+<p><code>getent</code> truy vấn cơ sở dữ liệu danh tính mà hệ thống biết; <code>passwd</code> ở đây là tên cơ sở dữ liệu tài khoản, không phải yêu cầu in mật khẩu. <code>$(...)</code> lấy đầu ra lệnh bên trong để làm đối số. Một dòng tài khoản thường có dạng:</p>
+<pre><code class="language-text">alice:x:1000:1000:Alice:/home/alice:/bin/bash
+</code></pre>
+<p>Các phần phân cách bằng <code>:</code> lần lượt là tên, trường chỉ báo mật khẩu, UID, GID chính, mô tả, thư mục cá nhân và shell đăng nhập. <strong>Shell</strong> là chương trình diễn giải lệnh; <code>/bin/bash</code> là một shell cụ thể. <code>x</code> thường cho biết thông tin kiểm chứng mật khẩu nằm ở nơi được bảo vệ riêng, không phải mật khẩu thật. Một tài khoản tồn tại chưa chứng minh nó có mật khẩu dùng được hay được phép đăng nhập.</p>
+<p><code>/etc/passwd</code> và <code>/etc/group</code> là nguồn cục bộ phổ biến, nhưng đọc riêng chúng có thể bỏ sót tài khoản từ nguồn khác; vì vậy dùng <code>getent</code> để kiểm tra tên trước lab. Ngược lại, tra cứu thất bại có thể do nguồn danh tính ngoài đang lỗi, không luôn là bằng chứng chắc chắn rằng tên chưa từng tồn tại. Xem <a href="https://man7.org/linux/man-pages/man1/getent.1.html">getent(1)</a>.</p>
+<p><strong>Process (tiến trình)</strong> là chương trình đang thực thi, có danh tính riêng để kernel kiểm tra. Shell của bạn cũng là một tiến trình; lệnh được chạy từ shell thường kế thừa danh tính của nó. Quyền không được quyết định đơn thuần bằng tên người vừa gõ bàn phím.</p>
+<h3>1.3. Nhóm chính, nhóm bổ sung và nhóm của phiên cũ</h3>
+<p><strong>Primary group (nhóm chính)</strong> là nhóm chính của tài khoản, dùng để khởi tạo GID của phiên. <strong>Supplementary groups (nhóm bổ sung)</strong> là danh sách nhóm khác mà tiến trình thuộc về, được dùng trong kiểm tra quyền. Ví dụ Alice có nhóm chính <code>alice</code> và nhóm bổ sung <code>labteam</code>, nên có thể được xét quyền nhóm trên một file thuộc <code>labteam</code>.</p>
+<pre><code class="language-bash">id
+id labalice
+sudo -u labalice id
+</code></pre>
+<p>Ba câu hỏi khác nhau:</p>
+<ul>
+<li><code>id</code> không ghi tên xem danh tính mà lệnh hiện tại nhận từ phiên đang dùng.</li>
+<li><code>id labalice</code> tra thông tin tài khoản/nhóm cho tên ấy từ cơ sở dữ liệu; không xem mọi tiến trình Alice đang chạy.</li>
+<li><code>sudo -u labalice id</code> chạy một lệnh mới dưới danh tính Alice theo chính sách sudo rồi xem danh tính lệnh đó. Hãy đọc danh sách nhóm thực tế vì chính sách có thể ảnh hưởng cách khởi tạo nhóm.</li>
+</ul>
+<p>Nếu quản trị viên vừa thêm nhóm, cơ sở dữ liệu đã đổi nhưng tiến trình shell cũ có thể còn giữ danh sách nhóm cũ. Đăng nhập phiên mới rồi chạy <code>id</code> để xác nhận. Chạy <code>bash</code> từ shell cũ thường chỉ kế thừa danh tính cũ, không thay thế việc đăng nhập lại. <code>newgrp</code> có thể tạo phiên với nhóm khác trong các trường hợp phù hợp, nhưng cũng thay GID và môi trường; không dùng nó mà bỏ qua kiểm tra <code>id</code>.</p>
+<h3>1.4. “Danh tính hiệu lực” nghĩa là gì?</h3>
+<p><strong>Real UID/GID (ID thực)</strong> ghi danh tính nền của tiến trình; <strong>effective UID/GID (ID hiệu lực)</strong> là danh tính dùng cho nhiều kiểm tra đặc quyền. Linux còn có <strong>filesystem UID/GID</strong>, ID dùng cho kiểm tra truy cập file, thông thường bằng ID hiệu lực. Bài lab không thay riêng filesystem ID, nên có thể dùng ID hiệu lực làm mô hình thực hành.</p>
+<p>Có thể xem các giá trị của shell trên Linux:</p>
+<pre><code class="language-bash">grep -E '^(Uid|Gid|Groups):' /proc/$$/status
+</code></pre>
+<p><code>$$</code> là mã số tiến trình của shell; <code>/proc</code> là cây thông tin do kernel cung cấp về hệ thống đang chạy. Dòng <code>Uid:</code> và <code>Gid:</code> có bốn cột: thực, hiệu lực, saved và filesystem. <strong>Saved ID (ID được lưu)</strong> phục vụ chương trình chuyển qua lại giữa danh tính đặc quyền và danh tính thông thường; chưa cần tự thay nó trong bài này. Dòng <code>Groups:</code> là danh sách nhóm bổ sung. Xem <a href="https://man7.org/linux/man-pages/man7/credentials.7.html">credentials(7)</a> và <a href="https://man7.org/linux/man-pages/man5/proc_pid_status.5.html">proc_pid_status(5)</a>.</p>
+<p>Không dùng <code>id</code> ở terminal của bạn để kết luận danh tính một dịch vụ khác. Dịch vụ có thể chạy bằng user riêng; cần xem tiến trình đó hoặc cấu hình khởi chạy. Trong container, UID có thể được ánh xạ sang UID khác bên ngoài; tên giống nhau giữa hai môi trường chưa chứng minh cùng quyền.</p>
+<h2>2. Đọc quyền file: ai được làm thao tác gì?</h2>
+<h3>2.1. Đọc <code>ls -l</code> từ trái sang phải</h3>
+<p><strong>Permission (quyền truy cập)</strong> là quy tắc cho phép hoặc từ chối thao tác trên một đối tượng. <strong>File thông thường (regular file)</strong> chứa nội dung như văn bản hoặc chương trình. <strong>Directory (thư mục)</strong> chứa các mục tên để tìm tới file hoặc thư mục con.</p>
+<pre><code class="language-bash">ls -l note.txt
+ls -ld team-dir
+ls -ln note.txt
+</code></pre>
+<p><code>-l</code> in chi tiết; <code>-d</code> xem bản thân thư mục thay vì liệt kê nội dung; <code>-n</code> hiện UID/GID bằng số. <strong>Minh họa:</strong></p>
+<pre><code class="language-text">-rw-r----- 1 alice labteam 6 Sep 26 10:00 note.txt
+</code></pre>
+<p>Đọc phần đầu thành bốn phần:</p>
+<pre><code class="language-text">- | rw- | r-- | ---
+^   ^     ^     ^
+loại owner group other
+</code></pre>
+<p>Ký tự đầu <code>-</code> là file thông thường, <code>d</code> là thư mục. Ba nhóm sau là <strong>owner (chủ sở hữu)</strong>, <strong>group (nhóm sở hữu)</strong> và <strong>other (những danh tính không khớp hai lớp trên)</strong>. <code>r</code> là read/đọc, <code>w</code> là write/ghi, <code>x</code> là execute/thực thi với file hoặc search/tìm thành phần với thư mục; <code>-</code> biểu thị bit quyền không được cấp.</p>
+<p>Ở ví dụ: Alice đọc/ghi, thành viên <code>labteam</code> khác Alice chỉ đọc, người ngoài không được đọc/ghi/thực thi theo quyền cơ bản. Số <code>1</code> là số hard link, tức số tên liên kết cứng tới đối tượng file; <code>6</code> là kích thước nội dung tính bằng byte. Các cột ngày và định dạng có thể khác locale, thiết lập ngôn ngữ của máy. Dấu <code>+</code> sau chuỗi quyền thường báo có ACL mở rộng, sẽ học ở mục 6; khi đó không đọc ba nhóm như toàn bộ chính sách.</p>
+<h3>2.2. Hệ thống chọn một lớp, không cộng tùy ý</h3>
+<p>Trong mô hình quyền cơ bản, không có ACL mở rộng và không có đặc quyền vượt qua kiểm tra:</p>
+<ol>
+<li>UID truy cập khớp UID chủ file → dùng lớp owner.</li>
+<li>Nếu không khớp owner, GID hiệu lực hoặc một nhóm bổ sung khớp nhóm sở hữu file → dùng lớp group.</li>
+<li>Nếu không khớp cả hai → dùng lớp other.</li>
+<li>Lớp đã chọn có quyền cần thiết thì cho phép; thiếu quyền thì từ chối, không chuyển sang lớp rộng hơn để thử lại.</li>
+</ol>
+<p>Ví dụ file thuộc Alice có mode <code>0040</code>, nghĩa là owner không có quyền, group có đọc, other không có quyền. Alice <strong>không</strong> đọc được chỉ nhờ cũng thuộc nhóm sở hữu: owner đã được chọn và không có <code>r</code>. Tự kiểm tra bằng file riêng trong lab cơ bản ở mục 7.1. Đây là lý do không “cộng owner + group + other” để đoán quyền.</p>
+<p>Quy tắc này là kiểm tra quyền truyền thống. ACL thêm mục user/nhóm cụ thể và mask; đặc quyền, chính sách bảo mật hoặc filesystem chỉ đọc có thể làm kết luận khác. Mô hình kiểm tra được mô tả trong <a href="https://man7.org/linux/man-pages/man7/path_resolution.7.html">path_resolution(7)</a>.</p>
+<h3>2.3. Số <code>640</code>, <code>755</code> và <code>2770</code> được tạo thế nào?</h3>
+<p><strong>Bit quyền</strong> là một cờ bật/tắt cho một quyền. Biểu diễn <strong>octal (hệ cơ số 8)</strong> gom ba bit thành một chữ số; trong mỗi lớp, <code>r=4</code>, <code>w=2</code>, <code>x=1</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Chữ số</th>
+<th>Quyền</th>
+<th>Cách ghép</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>---</code></td>
+<td>Không cấp bit nào</td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>--x</code></td>
+<td>Chỉ x</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>-w-</code></td>
+<td>Chỉ w</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>-wx</code></td>
+<td>2 + 1</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>r--</code></td>
+<td>Chỉ r</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>r-x</code></td>
+<td>4 + 1</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>rw-</code></td>
+<td>4 + 2</td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>rwx</code></td>
+<td>4 + 2 + 1</td>
+</tr>
+</tbody>
+</table>
+<p>Vì vậy <code>640</code> là owner 6, group 4, other 0. <code>755</code> là owner đủ quyền, group và other đọc/tìm hoặc thực thi. Chữ số đứng trước ba lớp dùng cho bit đặc biệt: 4 là setuid, 2 là setgid, 1 là sticky; có thể ghép chúng. <code>2770</code> có setgid cùng quyền <code>rwxrwx---</code>. Không đọc nó như số thập phân 2770. Với GNU <code>chmod</code>, mode số ngắn như <code>755</code> có thể giữ setuid/setgid đang có trên <strong>thư mục</strong>, nên không mặc định ba chữ số sẽ xóa mọi bit đặc biệt. Muốn gỡ riêng setgid có thể dùng <code>chmod g-s thư-mục-lab</code> rồi kiểm tra lại; xem <a href="https://www.gnu.org/software/coreutils/manual/html_node/Directory-Setuid-and-Setgid.html">GNU: Directory Setuid and Setgid</a>.</p>
+<p><strong><code>chmod</code></strong> thay các bit quyền/mode của đối tượng:</p>
+<pre><code class="language-bash">chmod 640 note.txt
+chmod g+w note.txt
+chmod o-rwx note.txt
+stat -c '%a %A %U:%G %n' note.txt
+</code></pre>
+<p><code>g+w</code> thêm ghi cho nhóm, <code>o-rwx</code> bỏ cả ba quyền của other; <code>u</code>, <code>g</code>, <code>o</code> là owner, group, other. <code>stat -c</code> của GNU in theo mẫu: <code>%a</code> mode dạng octal, <code>%A</code> dạng chữ, <code>%U:%G</code> tên chủ/nhóm, <code>%n</code> tên file. Luôn kiểm tra sau khi sửa. Chỉ chủ sở hữu hoặc tiến trình có đặc quyền phù hợp mới được đổi mode; quyền <code>w</code> trên nội dung không tự cho phép đổi mode.</p>
+<p><strong><code>chown</code></strong> đổi chủ sở hữu và có thể đổi nhóm; <strong><code>chgrp</code></strong> đổi nhóm. Đổi owner thường cần đặc quyền; owner thông thường chỉ được đổi nhóm theo các điều kiện cho phép, thường là nhóm mình thuộc về. Ví dụ <code>sudo chown root:labteam thư-mục-lab</code> đổi cả hai, không cấp quyền <code>rwx</code> mới. Mode, owner và group là các thông tin khác nhau. Xem <a href="https://www.gnu.org/software/coreutils/manual/html_node/Changing-file-attributes.html">GNU Coreutils: Changing file attributes</a> và <a href="https://man7.org/linux/man-pages/man2/chmod.2.html">chmod(2)</a>.</p>
+<h2>3. Quyền trên file và thư mục khác nhau vì chúng bảo vệ việc khác nhau</h2>
+<h3>3.1. File: đọc nội dung, ghi nội dung, chạy chương trình</h3>
+<table>
+<thead>
+<tr>
+<th>Quyền</th>
+<th>Với file thông thường</th>
+<th>Ví dụ thao tác</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>r</code></td>
+<td>Đọc byte nội dung</td>
+<td><code>cat note.txt</code></td>
+</tr>
+<tr>
+<td><code>w</code></td>
+<td>Sửa nội dung, có thể làm rỗng</td>
+<td><code>printf 'new\n' &gt; note.txt</code></td>
+</tr>
+<tr>
+<td><code>x</code></td>
+<td>Cho phép yêu cầu chạy file như chương trình</td>
+<td><code>./tool</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>x</code> không tự biến văn bản bất kỳ thành chương trình chạy được; nội dung phải có định dạng hợp lệ và môi trường chạy phù hợp. <strong>Script</strong> là file chứa lệnh cho một bộ diễn giải như Bash; <code>bash script.sh</code> để Bash <strong>đọc</strong> file script, nên không cần x trên script theo cùng cách <code>./script.sh</code> cần. Điều đó không cho phép vượt qua quyền đọc script hay quyền đi qua thư mục cha.</p>
+<p>Có <code>w</code> không tự có <code>r</code>: một file có thể được phép ghi nhưng không đọc. Nhiều trình soạn thảo còn ghi file tạm rồi đổi tên, nên thao tác “lưu” có thể cần quyền thư mục chứ không chỉ <code>w</code> trên file cũ. Phải xem thao tác thực tế thay vì đoán theo tên ứng dụng.</p>
+<h3>3.2. Thư mục: danh sách tên khác với khả năng tìm tên đã biết</h3>
+<p><strong>Entry (mục thư mục)</strong> là một liên kết giữa tên và đối tượng file/thư mục. <strong>Search/traverse (tìm/đi qua)</strong> là quyền dùng một thành phần của đường dẫn để tìm tới thành phần tiếp theo.</p>
+<table>
+<thead>
+<tr>
+<th>Quyền</th>
+<th>Với thư mục</th>
+<th>Ví dụ và giới hạn</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>r</code></td>
+<td>Đọc danh sách tên bên trong</td>
+<td><code>ls thư-mục</code>; chưa chắc đọc được thông tin/nội dung các file</td>
+</tr>
+<tr>
+<td><code>x</code></td>
+<td>Tìm tên đã biết, đi qua thư mục</td>
+<td><code>cat thư-mục/note.txt</code>, vẫn cần r trên file</td>
+</tr>
+<tr>
+<td><code>w</code></td>
+<td>Thay đổi các mục tên</td>
+<td>Tạo, xóa, đổi tên; thông thường cần cùng x</td>
+</tr>
+</tbody>
+</table>
+<p>Vì vậy <code>r</code> và <code>x</code> không đồng nghĩa. Thư mục có <code>x</code> nhưng không <code>r</code>: biết tên <code>note.txt</code> thì có thể đọc nó nếu file cho phép, nhưng không liệt kê toàn bộ tên. Thư mục có <code>r</code> mà không <code>x</code>: có thể đọc tên, nhưng lấy chi tiết file hoặc mở theo tên có thể bị từ chối; <code>ls -l</code> có thể hiện lỗi hoặc dấu <code>?</code> ở các trường. Dùng <code>ls -1</code> khi chỉ thử liệt kê tên để không lẫn với thao tác đọc thông tin chi tiết.</p>
+<h3>3.3. Đường dẫn có nhiều “cửa”, không chỉ một cửa cuối</h3>
+<p>Với <code>/srv/linux-team-lab/note.txt</code>, mở để đọc cần đi qua từng thư mục và cuối cùng đọc file:</p>
+<pre><code class="language-text">Tiến trình Alice: UID, GID, nhóm bổ sung
+                 |
+                 v
+              /                 cần x để tìm srv
+                 |
+                 v
+              /srv              cần x để tìm linux-team-lab
+                 |
+                 v
+       /srv/linux-team-lab      cần x để tìm note.txt
+                 |
+                 v
+              note.txt          cần r để đọc nội dung
+</code></pre>
+<p>Mỗi mũi tên là một bước tìm theo tên; thiếu quyền đi qua ở một thư mục cha có thể chặn trước khi kernel xét quyền file. Mô hình trên dành cho mở đường dẫn mới, không suy ra mọi thay đổi mode lập tức vô hiệu một FD đã mở. <strong>FD (file descriptor)</strong> là số hiệu tài nguyên đã mở mà tiến trình dùng để tiếp tục đọc/ghi; đã học ở bài 08.</p>
+<pre><code class="language-bash">namei -l /srv/linux-team-lab/note.txt
+</code></pre>
+<p><code>namei</code> tách đường dẫn thành các thành phần, <code>-l</code> hiện quyền và owner/group từng thành phần. Đây là công cụ xem cấu trúc/quyền cơ bản, không tính toàn bộ quyền hiệu lực có ACL, đặc quyền hay chính sách bảo mật. Đọc kết quả từ <code>/</code> tới file cuối, xác định đúng thư mục chặn truy cập. Nếu có <strong>symbolic link (liên kết tượng trưng)</strong>, tức đối tượng chứa đường dẫn dẫn tới một tên khác, phải kiểm tra đường dẫn đích cũng như phần ban đầu.</p>
+<h3>3.4. Vì sao file chỉ đọc vẫn xóa được?</h3>
+<p>Xóa tên bằng <code>rm</code> thay đổi mục trong <strong>thư mục cha</strong>. Nó không cần sửa nội dung file trước. Nếu có <code>w+x</code> trên thư mục cha, người dùng có thể xóa tên file chỉ đọc, trừ khi bị chặn bởi sticky bit hoặc cơ chế khác.</p>
+<p>Ngược lại, có <code>w</code> trên file nhưng không có quyền thay mục thư mục thì có thể sửa nội dung mà không xóa tên. <code>rm</code> đôi khi hỏi xác nhận khi file không writable trong phiên tương tác; câu hỏi của công cụ không phải phép kiểm tra quyền bổ sung của kernel. Trong lab dùng <code>rm -f</code> trên đúng file thử để bỏ câu hỏi và quan sát cơ chế, không dùng cho dữ liệu thật chưa kiểm tra.</p>
+<p>Gỡ tên cũng không bảo đảm dữ liệu biến mất ngay: còn tên hard link khác hoặc tiến trình đang mở thì đối tượng có thể còn tồn tại. Xem <a href="https://man7.org/linux/man-pages/man2/unlink.2.html">unlink(2)</a>.</p>
+<h2>4. File mới lấy quyền từ đâu: <code>umask</code> không phải phép trừ số</h2>
+<h3>4.1. Chương trình yêu cầu quyền, <code>umask</code> loại bớt</h3>
+<p><strong>Mode yêu cầu</strong> là các bit quyền chương trình đưa ra khi tạo đối tượng. <strong><code>umask</code> (mặt nạ quyền khi tạo)</strong> là các bit cần bỏ khỏi mode yêu cầu trong trường hợp không có default ACL. Nó thuộc tiến trình và được kế thừa khi chạy chương trình con; không phải một thuộc tính áp lên mọi file đã có.</p>
+<pre><code class="language-bash">umask
+umask -S
+</code></pre>
+<p>Trong Bash, lệnh đầu in dạng số, <code>-S</code> in dạng chữ thể hiện quyền được phép giữ. Ví dụ mask <code>0022</code> bỏ w của group và other. Quy tắc bit là:</p>
+<pre><code class="language-text">quyền ban đầu = mode ứng dụng yêu cầu &amp; phần bù của umask
+</code></pre>
+<p><code>&amp;</code> ở công thức là phép AND bit: giữ bit chỉ khi ứng dụng yêu cầu và mặt nạ không loại nó. Đây không phải phép toán cần gõ nguyên vào shell.</p>
+<table>
+<thead>
+<tr>
+<th>Yêu cầu ứng dụng</th>
+<th>umask</th>
+<th>Kết quả cơ bản</th>
+<th>Giải thích</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>0666</code></td>
+<td><code>0022</code></td>
+<td><code>0644</code></td>
+<td>Bỏ w nhóm và other</td>
+</tr>
+<tr>
+<td><code>0777</code></td>
+<td><code>0022</code></td>
+<td><code>0755</code></td>
+<td>Bỏ w nhóm và other, giữ x đã yêu cầu</td>
+</tr>
+<tr>
+<td><code>0666</code></td>
+<td><code>0002</code></td>
+<td><code>0664</code></td>
+<td>Nhóm được ghi, other không được ghi</td>
+</tr>
+<tr>
+<td><code>0666</code></td>
+<td><code>0077</code></td>
+<td><code>0600</code></td>
+<td>Chỉ owner giữ đọc/ghi</td>
+</tr>
+<tr>
+<td><code>0600</code></td>
+<td><code>0000</code></td>
+<td><code>0600</code></td>
+<td>Mask không tự thêm quyền ứng dụng không yêu cầu</td>
+</tr>
+</tbody>
+</table>
+<p>Các công cụ tạo văn bản thường yêu cầu 0666, tạo thư mục thường yêu cầu 0777. Không phải mọi chương trình đều dùng hai giá trị này: <code>mktemp</code> thường tạo file 0600 và thư mục 0700. Với yêu cầu 0666, mask 0000 vẫn không tạo x; đây là câu trả lời cho việc file text không tự executable.</p>
+<p>Ví dụ chứng minh không dùng phép trừ: yêu cầu 0666, mask 0001 vẫn giữ 0666 vì bit x của other vốn chưa được yêu cầu. “0666 trừ 0001” ra 0665 sẽ sai. Xem <a href="https://man7.org/linux/man-pages/man2/umask.2.html">umask(2)</a>.</p>
+<h3>4.2. Đổi <code>umask</code> có sửa quyền file cũ không?</h3>
+<p>Không. Thử trong subshell để chỉ đổi mặt nạ của nhóm thử:</p>
+<pre><code class="language-bash">(
+    umask 0077
+    printf 'private\n' &gt; private.txt
+    mkdir private-dir
+    stat -c '%a %n' private.txt private-dir
+)
+</code></pre>
+<p><strong>Subshell</strong> là môi trường shell con chạy nhóm <code>(...)</code>; đổi umask bên trong không đổi shell ngoài. <strong>Minh họa:</strong> 600 cho file, 700 cho thư mục, khi tên mới chưa có và thư mục cha không có default ACL. Đổi umask sau đó không sửa hai đối tượng; <code>&gt;</code> lên file đã có thường giữ mode của đối tượng ấy dù làm rỗng nội dung.</p>
+<p>Có default ACL trên thư mục cha thì Linux xác định quyền ban đầu theo ACL kế thừa và mode yêu cầu, không áp dụng đơn giản công thức umask ở trên. Ứng dụng cũng có thể đổi mode sau tạo. Vì vậy đo bằng <code>stat</code>/<code>getfacl</code> thay vì chỉ nhìn <code>umask</code> để kết luận quyền cuối.</p>
+<h2>5. Ba bit đặc biệt: tránh lẫn cơ chế cộng tác với nâng đặc quyền</h2>
+<h3>5.1. Setgid trên thư mục giữ nhóm sở hữu của file mới</h3>
+<p><strong>Setgid</strong> là bit đặc biệt có hai vai trò tùy đối tượng. Trên thư mục Linux thông thường, nó giúp đối tượng mới tạo bên trong nhận nhóm sở hữu của thư mục; thư mục con mới cũng thường kế thừa setgid. Trên file chương trình thực thi, setgid liên quan đến đổi GID hiệu lực, không phải cơ chế chia sẻ thư mục.</p>
+<pre><code class="language-bash">sudo chmod 2770 /srv/linux-team-lab
+ls -ld /srv/linux-team-lab
+</code></pre>
+<p><strong>Minh họa:</strong> <code>drwxrws--- root labteam ...</code>. <code>s</code> ở vị trí x của group cho biết setgid bật và group x cũng bật; <code>S</code> viết hoa cho biết setgid bật nhưng group x tắt. Giá trị 2770 vừa cấp quyền owner/group, vừa bật setgid.</p>
+<p>Alice có nhóm chính <code>labalice</code> nhưng file <strong>mới tạo</strong> ở đây nhận nhóm <code>labteam</code>. Muốn người cùng nhóm ghi được còn cần mode phù hợp: setgid không tự thêm <code>g+w</code>. <code>umask 0002</code> với yêu cầu 0666 thường cho 0664; nếu muốn other không có quyền trên file thì chọn 0007 cho 0660. Thư mục 2770 đã chặn người ngoài đi qua, nhưng quyền file vẫn quan trọng khi file được đưa nơi khác.</p>
+<p>Giới hạn: đổi setgid không tự sửa nhóm/quyền của mọi file cũ. Chuyển file vào bằng <code>mv</code> trong cùng filesystem thường giữ đối tượng và nhóm cũ, không giống tạo mới. Sao chép giữ metadata bằng <code>cp -a</code> cũng có thể đưa nhóm/quyền nguồn vào. Một số filesystem hoặc chính sách nhóm khác có thể ảnh hưởng; kiểm tra bằng <code>stat</code>.</p>
+<h3>5.2. Sticky bit hạn chế xóa/đổi tên trong thư mục chung</h3>
+<p><strong>Sticky bit</strong> trên thư mục hạn chế việc gỡ/đổi tên mục: trong điều kiện thông thường, cần là chủ file, chủ thư mục hoặc có đặc quyền phù hợp, ngoài các quyền cần thiết khác. Đây là lý do thư mục <code>/tmp</code> thường có mode 1777: mọi người tạo file được, nhưng không tùy ý xóa file của người khác.</p>
+<pre><code class="language-bash">ls -ld /tmp
+</code></pre>
+<p><strong>Minh họa phổ biến:</strong> <code>drwxrwxrwt</code>; <code>t</code> thay vị trí x của other nghĩa sticky và x đều bật. <code>T</code> nghĩa sticky bật nhưng x tắt. Kết quả thực tế có thể khác trong môi trường riêng.</p>
+<p>Sticky bit <strong>không</strong> ngăn sửa nội dung nếu bản thân file cấp w, cũng không thay thế việc bảo vệ đọc file. Nếu muốn nhóm cộng tác không xóa ghi chú của nhau, có thể cân nhắc 3770 (setgid + sticky + 770), nhưng owner của file vẫn được xóa file mình và owner thư mục vẫn có quyền quản lý. Không đặt sticky theo thói quen rồi cho rằng mọi nội dung an toàn. Xem <a href="https://man7.org/linux/man-pages/man2/chmod.2.html">chmod(2)</a>.</p>
+<h3>5.3. Setuid trên executable: danh tính có thể đổi khi chạy</h3>
+<p><strong>Executable (file thực thi)</strong> là file được chạy như một chương trình. <strong>Setuid</strong> trên executable phù hợp có thể làm UID hiệu lực trở thành UID chủ file khi chạy, trong khi UID thực của người gọi vẫn khác. Setgid trên executable tương tự với GID. Đây là cơ chế cho một chương trình được kiểm soát thực hiện việc cần đặc quyền, không phải cấp vô điều kiện toàn quyền cho mọi thao tác của người dùng.</p>
+<p><strong>Capability (đặc quyền riêng lẻ)</strong> là cơ chế Linux chia đặc quyền quản trị thành các khả năng cụ thể, chẳng hạn vượt qua một số kiểm tra quyền file. Vì vậy câu “root làm được mọi thứ” là mô hình quá đơn giản: còn phải xét tập capability, chính sách bảo mật và môi trường.</p>
+<p>Không tạo file setuid trong lab này. Bit có thể bị bỏ qua với filesystem gắn <code>nosuid</code>, tiến trình có <code>no_new_privs</code> hoặc tình huống theo dõi phù hợp; Linux không áp dụng setuid/setgid trên script theo cùng cách executable nhị phân. <strong><code>no_new_privs</code></strong> là thuộc tính tiến trình ngăn thu thêm đặc quyền khi thực thi chương trình. Các điều kiện cần đối chiếu ở <a href="https://man7.org/linux/man-pages/man2/execve.2.html">execve(2)</a> và <a href="https://man7.org/linux/man-pages/man7/capabilities.7.html">capabilities(7)</a>.</p>
+<h2>6. ACL: cấp quyền cụ thể nhưng phải đọc quyền hiệu lực</h2>
+<h3>6.1. Khi ba lớp owner/group/other chưa đủ</h3>
+<p><strong>ACL (Access Control List, danh sách kiểm soát truy cập)</strong> thêm các mục quyền cho user hoặc group cụ thể. Ví dụ file của root thuộc nhóm root, nhưng cấp riêng Alice quyền đọc/ghi mà không cho other. Bài dùng kiểu ACL thường được gọi POSIX ACL trên Linux; filesystem mạng có thể có mô hình ACL khác.</p>
+<p><strong>Access ACL</strong> điều khiển truy cập đối tượng hiện tại. <strong>Default ACL</strong> chỉ đặt trên thư mục, làm mẫu ACL cho đối tượng <strong>mới tạo</strong> bên trong. Chúng không phải cùng một danh sách: cấp default ACL không tự cấp quyền vào thư mục hiện tại, cũng không cập nhật file cũ.</p>
+<p><code>getfacl</code> xem ACL; <code>setfacl</code> thay ACL. Có công cụ chưa chứng minh filesystem hỗ trợ lưu ACL; lệnh thay có thể báo không hỗ trợ. Xem <a href="https://man7.org/linux/man-pages/man5/acl.5.html">acl(5)</a>.</p>
+<h3>6.2. Mask là “trần” cho những mục nào?</h3>
+<p><strong>ACL mask</strong> giới hạn quyền hiệu lực của mục user được đặt tên, nhóm sở hữu và các nhóm được đặt tên. Nó không giới hạn mục owner hoặc other. Quyền hiệu lực là phần vừa được mục ACL cấp vừa được mask cho phép.</p>
+<pre><code class="language-text">user:labalice:rw-    quyền khai báo đọc + ghi
+mask::r--           trần chỉ cho đọc
+           |
+           v
+quyền hiệu lực: r--  Alice không ghi được qua mục này
+</code></pre>
+<p>Đọc từ hai dòng xuống: bit w bị mask loại dù mục user có w. <code>getfacl</code> thường thêm chú thích <code>#effective:r--</code> để chỉ điều đó. Với ACL mở rộng có mask, ba bit group trong <code>ls -l</code> thể hiện <strong>mask</strong>, không luôn là quyền riêng của nhóm sở hữu. Vì vậy phải xem ACL để giải thích dấu <code>+</code> và quyền thật.</p>
+<p>Owner vẫn được xét trước named user; một mục tên owner không thay thế quyền owner. Nếu không khớp owner nhưng có mục user cụ thể, không được bỏ qua mục đó để lấy other rộng hơn. Các mục nhóm được kiểm tra theo thuật toán ACL, không trộn owner, named user và other tùy ý. Mask cũng khác umask: mask là trần của ACL đối tượng; umask là mặt nạ khi tạo trong trường hợp không có default ACL.</p>
+<h3>6.3. <code>chmod</code> và ACL có ảnh hưởng nhau không?</h3>
+<p>Có. Khi có mask, đổi bit group bằng <code>chmod</code> có thể đổi mask và ảnh hưởng quyền hiệu lực của nhiều mục, dù dòng user cụ thể vẫn ghi <code>rw-</code>. <code>setfacl</code> thường tính lại mask từ các mục được cấp, trừ khi có tùy chọn hoặc mask chỉ định rõ. Vì vậy sau bất kỳ thay đổi nào, xem lại <code>getfacl</code> và thử truy cập bằng đúng danh tính.</p>
+<p>Default ACL cũng không tự thêm x cho file text mà ứng dụng không yêu cầu. ACL kế thừa được giới hạn theo mode yêu cầu lúc tạo; nếu ứng dụng yêu cầu 0600, không mặc định default ACL sẽ làm người khác đọc được. Xem <a href="https://man7.org/linux/man-pages/man1/setfacl.1.html">setfacl(1)</a> và <a href="https://man7.org/linux/man-pages/man1/getfacl.1.html">getfacl(1)</a>.</p>
+<h2>7. Lab: kiểm chứng quyền rồi tạo thư mục cộng tác</h2>
+<h3>7.1. Thử quyền cơ bản bằng file của chính bạn</h3>
+<p>Dùng Bash với user thường, không chạy bằng root vì đặc quyền có thể làm mất ý nghĩa thử từ chối. Không bật <code>set -e</code>; lab cố ý chạy lệnh lỗi. Tạo thư mục mới, kiểm tra tạo và chuyển vào thành công trước khi tiếp tục:</p>
+<pre><code class="language-bash">id
+mkdir -p &quot;$HOME/linux-lab/permissions&quot;
+permission_lab=$(mktemp -d &quot;$HOME/linux-lab/permissions/run.XXXXXX&quot;)
+cd &quot;$permission_lab&quot;
+pwd
+printf 'hello\n' &gt; owner-test.txt
+chmod 0040 owner-test.txt
+cat owner-test.txt
+result=$?
+printf 'owner_read_status=%s\n' &quot;$result&quot;
+chmod 0600 owner-test.txt
+cat owner-test.txt
+</code></pre>
+<p><code>mktemp -d</code> tạo thư mục riêng, <code>permission_lab</code> lưu đường dẫn; <code>pwd</code> phải nằm dưới <code>linux-lab/permissions/run.…</code>. Với owner không đặc quyền và không có ACL mở rộng, lần đọc đầu thất bại dù group được r; sau khôi phục 0600 đọc được <code>hello</code>. <code>$?</code> là trạng thái lệnh vừa chạy, khác 0 biểu thị thất bại của <code>cat</code>; lưu ngay, đừng lấy status của lệnh <code>printf</code> sau đó.</p>
+<p>Thử biết tên mà không được liệt kê:</p>
+<pre><code class="language-bash">mkdir known-name
+printf 'read by known name\n' &gt; known-name/note.txt
+chmod 0600 known-name/note.txt
+chmod 0100 known-name
+cat known-name/note.txt
+ls -1 known-name
+result=$?
+printf 'list_status=%s\n' &quot;$result&quot;
+chmod 0700 known-name
+ls -1 known-name
+</code></pre>
+<p>Owner có x trên thư mục và r trên file nên <code>cat</code> thành công; thiếu r thư mục nên <code>ls -1</code> thất bại. Khôi phục 0700 rồi liệt kê thấy <code>note.txt</code>. Trên môi trường có chính sách bổ sung, kết quả khác cần được giải thích bằng kiểm tra danh tính, ACL và chính sách thay vì kết luận bảng quyền sai.</p>
+<p>Thử xóa file không có w:</p>
+<pre><code class="language-bash">mkdir delete-demo
+printf 'temporary\n' &gt; delete-demo/readonly.txt
+chmod 0400 delete-demo/readonly.txt
+rm -f -- delete-demo/readonly.txt
+if test -e delete-demo/readonly.txt; then
+    printf 'Ten van ton tai\n'
+else
+    printf 'Ten da duoc xoa\n'
+fi
+</code></pre>
+<p><code>--</code> kết thúc tùy chọn; <code>-f</code> bỏ câu hỏi tương tác trên đúng file thử vừa tạo. Thư mục thuộc bạn còn w+x nên gỡ tên được dù file chỉ đọc. <code>test -e</code> kiểm tra tên tồn tại; kết quả không chứng minh byte đã bị ghi đè an toàn trên thiết bị.</p>
+<p>Cuối cùng kiểm tra umask trong thư mục lab không có default ACL:</p>
+<pre><code class="language-bash">(
+    umask 0022
+    printf 'first\n' &gt; mask-22.txt
+    mkdir mask-22-dir
+    umask 0077
+    printf 'second\n' &gt; mask-77.txt
+    mkdir mask-77-dir
+    umask 0000
+    printf 'no execute\n' &gt; mask-zero.txt
+    stat -c '%a %n' mask-22.txt mask-22-dir mask-77.txt mask-77-dir mask-zero.txt
+)
+</code></pre>
+<p><strong>Minh họa:</strong> lần lượt 644, 755, 600, 700, 666. Nếu khác, xem <code>getfacl .</code> khi công cụ có sẵn, kiểm tra file có thực sự mới và ứng dụng tạo có hành vi khác hay không.</p>
+<h3>7.2. Chuẩn bị lab quản trị: tên nào được phép tạo?</h3>
+<p>Các bước sau <strong>thay đổi VM thực hành</strong>: thêm hai tài khoản, một nhóm và một thư mục dưới <code>/srv</code>. <code>/srv</code> thường dành cho dữ liệu phục vụ dịch vụ; ở đây dùng một thư mục riêng để các tài khoản lab không bị chặn bởi quyền thư mục cá nhân của bạn.</p>
+<p>Hai tài khoản: Alice là thành viên đội, Bob là người ngoài để thử ACL/sticky. Chỉ tạo khi tên và đường dẫn chưa tồn tại:</p>
+<pre><code class="language-bash">command -v sudo getent groupadd useradd usermod install namei
+sudo -v
+getent passwd labalice
+getent passwd labbob
+getent group labteam
+getent group labalice
+getent group labbob
+sudo test -e /srv/linux-team-lab
+sudo test -L /srv/linux-team-lab
+</code></pre>
+<p><code>sudo -v</code> kiểm tra/gia hạn quyền sudo theo chính sách, có thể yêu cầu mật khẩu hiện tại. <code>getent</code> với tên chưa có thường không in gì và trả 2; chỉ tiếp tục khi xác nhận đây là <strong>không tìm thấy</strong>, không phải công cụ/nguồn danh tính đang hỏng. Kiểm tra cả nhóm cùng tên vì lab dùng nhóm riêng của từng tài khoản. <code>test -L</code> kiểm tra liên kết tượng trưng để tránh bỏ sót một liên kết đích không tồn tại.</p>
+<p>Nếu có tên hoặc thư mục trùng, chọn tên lab khác và thay nhất quán trong <strong>mọi lệnh</strong>, kể cả phần khôi phục và dọn dẹp. Không đổi quyền, chiếm nhóm hay xóa một đối tượng có sẵn để “làm giống ví dụ”. Nếu bạn không được phép dùng sudo, phần 7.1 vẫn thực hành được; phần quản trị cần VM/tài khoản quản trị đúng điều kiện.</p>
+<h3>7.3. Tạo tài khoản và thư mục đội</h3>
+<pre><code class="language-bash">sudo groupadd labteam
+sudo useradd -m -U -s /bin/bash labalice
+sudo useradd -m -U -s /bin/bash labbob
+sudo usermod -aG labteam labalice
+sudo install -d -o root -g labteam -m 2770 /srv/linux-team-lab
+sudo -u labalice id
+sudo -u labbob id
+ls -ld /srv/linux-team-lab
+</code></pre>
+<p>Chỉ tiếp tục khi từng lệnh tạo thành công:</p>
+<ul>
+<li><code>groupadd</code> tạo nhóm mới.</li>
+<li><code>useradd -m</code> tạo thư mục cá nhân; <code>-U</code> tạo nhóm riêng cùng tên; <code>-s /bin/bash</code> đặt shell. Lab không đặt mật khẩu và không yêu cầu đăng nhập trực tiếp các tài khoản này; mặc định mật khẩu thường bị khóa khi không cung cấp mật khẩu, tùy cấu hình công cụ/distro.</li>
+<li><code>usermod -aG</code> thêm nhóm bổ sung: <code>-G</code> chọn danh sách, <code>-a</code> giữ các nhóm cũ. Bỏ <code>-a</code> có thể thay toàn bộ danh sách nhóm bổ sung.</li>
+<li><code>install -d</code> tạo thư mục; <code>-o</code>, <code>-g</code>, <code>-m</code> đặt owner, group, mode. Công cụ này có thể sửa thuộc tính thư mục đã tồn tại, nên bước kiểm tra trùng là điều kiện quan trọng.</li>
+</ul>
+<p><strong>Minh họa:</strong> Alice có nhóm <code>labteam</code>, Bob không có; thư mục là <code>drwxrws--- root labteam</code>. Số UID/GID sẽ do máy chọn. Không tự thêm tài khoản làm việc của bạn vào nhóm; dùng <code>sudo -u</code> để tách rõ danh tính thử.</p>
+<h3>7.4. Tạo file: setgid giữ nhóm, umask quyết định bit còn lại</h3>
+<pre><code class="language-bash">sudo -u labalice sh -c 'umask 0002; printf &quot;hello\n&quot; &gt; /srv/linux-team-lab/note.txt'
+ls -l /srv/linux-team-lab/note.txt
+stat -c '%a %U:%G %n' /srv/linux-team-lab/note.txt
+sudo -u labalice cat /srv/linux-team-lab/note.txt
+sudo -u labbob cat /srv/linux-team-lab/note.txt
+result=$?
+printf 'bob_read_status=%s\n' &quot;$result&quot;
+namei -l /srv/linux-team-lab/note.txt
+</code></pre>
+<p><code>sh -c</code> chạy chuỗi lệnh trong một shell mới dưới Alice; umask và dấu <code>&gt;</code> đều được thực hiện trong danh tính ấy. Nếu viết <code>sudo -u labalice printf ... &gt; file</code>, shell của <strong>bạn</strong> sẽ thực hiện redirect trước, làm phép thử sai danh tính.</p>
+<p><strong>Minh họa:</strong> <code>note.txt</code> có 664, owner <code>labalice</code>, group <code>labteam</code>. Alice đọc <code>hello</code>; Bob bị từ chối dù file có r cho other, vì thư mục 2770 không cho Bob đi qua. Đọc <code>namei</code> để xác định cửa chặn, không sửa file thành 666 rồi mong Bob vào được.</p>
+<p>Setgid không tự cấp quyền group ghi; muốn kiểm chứng, tạo thêm file với <code>umask 0077</code> rồi xem group vẫn <code>labteam</code> nhưng mode thường 600. Khi cần tránh other có quyền ngay trên file, chọn 0007 thay vì 0002.</p>
+<h3>7.5. Cố ý chặn thư mục rồi khôi phục ngay</h3>
+<pre><code class="language-bash">sudo chmod 2700 /srv/linux-team-lab
+sudo -u labalice cat /srv/linux-team-lab/note.txt
+blocked_status=$?
+sudo chmod 2770 /srv/linux-team-lab
+sudo -u labalice cat /srv/linux-team-lab/note.txt
+restored_status=$?
+printf 'blocked=%s restored=%s\n' &quot;$blocked_status&quot; &quot;$restored_status&quot;
+ls -ld /srv/linux-team-lab
+</code></pre>
+<p>2700 giữ setgid nhưng bỏ rwx của group. Alice vẫn là owner file, nhưng không phải owner thư mục root; cô ấy bị chặn ở thư mục trước khi đọc file. <strong>Minh họa:</strong> blocked khác 0, restored là 0 và đọc lại <code>hello</code>.</p>
+<p>Lệnh khôi phục là phần bắt buộc của bước thử, không bỏ qua vì lệnh đọc đã thất bại. Nếu bạn dừng giữa chừng, chạy <code>sudo chmod 2770 /srv/linux-team-lab</code> và xác nhận Alice đọc được trước khi chuyển bước. Không thay owner của file để giải quyết một lỗi ở thư mục cha.</p>
+<h3>7.6. Thử sticky bit bằng một thư mục riêng</h3>
+<p>Tạo nơi cả Alice và Bob đi vào được, rồi quan sát Bob thử xóa file Alice. Thư mục cha cần cho Bob đi qua; chỉ cấp x riêng bằng ACL nếu có, hoặc dùng thư mục thử tách dưới <code>/srv</code> như sau. Kiểm tra tên chưa có bằng <code>sudo test -e</code> và <code>sudo test -L</code> trước:</p>
+<pre><code class="language-bash">sudo install -d -o root -g root -m 1777 /srv/linux-sticky-lab
+sudo -u labalice sh -c 'umask 0077; printf &quot;alice data\n&quot; &gt; /srv/linux-sticky-lab/alice.txt'
+sudo -u labbob rm -f -- /srv/linux-sticky-lab/alice.txt
+result=$?
+printf 'bob_delete_status=%s\n' &quot;$result&quot;
+sudo -u labalice cat /srv/linux-sticky-lab/alice.txt
+ls -ld /srv/linux-sticky-lab
+</code></pre>
+<p>1777 cho cả hai w+x nhưng sticky chặn Bob gỡ tên của Alice vì Bob cũng không sở hữu thư mục root. <strong>Minh họa:</strong> xóa trả khác 0, file vẫn có dữ liệu. Đây là thư mục thử dùng chung rộng trong VM; không lưu bí mật ngoài file nhỏ đã tạo. Alice có thể xóa file mình; root quản lý thư mục được. Không cần tắt sticky để hoàn thành phép thử.</p>
+<h3>7.7. ACL tùy chọn: quan sát mask và quyền hiệu lực</h3>
+<p>Nếu có <code>getfacl</code>, <code>setfacl</code> và filesystem hỗ trợ ACL, tạo thư mục con riêng. Alice có thể đọc file vì có x qua các thư mục; file mẫu thuộc root để Alice được xét bằng named user chứ không bằng owner:</p>
+<pre><code class="language-bash">command -v getfacl setfacl
+sudo install -d -o root -g labteam -m 2770 /srv/linux-team-lab/acl-demo
+sudo sh -c 'printf &quot;acl data\n&quot; &gt; /srv/linux-team-lab/acl-demo/mask.txt'
+sudo chmod 0600 /srv/linux-team-lab/acl-demo/mask.txt
+sudo setfacl -m u:labalice:rw,m::r /srv/linux-team-lab/acl-demo/mask.txt
+getfacl /srv/linux-team-lab/acl-demo/mask.txt
+sudo -u labalice cat /srv/linux-team-lab/acl-demo/mask.txt
+sudo -u labalice sh -c 'printf &quot;extra\n&quot; &gt;&gt; /srv/linux-team-lab/acl-demo/mask.txt'
+result=$?
+printf 'masked_write_status=%s\n' &quot;$result&quot;
+sudo setfacl -m m::rw /srv/linux-team-lab/acl-demo/mask.txt
+sudo -u labalice sh -c 'printf &quot;extra\n&quot; &gt;&gt; /srv/linux-team-lab/acl-demo/mask.txt'
+getfacl /srv/linux-team-lab/acl-demo/mask.txt
+</code></pre>
+<p><code>setfacl -m</code> sửa/thêm mục. <code>u:labalice:rw</code> cấp đọc/ghi cho Alice, <code>m::r</code> đặt mask chỉ đọc. <strong>Minh họa:</strong> <code>user:labalice:rw- #effective:r--</code>; đọc được nhưng append (ghi nối) bị từ chối. Nâng mask thành rw rồi ghi được. Không mở rộng other để sửa lỗi mask.</p>
+<p>Nếu lệnh đặt ACL báo <code>Operation not supported</code>, không giả định nó đã thành công; bỏ qua phần ACL trên filesystem ấy và giữ lab cơ bản. <code>getfacl</code> có thể vẫn hiện quyền truyền thống dù filesystem không hỗ trợ ACL mở rộng. Thông báo <code>Removing leading '/'...</code> của <code>getfacl</code> với đường dẫn tuyệt đối thường là thông báo cách trình bày tên, không tự chứng minh truy cập lỗi.</p>
+<h3>7.8. Default ACL: file mới kế thừa, file cũ không tự đổi</h3>
+<p>Dùng một thư mục con mới, không đặt default ACL lên toàn <code>/srv</code>:</p>
+<pre><code class="language-bash">sudo install -d -o root -g labteam -m 2770 /srv/linux-team-lab/acl-inherit
+sudo setfacl -m d:u::rwx,d:g::rwx,d:m::rwx,d:o::--- /srv/linux-team-lab/acl-inherit
+getfacl /srv/linux-team-lab/acl-inherit
+sudo -u labalice sh -c 'umask 0077; printf &quot;inherited\n&quot; &gt; /srv/linux-team-lab/acl-inherit/shared.txt'
+getfacl /srv/linux-team-lab/acl-inherit/shared.txt
+stat -c '%a %U:%G %n' /srv/linux-team-lab/acl-inherit/shared.txt
+</code></pre>
+<p><code>d:</code> chỉ mục default; <code>u::</code>, <code>g::</code>, <code>m::</code>, <code>o::</code> lần lượt là owner, nhóm sở hữu, mask, other. Default cho rwx nhưng shell tạo file text yêu cầu 0666, nên mode hiệu lực dự kiến 660, không có x. Dù shell đặt umask 0077, ở đây default ACL và mode yêu cầu quyết định quyền ban đầu theo cơ chế kế thừa, nên không suy ra 600 bằng công thức umask thông thường.</p>
+<p>Tự đọc các mục của file: quyền group có thể khai báo rwx nhưng <code>effective</code> chỉ rw do mask trên file; <code>stat</code> cho group <code>labteam</code>. Các file đã có trước khi đặt default ACL không tự đổi. Chuyển một file cũ vào bằng đổi tên cũng không phải phép tạo mới để áp dụng cùng quy tắc.</p>
+<p>Nếu muốn thử ứng dụng yêu cầu quyền hẹp, chạy <code>sudo -u labalice mktemp /srv/linux-team-lab/acl-inherit/private.XXXXXX</code> rồi xem ACL của <strong>đúng đường dẫn nó trả về</strong>: quyền hiệu lực không được mở rộng ngoài mode 0600 mà <code>mktemp</code> yêu cầu.</p>
+<h3>7.9. Kết thúc lab: kiểm tra trạng thái và quyết định giữ hay dọn</h3>
+<p>Trước khi kết thúc, xác nhận thư mục đội đã trở về 2770 và Alice đọc được ghi chú. Ghi lại <code>id</code> của hai tài khoản, <code>ls -ld</code>, <code>namei -l</code>, ACL nếu đã thử, và giải thích mỗi trường hợp bị từ chối. Không cần đặt mật khẩu cho tài khoản chỉ để nộp bài.</p>
+<p>Có thể giữ lab cho bài 26, nhưng ghi lại các tài khoản/thư mục đã tạo. Nếu muốn dọn, chỉ xóa những đối tượng <strong>do chính lab này tạo</strong>, xác nhận tên và không còn dùng bởi công việc khác. Các lệnh dưới đây xóa dữ liệu lab và thư mục cá nhân hai tài khoản, không thể xem như chỉ đổi quyền:</p>
+<pre><code class="language-bash">sudo rm -r -- /srv/linux-team-lab /srv/linux-sticky-lab
+sudo userdel -r labalice
+sudo userdel -r labbob
+getent group labteam
+sudo groupdel labteam
+</code></pre>
+<p>Nếu bỏ qua thử sticky thì bỏ đường dẫn sticky khỏi lệnh xóa. <code>userdel -r</code> xóa tài khoản cùng home và dữ liệu thư liên quan theo công cụ; nó không quét xóa mọi file sở hữu bởi UID trên toàn máy. Tài khoản còn tiến trình có thể khiến xóa thất bại: kiểm tra và đóng phiên lab trước, không ép xóa một tài khoản đang dùng.</p>
+<p>Nhóm riêng <code>labalice</code>/<code>labbob</code> có thể đã được <code>userdel</code> dọn tùy cấu hình; kiểm tra <code>getent group labalice</code>, <code>getent group labbob</code>. Chỉ <code>groupdel</code> nhóm còn lại nếu xác nhận là nhóm lab và không còn được dùng. Cuối cùng kiểm tra lại <code>getent passwd</code> cho hai tên và <code>sudo test -e</code> cho hai thư mục để xác nhận đã dọn. Nếu giữ lab, không chạy khối dọn này.</p>
+<h2>8. Gỡ lỗi <code>Permission denied</code> ở đúng tầng</h2>
+<h3>8.1. Bắt đầu từ thao tác và danh tính thực tế</h3>
+<p>Hãy xác định đang <strong>đọc nội dung</strong>, <strong>ghi nội dung</strong>, <strong>tạo tên</strong>, <strong>xóa tên</strong> hay <strong>thực thi</strong>. Rồi dùng <code>id</code> trong đúng phiên hoặc <code>sudo -u user id</code> cho phép thử mới. <code>id user</code> chỉ tra cấu hình, không chứng minh tiến trình cũ đã nhận nhóm mới.</p>
+<p>Với redirect, nhớ shell mở file: <code>sudo command &gt; file</code> không tự nâng quyền shell đang mở <code>file</code>. Trong lab, đặt redirect trong <code>sudo -u ... sh -c '...'</code> để rõ bên thực hiện. Không ghép dữ liệu không tin cậy vào chuỗi shell có đặc quyền; các chuỗi trong bài là đường dẫn cố định của lab.</p>
+<h3>8.2. Kiểm tra đường dẫn, chủ sở hữu và ACL</h3>
+<pre><code class="language-bash">namei -l /srv/linux-team-lab/note.txt
+ls -ld /srv/linux-team-lab
+ls -ln /srv/linux-team-lab/note.txt
+getfacl /srv/linux-team-lab /srv/linux-team-lab/note.txt
+</code></pre>
+<p>Đọc từng thư mục cha, rồi file cuối; xem UID/GID số nếu tên tra cứu có vẻ sai. ACL cần xem cả mục lẫn mask; dấu <code>+</code> trong <code>ls</code> là gợi ý để kiểm tra, không phải lời giải hoàn chỉnh. Việc đổi <code>chmod</code> có thể ảnh hưởng ACL nên đo lại sau sửa.</p>
+<p>Nếu file hiển thị bằng UID số sau khi xóa tài khoản, dữ liệu chưa tự đổi owner sang người khác. Tái sử dụng UID cho tài khoản mới có thể khiến file cũ được xem là thuộc danh tính mới; đây là lý do phải quản lý UID và dữ liệu còn sót, không chỉ tên tài khoản.</p>
+<h3>8.3. Bit quyền cho phép mà vẫn không ghi được</h3>
+<p><strong>Filesystem (hệ thống tệp)</strong> là lớp tổ chức file/thư mục và vùng lưu, như ext4. <strong>Mount (gắn hệ thống tệp)</strong> đưa một filesystem vào cây thư mục tại <strong>mount point (điểm gắn)</strong>, ví dụ dữ liệu USB hiện dưới <code>/media/usb</code>. Mount có tùy chọn riêng, như <code>ro</code> (read-only, chỉ đọc), <code>noexec</code> (hạn chế thực thi qua cơ chế tương ứng) hoặc <code>nosuid</code> (không áp dụng nâng danh tính từ bit set-ID).</p>
+<pre><code class="language-bash">findmnt -T /srv/linux-team-lab -o TARGET,FSTYPE,OPTIONS
+</code></pre>
+<p><code>findmnt -T</code> tìm mount chứa đường dẫn; <code>TARGET</code> là điểm gắn, <code>FSTYPE</code> là loại filesystem, <code>OPTIONS</code> là tùy chọn. Lệnh chỉ xem thông tin. <code>chmod 777</code> không biến mount <code>ro</code> thành ghi được; đừng tự remount filesystem chỉ để bỏ qua nguyên nhân chưa hiểu.</p>
+<p><strong>DAC (Discretionary Access Control)</strong> là lớp quyền theo owner/group/ACL mà chủ sở hữu được phép quản lý trong giới hạn hệ thống. <strong>MAC (Mandatory Access Control)</strong> là lớp chính sách bắt buộc bổ sung, thường gặp qua SELinux hoặc AppArmor. DAC cho phép chưa có nghĩa MAC cho phép. SELinux có thể kiểm tra nhãn của đối tượng và tiến trình; AppArmor có thể áp hồ sơ hạn chế cho chương trình. Bài 26 sẽ đi sâu cách đọc chẩn đoán; trong bài này không tắt chính sách để “sửa” lỗi. Có thể đối chiếu <a href="https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/using_selinux/getting-started-with-selinux">Red Hat: SELinux</a> và <a href="https://documentation.ubuntu.com/server/how-to/security/apparmor/">Ubuntu: AppArmor</a>.</p>
+<p>Các cờ bảo vệ như <strong>immutable</strong> (không cho thay đổi theo các thao tác bị cờ này chặn) cũng có thể ảnh hưởng. <code>lsattr file</code> xem cờ trên filesystem hỗ trợ; ký tự <code>i</code> là gợi ý immutable. Không phải mọi filesystem đều hỗ trợ <code>lsattr</code>. Đầy dung lượng thường cho lỗi khác như <code>No space left on device</code>, không nên gộp mọi lỗi ghi thành lỗi chmod.</p>
+<h3>8.4. Vì sao <code>chmod -R 777</code> thường làm hỏng cách bảo vệ?</h3>
+<p><code>-R</code> là <strong>recursive (đệ quy)</strong>: áp dụng xuống cả cây thư mục. 777 cấp cả đọc/ghi/x cho mọi lớp, có thể làm nội dung lộ ra, cho người khác thay file chương trình/cấu hình, và đặt x không cần thiết lên file text. Nó cũng không giải quyết ACL khác tầng, mount chỉ đọc hoặc MAC theo đúng nguyên nhân.</p>
+<p>Chọn thay đổi nhỏ theo nhu cầu: cần nhóm viết thì cấp g+w cho đúng đối tượng hoặc thiết kế thư mục cộng tác; cần đọc file thì kiểm tra đường dẫn và r; cần tạo file thì kiểm tra w+x ở thư mục. Khi muốn thêm x chỉ cho thư mục hoặc file vốn executable, cú pháp <code>X</code> của chmod có ý nghĩa điều kiện, nhưng vẫn phải hiểu phạm vi trước khi dùng trên cây thật. Không chạy sửa đệ quy rộng trong lab này.</p>
+<h3>8.5. Các mặc định không đồng nhất giữa môi trường</h3>
+<ul>
+<li><code>useradd</code> và <code>adduser</code> có thể là các công cụ khác nhau; distro có mặc định khác cho nhóm riêng, home, shell và khóa mật khẩu. Lab dùng tùy chọn rõ, kiểm tra kết quả bằng <code>getent</code>/<code>id</code>.</li>
+<li>Shell cũ không tự nhận nhóm mới. Dịch vụ đang chạy cũng có danh tính giữ từ lúc khởi chạy; có thể cần khởi động lại đúng dịch vụ sau thay cấu hình, không chỉ sửa <code>/etc/group</code>.</li>
+<li>Trên FAT hoặc một số mount chia sẻ, quyền/owner có thể được mô phỏng từ tùy chọn mount thay vì lưu như ext4. <code>chmod</code> không nhất thiết có tác dụng như trên filesystem Linux cục bộ.</li>
+<li>Trong container, root có thể thiếu capability, UID có ánh xạ và tài khoản bên trong khác bên ngoài; thử nghiệm “root đọc được” không phải kết luận cho mọi môi trường.</li>
+</ul>
+<h2>9. Tự kiểm tra và tiêu chí đối chiếu</h2>
+<ol>
+<li>File thuộc Alice có mode 0040, Alice thuộc nhóm sở hữu. Trong mô hình cơ bản, Alice đọc được không? Có được lấy group r khi owner thiếu r không?</li>
+<li>Thư mục cho Alice x nhưng không r, file bên trong cho r. Vì sao đọc tên đã biết được nhưng liệt kê tên thất bại?</li>
+<li>File mode 0400 nằm trong thư mục Alice có w+x, không sticky và không cơ chế chặn khác. Alice xóa tên được không? Đang sửa đối tượng nào?</li>
+<li>Mode yêu cầu 0666, umask 0001 và không default ACL cho quyền gì? Vì sao phép trừ số sai?</li>
+<li>Thư mục root:labteam mode 2770, Alice tạo file với umask 0077. Nhóm và quyền file dự kiến là gì?</li>
+<li>Thêm Alice vào <code>labteam</code>, <code>id labalice</code> có nhóm mới nhưng <code>id</code> trong phiên Alice cũ không có. Phải kiểm tra và làm gì tiếp?</li>
+<li><code>user:labalice:rw-</code>, <code>mask::r--</code> trên file root:root. Alice có ghi được qua mục này không? Sau <code>chmod g-w</code> cần xem lại gì?</li>
+<li>Default ACL rwx của group có tự biến file yêu cầu 0666 thành executable không? Có đổi file cũ không?</li>
+<li>Sticky bit có ngăn một người sửa nội dung file đang cấp w cho họ không?</li>
+<li>Mode và ACL đều cho ghi nhưng mount chỉ đọc. Tăng mode lên 777 có giải quyết không?</li>
+</ol>
+<p><strong>Tiêu chí tự đối chiếu:</strong></p>
+<ul>
+<li>Câu 1–2: owner đã khớp không rơi sang group; r thư mục là liệt kê, x là tìm/đi qua, r file là đọc nội dung.</li>
+<li>Câu 3: sửa mục tên trong thư mục, không cần ghi nội dung file; còn phải xét sticky và bảo vệ bổ sung.</li>
+<li>Câu 4: vẫn 0666 vì bit bị mask loại vốn chưa có; umask là thao tác bit.</li>
+<li>Câu 5: file mới thường <code>labalice:labteam</code>, mode 600; setgid giữ group không tự cấp g+w.</li>
+<li>Câu 6: tra cấu hình khác với nhóm tiến trình; đăng nhập phiên mới rồi xác nhận <code>id</code>.</li>
+<li>Câu 7: hiệu lực chỉ r, không w; xem lại mask và mọi mục ACL chịu mask sau chmod.</li>
+<li>Câu 8–9: default chỉ ảnh hưởng tạo mới và bị mode yêu cầu giới hạn; sticky bảo vệ gỡ/đổi tên, không thay quyền ghi nội dung.</li>
+<li>Câu 10: chẩn đoán mount/chính sách đúng tầng, không tăng quyền vô điều kiện.</li>
+</ul>
+<p>Bài tập áp dụng: thiết kế thư mục mà đội tạo file chung, người ngoài không vào, file text mới không executable. Chỉ ra owner/group/mode thư mục, umask hoặc default ACL, và cách kiểm tra bằng hai danh tính. Nếu muốn mọi thành viên <strong>không xóa file của nhau</strong>, giải thích tác dụng và giới hạn của sticky; nếu muốn mọi thành viên <strong>không sửa nội dung của nhau</strong>, phải thiết kế quyền file khác, không chỉ thêm sticky.</p>
+<h2>10. Tóm tắt mô hình cần nhớ</h2>
+<p>Tài khoản và nhóm là cấu hình danh tính; tiến trình giữ các ID và nhóm dùng để kiểm tra thực tế. Để mở file qua đường dẫn, phải đi qua các thư mục cha rồi có quyền thao tác cần thiết trên đối tượng cuối. Quyền nội dung và quyền sửa tên là hai việc khác nhau.</p>
+<p><code>chmod</code> sửa mode hiện tại; <code>chown</code>/<code>chgrp</code> sửa sở hữu; umask hạn chế quyền lúc tạo; setgid thư mục giữ nhóm của đối tượng mới; default ACL đặt mẫu quyền kế thừa; mask giới hạn một số mục ACL; sticky hạn chế gỡ/đổi tên. Khi gặp lỗi, xác định đúng thao tác, đúng danh tính và đúng tầng rồi sửa nhỏ nhất cần thiết.</p>
+<p>Bài 11 sẽ học package và thư viện: hiểu quyền giúp phân biệt “chương trình chưa cài”, “không tìm đúng đường dẫn” và “đã có nhưng không được truy cập/thực thi”.</p>
+<h2>Tài liệu kiểm chứng và đọc tiếp</h2>
+<p>Các tài liệu dưới đây đã được đối chiếu khi biên soạn; kiểm tra tài liệu/phiên bản địa phương khi làm trên distro hoặc công cụ khác:</p>
+<ul>
+<li><a href="https://man7.org/linux/man-pages/man7/credentials.7.html">credentials(7)</a>, <a href="https://man7.org/linux/man-pages/man7/path_resolution.7.html">path_resolution(7)</a>: ID tiến trình và kiểm tra khi đi qua đường dẫn.</li>
+<li><a href="https://man7.org/linux/man-pages/man1/getent.1.html">getent(1)</a>, <a href="https://man7.org/linux/man-pages/man8/useradd.8.html">useradd(8)</a>, <a href="https://man7.org/linux/man-pages/man8/usermod.8.html">usermod(8)</a>: tra cứu và quản lý tài khoản/nhóm.</li>
+<li><a href="https://man7.org/linux/man-pages/man2/umask.2.html">umask(2)</a>, <a href="https://man7.org/linux/man-pages/man2/chmod.2.html">chmod(2)</a>, <a href="https://www.gnu.org/software/coreutils/manual/">GNU Coreutils manual</a>: mode, quyền thư mục và các bit đặc biệt.</li>
+<li><a href="https://man7.org/linux/man-pages/man5/acl.5.html">acl(5)</a>, <a href="https://man7.org/linux/man-pages/man1/getfacl.1.html">getfacl(1)</a>, <a href="https://man7.org/linux/man-pages/man1/setfacl.1.html">setfacl(1)</a>: thuật toán ACL, mask và kế thừa.</li>
+<li><a href="https://man7.org/linux/man-pages/man2/execve.2.html">execve(2)</a>, <a href="https://man7.org/linux/man-pages/man7/capabilities.7.html">capabilities(7)</a>: danh tính và đặc quyền khi chạy chương trình.</li>
+</ul>
+<p><code>man</code> mở trang hướng dẫn cài trên máy: thử <code>man id</code>, <code>man chmod</code>, <code>man umask</code>, <code>man 5 acl</code>, <code>man 7 credentials</code>. Số 5 chọn nhóm định dạng file, số 7 chọn nhóm khái niệm. <code>umask</code> còn là lệnh tích hợp trong Bash, nên <code>help umask</code> xem đúng cú pháp của shell đang dùng. Nếu không cài man, đọc trợ giúp của công cụ và tài liệu trực tuyến tương ứng.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../06-xu-ly-van-ban/README.html">← 02.06</a> · <a href="../08-package-va-thu-vien/README.html">02.08 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

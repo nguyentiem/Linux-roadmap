@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05.05 · Debugging, tracing và phân tích crash</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>05.05 · Debugging, tracing và phân tích crash</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Gỡ lỗi và hiệu năng</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../04-io-network-performance/README.html">← 05.04</a> · <a href="../../ROADMAP.html">Chọn phần tiếp theo</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L34</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Dòng gây crash có phải nơi sinh lỗi?</h2>
+<p><img src="diagrams/34.drawio.svg" alt="Ghi sai trước đó → Con trỏ bị hỏng → Lỗi khi đọc sau" /></p>
+<p><strong>Cơ chế.</strong> Backtrace mô tả ngăn xếp tại thời điểm dừng. Nếu một lần ghi trước đó đã làm hỏng địa chỉ, lệnh đọc hợp lệ về mặt cú pháp vẫn có thể gây lỗi.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Nếu chương trình lab dừng ở strlen sau khi chép chuỗi, so kích thước vùng đích với số byte kể cả ký tự kết thúc. Dùng bản build có AddressSanitizer để tìm lần truy cập sai đầu tiên được báo.</p>
+<p><a href="diagrams/34.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../04-kernel-internals/02-quan-ly-bo-nho/README.html">Liên hệ bài 17 — Quản lý bộ nhớ và page fault</a></p>
+<h2>Mục tiêu: chọn công cụ theo câu hỏi cần trả lời</h2>
+<p>Một chương trình thu thập dữ liệu bỗng dừng: nó đang chờ file, dùng hết CPU, chờ một khóa hay đã crash? “Chạy lại cho hết lỗi” không giữ được bằng chứng. Ngược lại, bật mọi công cụ cùng lúc có thể thay đổi thời gian chạy và khiến lỗi biến mất.</p>
+<p>Bài này đi từ câu hỏi đến phép đo: syscall nào thất bại, CPU dành cho phần nào, luồng chờ ở đâu và trạng thái lúc dừng ra sao. Nên đã học bài 16, 31–33 và C cơ bản. Lab chỉ chạy chương trình nhỏ do chính bạn tạo, không gây lỗi kernel, không attach vào dịch vụ của người khác và không hạ chính sách bảo vệ host.</p>
+<p>Sau bài, bạn cần đọc một trace lỗi file, backtrace có biến/dòng nguồn, phân biệt sampling với thời gian chờ, biết giới hạn core dump và mô tả được oops/panic/kdump mà không cần gây panic thật.</p>
+<h2>1. Debug, trace và profile nhìn những lớp nào?</h2>
+<p><strong>Process — tiến trình</strong> là một lần chương trình đang chạy, có mã <strong>PID</strong> và tài nguyên riêng do hệ thống quản lý. <strong>Thread — luồng thực thi</strong> là một dòng công việc bên trong process; các thread cùng process thường chia sẻ bộ nhớ. <strong>Kernel — nhân hệ điều hành</strong> quản lý CPU, bộ nhớ và tài nguyên; <strong>user space — không gian ứng dụng</strong> là nơi chương trình C/Python của bạn chạy.</p>
+<p><strong>Debugging — gỡ lỗi</strong> là kiểm tra trạng thái và điều khiển thực thi để tìm vì sao hành vi khác mong đợi. <strong>Debugger — công cụ gỡ lỗi</strong>, ví dụ GDB, có thể dừng chương trình, xem biến hoặc chạy từng bước. <strong>Tracing — ghi dấu vết sự kiện</strong> ghi điều gì xảy ra theo thời gian, như syscall mở file thất bại. <strong>Profiling — lập hồ sơ hoạt động</strong> thu thống kê để biết thời gian/tài nguyên tập trung ở đâu, thường bằng lấy mẫu. Ba cách có thể phối hợp, nhưng không trả lời cùng một câu hỏi.</p>
+<p><strong>System call — lời gọi hệ thống</strong>, viết <strong>syscall</strong>, là yêu cầu ứng dụng gửi kernel, ví dụ <code>openat</code> mở file. <code>strace</code> ghi syscall/signal của process; nó không ghi mọi hàm C hay mọi truy cập bộ nhớ. <strong>Signal — tín hiệu</strong> là thông báo sự kiện/điều khiển, ví dụ SIGABRT ở lab. Một hàm đang tính toán trong user space có thể dùng CPU cao mà không có nhiều syscall. Xem <a href="https://man7.org/linux/man-pages/man1/strace.1.html">strace(1)</a>.</p>
+<p><strong>Sample — mẫu quan sát</strong> là trạng thái ghi lại khi công cụ lấy mẫu; <code>perf</code> có thể đếm sự kiện và ghi mẫu CPU. <strong>On-CPU</strong> là lúc task đang được CPU thực hiện; <strong>off-CPU</strong> là khoảng task không chạy trên CPU, có thể do chờ dữ liệu, chờ khóa hoặc chưa được lập lịch. <strong>Task</strong> là đơn vị thực thi kernel quản lý, thường tương ứng thread Linux. Hồ sơ CPU chủ yếu thấy on-CPU không tự giải thích mọi giây ứng dụng chậm ngoài đời.</p>
+<p>Bảng dưới chọn điểm bắt đầu, không là công thức một công cụ chẩn đoán mọi nguyên nhân:</p>
+<table>
+<thead>
+<tr>
+<th>Câu hỏi</th>
+<th>Công cụ/nguồn phù hợp</th>
+<th>Điều chưa được kết luận</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Mở file/socket nào thất bại?</td>
+<td><code>strace</code>, mã lỗi, log</td>
+<td>Không thấy toàn bộ xử lý trong ứng dụng</td>
+</tr>
+<tr>
+<td>CPU được dùng ở hàm nào?</td>
+<td><code>perf</code> sampling, symbol</td>
+<td>Không đo đầy đủ thời gian off-CPU</td>
+</tr>
+<tr>
+<td>Thread chờ ở đâu?</td>
+<td><code>ps</code> trạng thái/wchan, GDB các thread, tracing chờ khi phù hợp</td>
+<td>Một ảnh chụp chưa chứng minh deadlock</td>
+</tr>
+<tr>
+<td>Crash với biến và đường gọi nào?</td>
+<td>GDB, core và binary khớp</td>
+<td>Điểm dừng chưa chắc là nguyên nhân gốc</td>
+</tr>
+<tr>
+<td>Sự kiện/hàm kernel nào diễn ra?</td>
+<td>ftrace hoặc công cụ eBPF được cấu hình đúng</td>
+<td>Cần quyền, hỗ trợ và đánh giá tác động</td>
+</tr>
+</tbody>
+</table>
+<h2>2. Địa chỉ máy biến thành tên hàm và dòng nguồn thế nào?</h2>
+<p><strong>Executable/binary — file chương trình thực thi</strong> chứa mã mà hệ thống nạp chạy. <strong>Symbol — tên gắn với vị trí mã/dữ liệu</strong> giúp đổi địa chỉ thành tên như <code>process_request</code>. <strong>Debug information — thông tin gỡ lỗi</strong> mô tả dòng nguồn, kiểu và biến để debugger liên hệ mã máy với C. <strong>Build — một lần/quy trình tạo binary</strong> bao gồm source, tùy chọn compiler và thư viện; <strong>compiler — trình biên dịch</strong> như GCC chuyển source thành mã máy.</p>
+<p><code>gcc -g</code> tạo thông tin gỡ lỗi cho lab; <code>-O0</code> giảm tối ưu để dễ đối chiếu. <strong>Optimization — tối ưu</strong> có thể <strong>inline — đưa nội dung hàm vào chỗ gọi</strong>, bỏ biến không cần và đổi cách tổ chức lời gọi. GDB hiển thị <code>&lt;optimized out&gt;</code> không tự nghĩa biến trong source bị lỗi, mà có thể không còn vị trí lưu giá trị để xem. Không suy số frame luôn bằng số hàm source đã đi qua. Xem <a href="https://sourceware.org/gdb/current/onlinedocs/gdb.html/Optimized-Code.html">GDB và mã tối ưu</a>.</p>
+<p>Binary, thư viện và debug info phải khớp <strong>build thật lúc lỗi</strong>. Cùng tên file/cùng version ứng dụng chưa bảo đảm khớp compiler option hoặc bản vá. <strong>Build ID — mã nhận dạng build</strong> nếu ELF có là cách hỗ trợ tìm đúng bộ symbol; <strong>ELF</strong> là định dạng binary phổ biến của Linux. <code>readelf -n ./crash-lab</code> đọc ghi chú ELF, trong đó có thể có Build ID; không tự chứng minh bộ thư viện đã khớp.</p>
+<p>Giữ binary/source lab khi đọc core, không biên dịch ghi đè rồi mở core cũ với file mới. <strong>Core file/core dump — ảnh trạng thái bộ nhớ và thanh ghi của process</strong> giúp xem lại sau khi process đã mất; không phải source hay nhật ký mọi bước trước crash. Nó có thể chứa dữ liệu nhạy cảm, cần lưu và giới hạn quyền theo phạm vi đang phân tích.</p>
+<h2>3. Lab 1: trace một lỗi mở file có thể tái tạo</h2>
+<p><strong>Terminal — cửa sổ giao tiếp văn bản</strong> hiển thị lệnh/kết quả; <strong>shell — trình đọc và thực hiện lệnh</strong>, ở đây là Bash. Cần GCC, GDB, strace và Python 3 cho phần tương ứng. <code>command -v TEN_LENH</code> tìm công cụ trong <strong>PATH — danh sách thư mục tìm lệnh</strong>, không xác nhận kernel cho phép công cụ theo dõi.</p>
+<p>Trong Bash thường không bật <code>set -e</code>, tạo thư mục tạm riêng để không ghi đè bài làm cũ. <code>mktemp -d</code> tạo thư mục mới và in đường dẫn; chỉ tiếp tục khi thành công. Kiểm tra thành công trước bước sau:</p>
+<pre><code class="language-bash">debug_lab=$(mktemp -d)
+cd -- &quot;$debug_lab&quot; || exit 1
+printf 'trace fixture\n' &gt; sample.txt
+strace -o missing.log -e trace=openat,open,read,write,close cat -- no-such-file
+trace_status=$?
+printf 'cat/trace status=%s\n' &quot;$trace_status&quot;
+cat missing.log
+</code></pre>
+<p>Thư mục tạm mới giúp bảo đảm không có file <code>no-such-file</code> do bài làm trước để lại. <code>strace -o</code> giữ trace riêng, không trộn vào stdout dữ liệu chương trình; <code>-e trace=...</code> giới hạn loại syscall. <code>$?</code> lấy kết quả lệnh vừa kết thúc, cần lưu trước lệnh khác. Khi tracer chạy được, trạng thái phản ánh kết quả chương trình theo quy tắc công cụ; nếu tracer tự lỗi quyền/khởi chạy thì phải đọc lỗi trước, không kết luận đã đo cat.</p>
+<p>Ví dụ <strong>minh họa</strong>, lược bỏ thao tác đọc thư viện khởi động:</p>
+<pre><code class="language-text">openat(AT_FDCWD, &quot;no-such-file&quot;, O_RDONLY) = -1 ENOENT (No such file or directory)
+... write(2, ... thong bao loi ...) ...
++++ exited with 1 +++
+</code></pre>
+<p><strong><code>ENOENT</code></strong> là mã không tìm thấy file/thành phần đường dẫn; <strong>FD — file descriptor</strong> là số nhận diện tài nguyên mở trong process, <code>2</code> thường là stderr — đầu ra báo lỗi. Không có FD thành công cho file này để đọc. <code>AT_FDCWD</code> cho biết đường dẫn tương đối theo thư mục hiện tại. Những <code>read</code> khác trong trace có thể thuộc bộ nạp thư viện, không chứng minh cat đọc được file thiếu.</p>
+<p>Đổi <code>no-such-file</code> thành <code>sample.txt</code>, lưu trace khác và tìm lần mở file thành công rồi các FD/số byte tương ứng. Muốn theo con do ứng dụng tạo, dùng <code>strace -f</code>; <strong>attach — gắn vào process đang chạy</strong> với <code>-p PID</code> có thể bị permission — quyền xem/tác động tài nguyên — và chính sách ptrace hạn chế. <strong>Ptrace</strong> là cơ chế kiểm soát/quan sát process mà nhiều debugger/tracer dùng. Lab ưu tiên khởi chạy đối tượng của mình, không thay <code>ptrace_scope</code> host để vượt giới hạn.</p>
+<h2>4. Lab 2: dừng tại SIGABRT rồi đọc đường gọi và biến</h2>
+<h3>4.1. Tạo một lỗi ứng dụng có chủ đích</h3>
+<p>Lưu <code>crash.c</code> trong thư mục lab:</p>
+<pre><code class="language-c">#include &lt;stdlib.h&gt;
+
+static void process_request(int request_id) {
+    if (request_id == 42) abort();
+}
+
+int main(void) {
+    process_request(42);
+    return 0;
+}
+</code></pre>
+<p><code>abort()</code> yêu cầu kết thúc bất thường bằng <strong>SIGABRT — tín hiệu hủy thực thi ứng dụng</strong> theo cơ chế thư viện/hệ thống. Đây là process C do bạn tạo; không phải segfault, không phải kernel panic, không sửa file dữ liệu thật. <strong>SIGSEGV — tín hiệu truy cập bộ nhớ sai</strong> là nguyên nhân khác, không dùng thay tên SIGABRT khi báo cáo lab.</p>
+<pre><code class="language-bash">gcc -Wall -Wextra -g -O0 crash.c -o crash-lab
+( ulimit -c 0; gdb -q ./crash-lab )
+</code></pre>
+<p>Chỉ tiếp tục khi biên dịch thành công. <code>-Wall -Wextra</code> bật nhóm cảnh báo. <strong><code>ulimit -c</code></strong> điều khiển giới hạn kích thước core cho process trong phạm vi shell; dấu <code>(...)</code> chạy trong shell con, nên không đổi giới hạn shell ngoài. Đặt 0 tránh core file thông thường do cơ chế hệ điều hành của lần thử này, nhưng nếu core_pattern dùng chương trình nhận core thì quy tắc giới hạn có ngoại lệ; không dựa vào nó như một cam kết kiểm soát mọi cơ chế dump. Lab dừng tại signal trong GDB rồi kết thúc inferior, không yêu cầu tiếp tục cho OS tự dump. Nguồn: <a href="https://man7.org/linux/man-pages/man5/core.5.html">core(5)</a>.</p>
+<p>GDB là debugger; <code>-q</code> bỏ banner dài. <strong>Inferior — chương trình bị GDB điều khiển</strong> là <code>crash-lab</code>, khác process GDB. Trong dấu nhắc <code>(gdb)</code>, gõ:</p>
+<pre><code class="language-gdb">run
+bt
+</code></pre>
+<p><code>run</code> khởi chạy inferior. Kỳ vọng GDB dừng vì <code>Program received signal SIGABRT</code> trước khi chương trình kết thúc theo tín hiệu. <strong>Backtrace — chuỗi lời gọi hiện tại</strong> hiển thị bằng <code>bt</code>; <strong>stack — ngăn xếp lời gọi</strong> giữ trạng thái các hàm đang hoạt động; <strong>frame — khung gọi hàm</strong> biểu diễn một lần gọi còn trong chuỗi đó. Frame <code>#0</code> là vị trí hiện tại, frame sau là nơi gọi nó. Xem <a href="https://sourceware.org/gdb/current/onlinedocs/gdb.html/Backtrace.html">GDB backtrace</a>.</p>
+<h3>4.2. Chọn frame thuộc code của bạn, không đoán chỉ số</h3>
+<p>Backtrace <strong>minh họa đã lược</strong>, chỉ số/libc/dòng source trên máy thật có thể khác:</p>
+<pre><code class="language-text">#0 ... ham trong thu vien phat signal ...
+#1 ...
+#N process_request (request_id=42) at crash.c:4
+#M main () at crash.c:8
+</code></pre>
+<p><code>N</code>, <code>M</code> là giá trị giữ chỗ, <strong>không gõ <code>frame N</code> nguyên chữ</strong>. Lấy số thật đứng trước <code>process_request</code>, ví dụ nếu <code>#4</code> thì:</p>
+<pre><code class="language-gdb">frame 4
+info args
+info locals
+print request_id
+list
+</code></pre>
+<p><code>frame 4</code> chọn khung, <code>info args</code> xem đối số, <code>info locals</code> xem biến cục bộ, <code>print</code> đọc giá trị, <code>list</code> xem source quanh vị trí chọn. <strong>Đối số</strong> là dữ liệu truyền vào hàm; <code>request_id</code> là đối số nên <code>info locals</code> có thể nói không có biến cục bộ — đó không phải lỗi debugger. Kỳ vọng <code>print request_id</code> là 42, khớp nhánh gọi abort. Xem <a href="https://sourceware.org/gdb/current/onlinedocs/gdb.html/Variables.html">GDB variables</a>.</p>
+<p>Nếu chưa có symbol cho libc, một số frame có thể hiện địa chỉ/tên ít thông tin; vẫn cần tìm frame source lab có <code>-g</code>. Nếu không tìm thấy, kiểm tra mở đúng binary, source và build; không chọn ngẫu nhiên frame số 4 của máy khác.</p>
+<p>Thoát bằng <code>quit</code>, xác nhận kết thúc inferior nếu GDB hỏi. Không gõ <code>continue</code> sau SIGABRT nếu mục tiêu chỉ là đọc trạng thái lab này. Với chương trình nhiều thread, <code>thread apply all bt</code> xem mọi thread; một <code>bt</code> mặc định chỉ xem thread đang chọn.</p>
+<h3>4.3. Tùy chọn: lưu ảnh process bằng GDB, không sửa core_pattern</h3>
+<p>Khi đang dừng ở SIGABRT, có thể tạo file <strong>chỉ của fixture</strong>:</p>
+<pre><code class="language-gdb">generate-core-file ./crash-lab.core
+quit
+</code></pre>
+<p>Kiểm tra file được tạo thành công, xác nhận kết thúc inferior rồi mở lại:</p>
+<pre><code class="language-bash">gdb -q ./crash-lab ./crash-lab.core
+</code></pre>
+<p>Trong GDB đọc <code>bt</code>, chọn frame thật của <code>process_request</code> và <code>print request_id</code>. Core do debugger tạo là ảnh lúc dừng được chọn, không là lịch sử chạy. Kernel/debugger và mapping có thể ảnh hưởng phần dữ liệu được lưu; gặp cảnh báo cần đọc, không mặc định file có mọi byte. Xem <a href="https://sourceware.org/gdb/current/onlinedocs/gdb.html/Core-File-Generation.html">GDB core generation</a>.</p>
+<p>Cơ chế dump tự động ngoài GDB còn phụ thuộc <code>/proc/sys/kernel/core_pattern</code>, quyền, cấu hình và nơi nhận. Chỉ đọc <code>ulimit -c</code>, <code>cat /proc/sys/kernel/core_pattern</code>; trên hệ dùng systemd-coredump có thể dùng <code>coredumpctl list/info</code> khi được phép. Có công cụ không chứng minh đã lưu core, còn chưa thấy file <code>core</code> trong thư mục không chứng minh chưa dump. Không sửa core_pattern toàn hệ để ép đường dẫn lab. Chỉ giữ/chia sẻ core fixture phù hợp; xóa nó sau học nếu không cần.</p>
+<h2>5. Lab 3: đo CPU có thời gian giới hạn bằng perf</h2>
+<p><strong>Counter — bộ đếm sự kiện</strong> cộng số lần/thời gian sự kiện được hỗ trợ. <strong>Hardware counter — bộ đếm phần cứng</strong> như cycles phụ thuộc CPU/VM; <strong>software event — sự kiện phần mềm</strong> như task-clock/cpu-clock cho một góc đo khác. <strong>Call graph — cây/chuỗi lời gọi</strong> giúp nối sample đến nơi gọi. <code>perf stat</code> thống kê, <code>perf record</code> ghi mẫu vào file, <code>perf report</code> đọc file; ba lệnh không thay nhau.</p>
+<p>Lab tùy chọn nếu có perf đúng môi trường và quyền. Không hạ <code>perf_event_paranoid</code> trên host. Quyền truy cập có thể phụ thuộc policy, capability và container/VM; phần cứng không được ảo hóa đủ cũng có thể không có counter. Xem <a href="https://docs.kernel.org/admin-guide/perf-security.html">perf security của kernel</a>.</p>
+<pre><code class="language-bash">perf stat -e task-clock -- timeout 3s python3 -c 'while True: pass'
+perf_status=$?
+printf 'perf/child status=%s\n' &quot;$perf_status&quot;
+</code></pre>
+<p><strong>Workload — công việc đưa vào phép đo</strong> ở đây là vòng lặp Python cố ý dùng CPU, giới hạn khoảng 3 giây bằng <code>timeout</code>. <strong>Elapsed time — thời gian trôi qua</strong> khác thời gian CPU thực dùng; task có thể không được CPU chạy liên tục. <code>timeout</code> thường trả 124 khi hết hạn, nên trạng thái khác 0 ở lần thành công này không tự là perf hỏng; đọc cả dữ liệu và stderr. Nếu perf không đo được do quyền/tool mismatch, ghi hạn chế đó và dừng phần đo, không tuyên bố đã có sample. Xem <a href="https://man7.org/linux/man-pages/man1/perf-stat.1.html">perf-stat(1)</a>.</p>
+<p>Chỉ khi điều kiện đo phù hợp, ghi mẫu trong thư mục lab:</p>
+<pre><code class="language-bash">perf record -e cpu-clock -g -o perf-lab.data -- timeout 3s python3 -c 'while True: pass'
+perf report --stdio -i perf-lab.data
+</code></pre>
+<p><code>-g</code> yêu cầu ghi thông tin call graph theo khả năng/cách unwinding của môi trường; <strong>unwinding — dựng lại chuỗi lời gọi</strong> dựa vào thông tin trạng thái/symbol. Chỉ report file thực sự được ghi có sample; file rỗng hay report lỗi không là kết quả “CPU 0”. Xem <a href="https://man7.org/linux/man-pages/man1/perf-record.1.html">perf-record(1)</a>.</p>
+<p>Trong report, đọc số sample, sự kiện, cột tỷ lệ và symbol chiếm nhiều mẫu. Profile Python có thể chủ yếu thấy mã interpreter — bộ thông dịch thực thi Python — hoặc thiếu stack ngôn ngữ; muốn thấy hàm Python đầy đủ cần cơ chế/công cụ tương thích bản Python/perf. Không diễn giải một tên thư viện thành dòng Python mà công cụ chưa ánh xạ được.</p>
+<p><strong>Flame graph — biểu đồ xếp chuỗi gọi theo số mẫu</strong> nếu tạo từ profile có ô rộng khi nhận nhiều sample theo cách đo, không tự chứng minh hàm chậm trong mỗi lần gọi. Khi xem tỷ lệ, biết đang đọc self — mẫu tại chính hàm — hay children — phần bao gồm hàm được gọi — tránh cộng trùng. Sampling có sai số và tác động đo; dùng cùng workload/cách đo khi so sánh.</p>
+<h2>6. ftrace và eBPF bổ sung điều gì, và vì sao không bật tùy tiện?</h2>
+<p><strong>ftrace</strong> là hệ quan sát/tracing kernel, hỗ trợ <strong>tracepoint — điểm sự kiện đã định nghĩa</strong> và theo dõi hàm khi kernel được cấu hình hỗ trợ. <strong>tracefs — cây file giao diện tracing</strong> thường ở <code>/sys/kernel/tracing</code>; bố cục/cách truy cập có thể khác. Đọc điểm có sẵn và cấu hình là việc khác với ghi để bật tracing. Không cần ghi <code>tracing_on</code>, chọn tracer hay thay trace buffer host trong lab này. Xem <a href="https://docs.kernel.org/trace/ftrace.html">ftrace của kernel</a>.</p>
+<p><strong>eBPF</strong> cho phép nạp chương trình theo cơ chế/ràng buộc của kernel vào hook — điểm gắn xử lý/sự kiện — để quan sát hoặc xử lý theo loại chương trình. <strong>Verifier — bộ kiểm tra trước khi nạp</strong> kiểm chứng các điều kiện an toàn theo mô hình kernel; có verifier không có nghĩa mọi chương trình đo đều không tác động hệ thống hay mọi user được phép nạp. Phiên bản kernel, helper — hàm hỗ trợ được phép — quyền và kiểu hook quyết định dùng được gì. Xem <a href="https://docs.kernel.org/bpf/verifier.html">eBPF verifier</a>.</p>
+<p><strong>Overhead — chi phí thêm do đo</strong> có thể làm CPU/thời gian thay đổi. Tracer có thể đổi thứ tự chạy giữa thread, làm race — lỗi phụ thuộc truy cập/thứ tự đồng thời — khó tái tạo hoặc biến mất. Vì vậy bắt đầu từ câu hỏi hẹp, giới hạn đối tượng/thời gian/dữ liệu, ghi baseline — kết quả khi chưa bật công cụ — trước khi so. Không coi “hết lỗi khi attach” là đã sửa chương trình.</p>
+<h2>7. Crash ứng dụng khác oops/panic của kernel thế nào?</h2>
+<p><strong>Oops</strong> là báo cáo lỗi trong kernel; hệ có thể tiếp tục tùy lỗi/cấu hình nhưng trạng thái có thể đã bị ảnh hưởng. <strong>Panic</strong> là đường xử lý lỗi nghiêm trọng làm kernel ngừng vận hành bình thường; hệ có thể dừng hoặc reboot theo cấu hình. Không suy “máy chưa reboot” là kernel vẫn hoàn toàn an toàn. Nguồn: <a href="https://docs.kernel.org/admin-guide/bug-hunting.html">hướng dẫn săn lỗi kernel</a>.</p>
+<p><strong>Kdump</strong> dùng một <strong>crash kernel — kernel thứ hai chuẩn bị để thu dữ liệu sau crash</strong> qua cơ chế kexec. <strong>Vmcore — ảnh bộ nhớ/trạng thái kernel bị lỗi</strong> khác core của process. Muốn dùng cần vùng RAM dự trữ, kernel hỗ trợ, nơi lưu đủ dung lượng và quy trình đã thử trên máy lab riêng. Cài package chưa chứng minh crash kernel đã nạp hoặc đường lưu hoạt động. Bài chỉ đọc cơ chế, không gây panic, không thay boot parameter hoặc cấu hình kdump host. Xem <a href="https://docs.kernel.org/admin-guide/kdump/kdump.html">kdump</a>.</p>
+<p><strong>Module kernel — thành phần mã có thể nạp vào kernel</strong> và <strong>taint — dấu trạng thái kernel đã gặp một số điều kiện đặc biệt</strong> giúp mô tả bối cảnh. Taint không tự xác định thủ phạm; có thể lưu dấu từ sự kiện trước dù module không còn. Xem <a href="https://docs.kernel.org/admin-guide/tainted-kernels.html">tainted kernels</a>.</p>
+<p>Một báo cáo hữu ích cần: kernel/build/config thật, module/taint, log đầy đủ với thời điểm, binary/symbol khớp, thao tác tái tạo và môi trường. <strong>Log — bản ghi sự kiện</strong> có thể cho thấy lỗi trước hậu quả; dòng cuối không luôn là nguyên nhân đầu tiên. Với kernel cần vmlinux — file kernel có symbol phù hợp — và công cụ tương thích; không dùng core ứng dụng thay vmcore hoặc trộn symbol build khác.</p>
+<h2>8. Lỗi thường gặp và tự kiểm tra</h2>
+<table>
+<thead>
+<tr>
+<th>Dấu hiệu/suy luận</th>
+<th>Cách đọc đúng hơn</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>info locals</code> không có request_id</td>
+<td>Nó là đối số; chọn frame đúng, dùng <code>info args</code>/<code>print</code></td>
+</tr>
+<tr>
+<td>Có <code>&lt;optimized out&gt;</code></td>
+<td>Tối ưu/debug info không giữ đủ vị trí; không tự là lỗi giá trị</td>
+</tr>
+<tr>
+<td><code>strace</code> không có read trong lúc dùng dữ liệu</td>
+<td>Có thể truy cập mapping/cache/user space; syscall không là mọi thao tác</td>
+</tr>
+<tr>
+<td>CPU profile nhỏ mà request mất nhiều giây</td>
+<td>Xét off-CPU, hàng đợi/chờ và phạm vi đo</td>
+</tr>
+<tr>
+<td>Không có counter/sample trong VM</td>
+<td>Kiểm tra quyền/hỗ trợ/tool, không suy không có CPU work</td>
+</tr>
+<tr>
+<td>Chạy dưới debugger thì hết lỗi</td>
+<td>Thời gian/thứ tự đã thay đổi; cần kiểm tra race và baseline</td>
+</tr>
+<tr>
+<td>Core mở được với binary cùng tên</td>
+<td>Vẫn cần đúng build, thư viện và symbol</td>
+</tr>
+</tbody>
+</table>
+<ol>
+<li>Trace có <code>ENOENT</code> rồi chương trình exit 1. Cần đo hardware cycles trước để biết tên file sai không? <strong>Đối chiếu:</strong> không; chọn công cụ theo câu hỏi, đã có bằng chứng syscall/đường dẫn.</li>
+<li>GDB dừng trong libc khi SIGABRT, source lab ở frame khác. Chọn gì? <strong>Đối chiếu:</strong> tìm frame <code>process_request</code> thật, xem đối số/dòng gọi; không giả định frame 4 mọi máy.</li>
+<li>Perf có nhiều sample trong một hàm. Có chắc mỗi lần gọi đều chậm? <strong>Đối chiếu:</strong> không; số lần gọi/thời gian/tỷ lệ phạm vi và cách sampling cùng ảnh hưởng.</li>
+<li>Chưa thấy file core cục bộ. Có chắc hệ chưa lưu dump? <strong>Đối chiếu:</strong> xem pattern/receiver/manager và quyền; không đổi global chỉ để ép ví dụ.</li>
+<li>Cài kdump rồi có đủ bằng chứng quy trình phục hồi crash hoạt động? <strong>Đối chiếu:</strong> chưa; cần crash kernel dự trữ/nạp và đường lưu kiểm chứng ở máy lab riêng.</li>
+<li>CPU không cao nhưng chương trình treo. Cần điều tra gì? <strong>Đối chiếu:</strong> thread trạng thái/chỗ chờ, mọi backtrace và sự tiến triển theo thời gian, không chỉ profile CPU.</li>
+</ol>
+<p>Giữ trace có mã lỗi, backtrace có frame và request_id 42, cùng kết quả perf hoặc ghi hạn chế cụ thể. Phân biệt đầu ra bạn đã chạy với hình minh họa. Core/vmcore có thể chứa bí mật; chỉ giữ dữ liệu trong phạm vi lab và không gửi dump thật tùy tiện.</p>
+<p><strong>Mô hình ghi nhớ:</strong> câu hỏi quyết định điểm quan sát; tracing cho sự kiện, profiling cho phân bố theo phép đo, debugger/core cho trạng thái. Symbol đúng build giúp diễn giải; công cụ thay đổi timing và có giới hạn. Bài 35 nối các dấu hiệu treo/race với đồng bộ và khóa để giải thích vì sao có thread nhưng không có tiến triển.</p>
+<h2>Nguồn và đối chiếu phiên bản</h2>
+<p>Nguồn GDB, Linux man-pages và tài liệu kernel được gắn cạnh nội dung. Tra <code>man gdb</code>, <code>man perf</code>, <code>man coredumpctl</code>, <code>gdb --version</code>, <code>perf --version</code>, <code>uname -r</code> trên máy. Chính sách theo dõi, counter, cấu hình tracing và cách symbol/unwind phụ thuộc kernel/toolchain/VM; một lệnh tồn tại chưa chứng minh phép đo được cho phép.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Gỡ lỗi và hiệu năng</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../04-io-network-performance/README.html">← 05.04</a> · <a href="../../ROADMAP.html">Chọn phần tiếp theo</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

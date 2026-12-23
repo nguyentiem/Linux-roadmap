@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>01.01 · Nền tảng máy tính và hệ điều hành</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>01.01 · Nền tảng máy tính và hệ điều hành</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Máy tính và hệ điều hành</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-linux-va-rtos/README.html">01.02 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L01</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Vì sao mở lại tệp thường nhanh hơn?</h2>
+<p><img src="diagrams/01.drawio.svg" alt="Lần đọc đầu → Dữ liệu còn trong RAM → Đọc lại từ cache" /></p>
+<p><strong>Cơ chế.</strong> Khi đọc tệp thông thường, nhân giữ các trang dữ liệu trong RAM. Nếu trang còn ở đó, CPU có thể xử lý dữ liệu mà không chờ ổ đĩa đọc lại.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Đọc cùng một tệp lớn hai lần bằng <code>time cat tep &gt; /dev/null</code>. Nếu lần hai nhanh hơn, cache là một giả thuyết. Nếu hai lần ngang nhau, có thể tệp đã ở trong RAM từ trước.</p>
+<p><a href="diagrams/01.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../04-kernel-internals/02-quan-ly-bo-nho/README.html">Liên hệ bài 17 — Quản lý bộ nhớ và page fault</a></p>
+<h2>Mục tiêu và chuẩn bị</h2>
+<p>Không yêu cầu kiến thức Linux trước đó. Sau bài này, bạn phải giải thích được CPU thực thi chương trình, bộ nhớ giữ dữ liệu và hệ điều hành chia sẻ tài nguyên như thế nào. Phần lệnh có thể thực hiện sau khi cài VM ở bài 05.</p>
+<p>Hãy giữ một ví dụ xuyên suốt: bạn chạy chương trình đọc một file rồi in nội dung ra màn hình. CPU thực thi lệnh của chương trình; RAM chứa lệnh và dữ liệu đang dùng; kernel giúp chương trình tìm file, truy cập thiết bị và chia CPU với các chương trình khác.</p>
+<h2>1. Từ chương trình đến CPU</h2>
+<p>Chương trình trên đĩa là dữ liệu. Khi chạy, hệ điều hành tạo tiến trình và thiết lập không gian địa chỉ để CPU lấy lệnh, giải mã rồi thực thi. Thanh ghi giữ trạng thái đang xử lý: vị trí lệnh, toán hạng, con trỏ stack. CPU không trực tiếp hiểu Python hoặc Bash; interpreter của chúng là chương trình mã máy đang thực thi.</p>
+<p><strong>Chương trình</strong> là mã và dữ liệu được lưu trong file; <strong>tiến trình</strong> là một lần chương trình đang chạy, có không gian địa chỉ và tài nguyên do hệ điều hành quản lý. Một chương trình có thể có nhiều tiến trình. <strong>Thread</strong> là luồng thực thi bên trong tiến trình: các thread chia sẻ nhiều tài nguyên của tiến trình nhưng mỗi thread có trạng thái thực thi và stack riêng.</p>
+<p>Ví dụ, với <code>cat hello.txt</code>, shell yêu cầu khởi chạy <code>cat</code>; CPU thực thi mã máy của <code>cat</code>. Khi <code>cat</code> cần mở và đọc file rồi ghi ra terminal, nó gọi <strong>system call</strong> để kernel xử lý phần cần quyền truy cập tài nguyên. Python interpreter cũng là một chương trình mã máy: nó đọc và thực hiện ý nghĩa mã Python, chứ CPU không tự hiểu cú pháp Python. Mã và dữ liệu được ánh xạ vào không gian địa chỉ; các trang cần thiết có thể được nạp theo nhu cầu, không phải toàn bộ chương trình luôn nằm trong cache.</p>
+<h3>Diễn giải từng bước: chạy <code>cat hello.txt</code></h3>
+<ol>
+<li>Shell đọc dòng lệnh bạn nhập. Nó phân tích <code>cat</code> là tên chương trình và <code>hello.txt</code> là đối số. Shell tìm file thực thi tương ứng với <code>cat</code> theo <code>PATH</code>.</li>
+<li>Shell yêu cầu kernel tạo một tiến trình con và chạy chương trình <code>cat</code>. Kernel chuẩn bị không gian địa chỉ ảo, ánh xạ mã chương trình và thư viện cần thiết, tạo stack ban đầu rồi đặt trạng thái để CPU bắt đầu thực thi.</li>
+<li>CPU thực thi các lệnh máy của <code>cat</code>. Khi cần dữ liệu, CPU tìm trong thanh ghi và cache; nếu không có, nó lấy từ tầng thấp hơn. Nếu trang bộ nhớ cần dùng chưa có trong RAM, có thể xảy ra <strong>page fault</strong> để kernel xử lý. Page fault không mặc nhiên là lỗi chương trình; nó có thể là một phần bình thường của cơ chế nạp trang theo nhu cầu.</li>
+<li><code>cat</code> yêu cầu kernel mở và đọc file. Dữ liệu có thể đã nằm trong page cache của RAM, hoặc kernel phải nhờ tầng filesystem và driver lấy từ thiết bị lưu trữ.</li>
+<li>Sau khi nhận dữ liệu, <code>cat</code> yêu cầu ghi ra terminal và kết thúc. Kernel thu hồi tài nguyên của tiến trình; shell tiếp tục nhận lệnh mới.</li>
+</ol>
+<p>Đường đi thực tế có thể khác ở từng hệ thống: thư viện thường bọc system call, file có thể được đọc thành nhiều lần, và CPU có thể tạm dừng <code>cat</code> để chạy thread khác. Điều quan trọng là phân biệt <strong>lệnh máy CPU thực thi</strong> với <strong>dịch vụ kernel cung cấp</strong>.</p>
+<p>Một socket CPU có thể chứa nhiều core. Một core có thể cung cấp nhiều hardware thread nhờ SMT, nhưng các thread đó vẫn chia sẻ một số tài nguyên thực thi. Vì thế 8 logical CPU không mặc nhiên bằng 8 core vật lý. Trong VM, vCPU còn phải được hypervisor lập lịch lên tài nguyên host.</p>
+<p>Ví dụ <strong>1 socket × 4 core/socket × 2 thread/core = 8 logical CPU</strong>. Một thread phần mềm thường chỉ thực thi trên một logical CPU tại mỗi thời điểm; thêm logical CPU không tự làm phần việc tuần tự nhanh gấp đôi. Trong VM, thông tin topology mà <code>lscpu</code> thấy là cấu hình được trình bày cho guest, không nhất thiết là topology vật lý của host.</p>
+<p><strong>Lập lịch CPU</strong> nghĩa là kernel chọn thread nào được chạy trên logical CPU nào. Nếu số thread sẵn sàng chạy nhiều hơn số logical CPU, chúng phải thay phiên. Khi đổi từ thread này sang thread khác, hệ thống phải lưu và khôi phục trạng thái thực thi; đó là một phần của <strong>context switch</strong>. Vì việc chuyển đổi có chi phí, tạo thật nhiều thread không tự động làm chương trình nhanh hơn. Ngược lại, nếu một thread đang chờ đọc dữ liệu, CPU có thể chạy thread khác trong thời gian chờ.</p>
+<p>Ví dụ một phép tính gồm 80% công việc tuần tự và 20% có thể chia đều cho nhiều core. Dù có thêm rất nhiều core, phần 80% tuần tự vẫn phải chạy; vì vậy tổng thời gian không thể giảm tuyến tính theo số core. Đây là cách tự kiểm tra một lời quảng cáo kiểu “8 logical CPU nên chương trình nhanh gấp 8 lần”.</p>
+<h2>2. Thứ bậc bộ nhớ</h2>
+<pre><code class="language-text">Register → cache L1/L2/L3 → RAM → SSD/HDD
+  thường nhanh, nhỏ             thường chậm hơn, lớn hơn
+</code></pre>
+<p>Cache giữ bản sao dữ liệu để giảm thời gian chờ RAM. Nếu CPU phải chờ RAM, chưa thể kết luận ổ đĩa chậm: RAM và storage là các tầng khác nhau.</p>
+<p>Cache tận dụng hai kiểu <strong>locality</strong>: theo thời gian (vừa dùng một giá trị thì có thể dùng lại sớm) và theo không gian (vừa dùng một địa chỉ thì có thể dùng tiếp địa chỉ gần đó). Bởi vậy, duyệt mảng liên tiếp thường thuận lợi cho cache hơn lần theo con trỏ rải rác. Đây là xu hướng, không phải bảo đảm cho mọi workload. RAM và storage trao đổi dữ liệu qua bộ điều khiển và bus; ổ đĩa 1 TB không làm máy có thêm 1 TB RAM. Swap có thể dùng storage hỗ trợ khi thiếu RAM nhưng thường chậm hơn RAM vật lý.</p>
+<p>Hãy tưởng tượng bạn đọc một cuốn sách: thông tin đang nhớ trong đầu giống dữ liệu rất gần CPU; trang sách đang mở giống cache; sách trên bàn giống RAM; sách cất trong tủ giống storage. Ví dụ này chỉ giúp hình dung <strong>chi phí lấy dữ liệu</strong>: cấu trúc phần cứng thật phức tạp hơn và dữ liệu không nhất thiết đi qua từng tầng theo đúng một hàng thẳng.</p>
+<p><strong>Latency</strong> là thời gian chờ một lần truy cập hoặc một yêu cầu hoàn tất. <strong>Throughput</strong> là tổng lượng công việc hoàn thành trong một khoảng thời gian. Một thiết bị có thể xử lý rất nhiều yêu cầu cùng lúc nhưng từng yêu cầu vẫn phải chờ lâu. Khi phân tích hiệu năng, hãy hỏi rõ đang đo thời gian của <em>một yêu cầu</em> hay số yêu cầu <em>mỗi giây</em>.</p>
+<p>RAM lưu trạng thái đang hoạt động và thường mất dữ liệu khi mất điện. Storage giữ dữ liệu lâu dài, nhưng ghi vào bộ đệm RAM chưa đồng nghĩa dữ liệu đã bền vững trên thiết bị. Bài 23 sẽ giải thích writeback và <code>fsync</code>.</p>
+<p>Linux còn dùng RAM làm <strong>page cache</strong> cho dữ liệu file. Lần đầu đọc một file có thể cần truy cập thiết bị; lần sau đọc cùng nội dung có thể được phục vụ từ RAM. Vì cache có thể được thu hồi khi ứng dụng cần bộ nhớ, <code>free</code> báo nhiều RAM <code>used</code> không tự nó chứng minh máy thiếu RAM. Cần nhìn thêm <code>available</code>, hoạt động swap và tình trạng ứng dụng.</p>
+<h2>3. Interrupt, timer và DMA</h2>
+<p>Interrupt cho phép thiết bị báo sự kiện để CPU xử lý, thay vì CPU luôn hỏi thiết bị đã xong chưa. Một số đường I/O vẫn dùng polling tùy thiết bị và tải công việc. Timer tạo cơ sở để hệ điều hành theo dõi thời gian, đánh thức tác vụ và đánh giá việc chuyển task; một sự kiện timer không đồng nghĩa chắc chắn có chuyển tiến trình ngay lúc đó. DMA cho phép thiết bị truyền dữ liệu với bộ nhớ mà CPU không phải sao chép từng byte; CPU và driver vẫn thiết lập buffer, đồng bộ khi cần và xử lý hoàn tất.</p>
+<p>Hệ điều hành cung cấp ba chức năng cốt lõi: trừu tượng hóa thiết bị, phân phối tài nguyên và cách ly hoạt động. Tiến trình nhìn thấy file thay cho chi tiết sector, không gian địa chỉ riêng thay cho toàn bộ RAM vật lý.</p>
+<ul>
+<li><strong>Trừu tượng hóa:</strong> ứng dụng làm việc với file và socket thay vì tự điều khiển sector đĩa hoặc thanh ghi thiết bị.</li>
+<li><strong>Phân phối tài nguyên:</strong> scheduler chọn thread chạy trên CPU; kernel quản lý RAM và yêu cầu I/O của nhiều tiến trình.</li>
+<li><strong>Cách ly và kiểm soát:</strong> mỗi tiến trình có không gian địa chỉ ảo riêng; quyền truy cập và ranh giới user/kernel giới hạn tác động của chương trình lên chương trình khác. Địa chỉ ảo không phải địa chỉ RAM vật lý mà ứng dụng trực tiếp quản lý.</li>
+</ul>
+<h3>Nối các khái niệm bằng một lần đọc file</h3>
+<pre><code class="language-text">cat hello.txt
+  → shell khởi chạy tiến trình cat
+  → CPU chạy mã cat; dữ liệu cần dùng nằm trong cache/RAM
+  → cat gọi kernel để mở và đọc file
+  → kernel/filesystem/driver lấy dữ liệu từ page cache hoặc thiết bị
+  → thiết bị có thể dùng DMA và báo hoàn tất
+  → kernel trả dữ liệu; cat yêu cầu ghi ra terminal
+</code></pre>
+<p>Nếu file đã nằm trong page cache, lần đọc có thể không cần truy cập ổ đĩa. Nếu tiến trình đang chờ I/O, scheduler có thể cho thread khác chạy. Vì thế cần phân biệt <strong>CPU đang xử lý</strong> với <strong>tiến trình đang chờ</strong>.</p>
+<h2>4. Lab: lập hồ sơ máy</h2>
+<p>Trong terminal Linux, chạy các lệnh chỉ đọc:</p>
+<pre><code class="language-bash">lscpu
+free -h
+lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS
+findmnt -no SOURCE,TARGET /
+cat /proc/cpuinfo | head -n 25
+cat /proc/meminfo | head
+</code></pre>
+<p>Ghi số socket, core/socket, thread/core, logical CPU; tổng RAM; nguồn của filesystem gắn tại <code>/</code>. Nếu trường topology không xuất hiện trong VM, ghi rõ giới hạn quan sát thay vì suy ra cấu hình host. <code>lsblk</code> cũ có thể dùng <code>MOUNTPOINT</code> thay <code>MOUNTPOINTS</code>; môi trường tối giản thiếu <code>findmnt</code> có thể xem <code>/proc/mounts</code>.</p>
+<p>Đọc <code>free -h</code> ở hai cột <code>total</code> và <code>available</code>. <code>available</code> ước lượng bộ nhớ có thể cấp cho ứng dụng mới mà không phải swap mạnh; <code>used</code> cao chưa đủ chứng minh máy sắp hết RAM vì Linux còn dùng RAM làm cache. Dùng <code>findmnt</code> xác định nguồn của <code>/</code>, rồi <code>lsblk</code> lần theo disk → partition → filesystem → mountpoint. Nguồn <code>/</code> có thể là LVM, thiết bị mã hóa hoặc thiết bị ảo; trong container có thể không thấy storage host.</p>
+<table>
+<thead>
+<tr>
+<th>Mục trong hồ sơ</th>
+<th>Giá trị cần ghi</th>
+<th>Nguồn</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Môi trường</td>
+<td>Máy vật lý, VM hay container; chỉ ghi điều biết chắc</td>
+<td>Quan sát thực tế</td>
+</tr>
+<tr>
+<td>Socket / core mỗi socket / thread mỗi core</td>
+<td>Số quan sát được hoặc “không rõ”</td>
+<td><code>lscpu</code></td>
+</tr>
+<tr>
+<td>Logical CPU</td>
+<td>Số CPU mà hệ điều hành nhìn thấy</td>
+<td><code>lscpu</code></td>
+</tr>
+<tr>
+<td>RAM tổng / available</td>
+<td>Dung lượng và đơn vị</td>
+<td><code>free -h</code></td>
+</tr>
+<tr>
+<td>Nguồn của <code>/</code></td>
+<td>Thiết bị hoặc lớp lưu trữ được báo</td>
+<td><code>findmnt</code>, <code>lsblk</code></td>
+</tr>
+</tbody>
+</table>
+<p>Đầu ra cần nộp là sơ đồ máy cùng bảng cấu hình. Giải thích vì sao dung lượng đĩa không cộng vào RAM và vì sao tăng logical CPU không đảm bảo ứng dụng nhanh tuyến tính.</p>
+<h2>5. Mẹo và lỗi thường gặp</h2>
+<ul>
+<li>Phân biệt MB (1.000.000 byte) với MiB (1.048.576 byte) khi so sánh số liệu; công cụ có thể dùng hệ đơn vị khác nhau.</li>
+<li>Latency là thời gian một yêu cầu mất để hoàn tất; throughput là lượng công việc hoàn thành trong một khoảng thời gian.</li>
+<li>Phần trăm CPU phụ thuộc công cụ: một tiến trình đa luồng có thể vượt 100% khi 100% tương ứng một logical CPU.</li>
+<li>Tăng throughput không luôn giảm latency của từng yêu cầu; phải đọc đúng phép đo và tải thử nghiệm.</li>
+<li>Dữ liệu ứng dụng đã ghi chưa chắc đã bền trên đĩa vì có thể còn ở buffer của ứng dụng, kernel hoặc thiết bị.</li>
+</ul>
+<h2>6. Tự kiểm tra</h2>
+<ol>
+<li>CPU chờ RAM có nghĩa là ổ đĩa chậm không? <strong>Không; đó là các tầng khác nhau.</strong></li>
+<li>Vì sao DMA vẫn cần driver? <strong>Driver cấu hình giao dịch và xử lý đồng bộ/hoàn tất.</strong></li>
+<li>Một chương trình chỉ dùng một thread có tận dụng toàn bộ 8 core không? <strong>Không tự động; cần phần việc song song và phần mềm hỗ trợ.</strong></li>
+<li>Máy báo 8 logical CPU từ 4 core có nghĩa hiệu năng gấp đôi 4 core không? <strong>Không; SMT chia sẻ tài nguyên, kết quả phụ thuộc workload.</strong></li>
+<li><code>free</code> báo RAM <code>used</code> cao có chắc máy sắp hết RAM không? <strong>Không; cần xem <code>available</code>, cache và dấu hiệu thiếu bộ nhớ.</strong></li>
+<li>Khi <code>cat</code> đọc file đã có trong page cache, có bắt buộc đọc SSD lần nữa không? <strong>Không; kernel có thể trả dữ liệu từ RAM.</strong></li>
+</ol>
+<h2>Đọc thêm</h2>
+<p>Tra <code>man lscpu</code>, <code>man free</code>, <code>man lsblk</code>, <code>man findmnt</code>; xem định nghĩa trường trong manual trước khi diễn giải số liệu.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Máy tính và hệ điều hành</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-linux-va-rtos/README.html">01.02 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

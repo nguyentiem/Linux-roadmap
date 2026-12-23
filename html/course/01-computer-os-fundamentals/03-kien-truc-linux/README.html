@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>01.03 · Kiến trúc Linux và vai trò các thành phần</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>01.03 · Kiến trúc Linux và vai trò các thành phần</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Máy tính và hệ điều hành</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-linux-va-rtos/README.html">← 01.02</a> · <a href="../04-linux-va-distro/README.html">01.04 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L03</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Ai thực sự mở tệp khi chạy cat?</h2>
+<p><img src="diagrams/03.drawio.svg" alt="cat yêu cầu mở → Nhân tra đường dẫn → Trả về số mô tả" /></p>
+<p><strong>Cơ chế.</strong> Shell khởi chạy cat. Khi cat yêu cầu mở tệp, nhân tra từng thành phần của đường dẫn và kiểm tra quyền. Số mô tả là tay cầm để đọc tiếp.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Chạy <code>strace -e openat cat /etc/hostname</code>. Tìm dòng chứa đúng tên tệp, bỏ qua các thư viện. Số nguyên không âm sau dấu bằng cho biết mở thành công.</p>
+<p><a href="diagrams/03.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../03-system-programming/02-system-call/README.html">Liên hệ bài 16 — System call và vòng đời chương trình</a></p>
+<h2>Mục tiêu và liên hệ</h2>
+<p>Dựa trên bài 01–02, vẽ được đường đi ứng dụng → kernel → phần cứng và xác định subsystem có thể gây lỗi. Không cần hiểu source kernel ở giai đoạn này.</p>
+<p>Học bài này theo một câu hỏi xuyên suốt: <strong>khi gõ <code>cat /tmp/linux-architecture.txt</code>, thành phần nào nhận lệnh, thành phần nào đọc file, và dữ liệu đi qua những lớp nào?</strong> Trước hết phân biệt hai miền thực thi, sau đó nhận diện các bộ phận trong kernel, cuối cùng ghép chúng thành một luồng đọc file và dùng lệnh lab để kiểm tra. Sơ đồ là mô hình để suy luận; đường đi cụ thể còn phụ thuộc filesystem, cache và thiết bị của máy.</p>
+<h2>1. Hai miền thực thi</h2>
+<p>User space chứa ứng dụng, shell, dịch vụ và thư viện. Kernel space chứa mã đặc quyền quản lý tài nguyên chung. CPU và cơ chế bảo vệ bộ nhớ giới hạn thao tác của user space; ứng dụng không được tùy ý truy cập RAM của tiến trình khác hoặc lập trình thiết bị.</p>
+<pre><code class="language-text">USER SPACE (chương trình thông thường)
+  terminal → shell → cat, dịch vụ, thư viện C…
+                   │ yêu cầu qua system call
+═══════════════════╪════════ ranh giới bảo vệ ═══════════════
+KERNEL SPACE       ▼
+  quản lý tiến trình | bộ nhớ | VFS/filesystem | mạng | driver
+                   │ điều khiển, trao đổi dữ liệu
+PHẦN CỨNG          ▼
+  CPU | RAM | thiết bị lưu trữ | card mạng…
+</code></pre>
+<p>Sơ đồ cho thấy <strong>ai có quyền làm gì</strong>. Ứng dụng ở user space có thể tính toán trên dữ liệu của mình, nhưng không được tự ý đọc mọi địa chỉ RAM hay điều khiển trực tiếp mọi thiết bị. Kernel có quyền cao hơn để chia sẻ và bảo vệ tài nguyên. “User space” và “kernel space” nói về <strong>mức đặc quyền và vùng mã</strong>, không phải hai CPU khác nhau: cùng một CPU có thể lần lượt chạy mã user và mã kernel.</p>
+<p>Ví dụ, <code>strlen()</code> thường chỉ đếm ký tự trong bộ nhớ mà tiến trình đã truy cập được; thao tác đó không cần nhờ kernel. Ngược lại, <code>read()</code> cần lấy dữ liệu qua một file descriptor do kernel quản lý, nên thường đi qua system call. Nhiều hàm thư viện chỉ là mã user space; một số hàm là lớp bọc quanh system call. Không thể suy “gọi hàm C” thì chắc chắn đã chuyển vào kernel.</p>
+<p>System call là điểm vào được kiểm soát. Kernel kiểm tra tham số và quyền, thực hiện yêu cầu rồi trả kết quả hoặc mã lỗi. Chuyển user/kernel mode không nhất thiết là context switch sang tiến trình khác: task hiện tại có thể tiếp tục chạy nhưng ở chế độ kernel.</p>
+<h3>Một lời gọi <code>read()</code> đi qua ranh giới ra sao?</h3>
+<pre><code class="language-text">Mã ứng dụng: read(fd, buffer, 100)
+        ↓
+Thư viện C chuyển đối số theo quy ước gọi hệ thống
+        ↓  CPU vào kernel mode qua cơ chế system call
+Kernel kiểm tra fd và vùng nhớ, tìm đối tượng gắn với fd
+        ↓
+Đọc tối đa 100 byte, có thể phải chờ dữ liệu
+        ↓  CPU trở về user mode
+Ứng dụng nhận số byte đã đọc hoặc lỗi
+</code></pre>
+<p><code>fd</code> là <strong>file descriptor</strong>, một số nguyên để tiến trình tham chiếu tới file, pipe, socket hoặc đối tượng tương tự đã mở. <code>buffer</code> là vùng nhớ ứng dụng đưa ra để nhận dữ liệu. <code>read()</code> <strong>có thể trả ít hơn 100 byte</strong> dù không lỗi; trả <code>0</code> thường biểu thị hết file với file thông thường, còn lỗi được báo bằng giá trị <code>-1</code> và <code>errno</code> ở giao diện thư viện C. Vì vậy chương trình đúng phải kiểm tra giá trị trả về, không giả định một lần gọi sẽ lấy đủ số byte yêu cầu. Xem <a href="https://man7.org/linux/man-pages/man2/read.2.html">man 2 read</a>.</p>
+<p><strong>Mode switch</strong> là đổi mức đặc quyền user ↔ kernel để xử lý system call, interrupt hoặc exception. <strong>Context switch</strong> là đổi thread/task đang chạy và trạng thái thực thi của nó. Một lần <code>read()</code> được phục vụ nhanh từ cache có thể vào kernel rồi trở lại cùng thread mà không cần đổi sang thread khác. Nếu <code>read()</code> phải chờ I/O, scheduler có thể chọn thread khác; lúc đó có thêm context switch. Hai khái niệm liên quan nhưng không đồng nghĩa.</p>
+<p>Linux thường được mô tả là monolithic modular kernel. Nhiều subsystem và driver chạy trong cùng miền kernel, trong khi module cho phép bổ sung một số thành phần lúc chạy. Module không có mức cách ly như tiến trình user space; lỗi driver có thể ảnh hưởng cả máy.</p>
+<p>“<strong>Monolithic</strong>” ở đây nghĩa là các chức năng lõi như quản lý bộ nhớ, filesystem, mạng và nhiều driver chạy trong cùng miền kernel, có thể gọi lẫn nhau bằng giao diện nội bộ. “<strong>Modular</strong>” nghĩa là một số phần có thể được build thành module để nạp khi cần; phần khác có thể được build <strong>trực tiếp vào kernel</strong>. Module không biến Linux thành kiến trúc microkernel, cũng không chạy trong một tiến trình user space riêng. Vì chia sẻ miền đặc quyền, lỗi ở module/driver có thể tác động rộng hơn lỗi ở một ứng dụng thông thường. <code>/proc/modules</code> chỉ liệt kê module <strong>đang được nạp</strong>, không liệt kê mọi driver built-in. Xem <a href="https://man7.org/linux/man-pages/man5/proc_modules.5.html">man 5 proc_modules</a> và <a href="https://docs.kernel.org/kbuild/modules.html">tài liệu build module của kernel</a>.</p>
+<h2>2. Bản đồ subsystem</h2>
+<table>
+<thead>
+<tr>
+<th>Thành phần</th>
+<th>Trách nhiệm</th>
+<th>Dấu hiệu cần khảo sát</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Scheduler</td>
+<td>Chọn task runnable và CPU</td>
+<td>Run queue, context switch</td>
+</tr>
+<tr>
+<td>Memory manager</td>
+<td>Mapping, page fault, reclaim</td>
+<td>Page fault, pressure, OOM</td>
+</tr>
+<tr>
+<td>VFS/filesystem</td>
+<td>Tên file, inode, thao tác file</td>
+<td>Quyền, mount, lỗi I/O</td>
+</tr>
+<tr>
+<td>Block layer/driver</td>
+<td>Gửi yêu cầu đến storage</td>
+<td>Độ trễ, lỗi thiết bị</td>
+</tr>
+<tr>
+<td>Network stack</td>
+<td>Socket, routing, giao thức</td>
+<td>Retransmission, drop</td>
+</tr>
+<tr>
+<td>IPC</td>
+<td>Pipe, signal, shared memory…</td>
+<td>Chờ giao tiếp, deadlock</td>
+</tr>
+<tr>
+<td>Security</td>
+<td>Kiểm tra quyền và policy</td>
+<td>Permission denied, audit</td>
+</tr>
+</tbody>
+</table>
+<p>Đọc bảng theo cách “<strong>trách nhiệm → câu hỏi chẩn đoán</strong>”, không theo cách “thấy một triệu chứng thì đã tìm ra thủ phạm”. Ví dụ ứng dụng đọc file chậm có thể do chờ storage, do filesystem mạng, do tranh chấp tài nguyên hoặc do chính ứng dụng; cần thêm bằng chứng trước khi kết luận.</p>
+<h3>Các nhóm chức năng chính trong kernel</h3>
+<ul>
+<li><strong>Scheduler (bộ lập lịch):</strong> chọn thread <em>runnable</em> để chạy trên CPU. <em>Runnable</em> nghĩa là thread sẵn sàng chạy, không phải đang chờ I/O. Nếu nhiều thread cùng cần CPU, chúng chia thời gian xử lý; số lần chuyển context và thời gian chờ CPU có thể giúp điều tra, nhưng không tự chứng minh scheduler có lỗi.</li>
+<li><strong>Memory manager (quản lý bộ nhớ):</strong> tạo ánh xạ địa chỉ ảo, cấp/thu hồi trang nhớ, xử lý page fault và áp lực bộ nhớ. Một page fault có thể là sự kiện bình thường khi trang được nạp theo nhu cầu; chỉ nhìn số page fault mà không có ngữ cảnh chưa đủ kết luận máy thiếu RAM.</li>
+<li><strong>VFS và filesystem:</strong> VFS cung cấp cách thao tác thống nhất với đường dẫn, file descriptor và các đối tượng file; filesystem cụ thể như ext4, tmpfs hay một filesystem mạng quyết định cách dữ liệu được lưu/truy xuất. VFS giúp cùng lệnh <code>cat</code> đọc nhiều loại filesystem mà không cần viết lại <code>cat</code>. <a href="https://docs.kernel.org/filesystems/vfs.html">Tài liệu VFS của kernel</a> mô tả vai trò lớp này.</li>
+<li><strong>Block layer và driver:</strong> với storage kiểu block, các lớp này chuyển yêu cầu I/O tới thiết bị hoặc thiết bị ảo và nhận kết quả. Không phải mọi file đều đi qua block layer: <code>tmpfs</code> giữ dữ liệu trong bộ nhớ, còn filesystem mạng có đường đi khác.</li>
+<li><strong>Network stack:</strong> xử lý giao thức, socket, định tuyến và trao đổi gói. Khi ứng dụng nói chuyện qua mạng, lỗi có thể nằm ở ứng dụng, cấu hình mạng, giao thức hoặc đường truyền; kernel chỉ là một trong các lớp cần xem.</li>
+<li><strong>IPC (giao tiếp liên tiến trình):</strong> gồm pipe, signal, shared memory và các cơ chế khác để tiến trình/threads phối hợp. Một tiến trình đứng yên có thể đang đợi dữ liệu từ pipe, khóa hoặc một sự kiện; “không dùng CPU” không đồng nghĩa đã treo vô cớ.</li>
+<li><strong>Security:</strong> kiểm tra quyền file, thông tin định danh và các chính sách bảo vệ khác. Khi bị <code>Permission denied</code>, cần kiểm tra cả quyền trên file, quyền đi qua các thư mục cha, mount và chính sách liên quan; không chỉ nhìn một dòng quyền của file.</li>
+</ul>
+<p>Các bộ phận này hợp tác trong một thao tác. Chẳng hạn <code>cat</code> chờ đọc file: VFS tìm đối tượng file, memory manager quản lý page cache, driver có thể lấy dữ liệu từ thiết bị, scheduler cho thread khác chạy lúc <code>cat</code> chờ, và cơ chế security kiểm tra quyền truy cập.</p>
+<p>Ba tên thường gặp khi đọc tài liệu VFS: <strong>dentry</strong> giúp nối tên trong một thư mục tới đối tượng, <strong>inode</strong> lưu metadata và thông tin về đối tượng file trong filesystem, còn <strong>file descriptor</strong> là số mà một tiến trình dùng để tham chiếu tới file đã mở. Một file có thể có nhiều tên liên kết tới cùng inode; nhiều tiến trình cũng có thể cùng mở một file. Vì vậy, “tên file”, “đối tượng file” và “file descriptor” là ba góc nhìn khác nhau, dù người mới thường gọi chung là “file”. Ở bài này chỉ cần nhận ra vai trò của chúng, chưa cần học cấu trúc dữ liệu kernel.</p>
+<p>Ở user space, init điều phối khởi tạo; daemon cung cấp chức năng nền; thư viện cung cấp API; package manager quản lý phần mềm. Desktop là lớp tùy chọn, không phải điều kiện để kernel hoạt động.</p>
+<p><strong>Init/service manager</strong> là tiến trình quản lý việc khởi động và vòng đời nhiều dịch vụ ở user space; trên nhiều hệ là systemd, nhưng không phải mọi hệ Linux đều dùng nó. <strong>Daemon</strong> là chương trình phục vụ công việc nền, ví dụ một web server. <strong>Thư viện</strong> cung cấp hàm cho chương trình; <strong>package manager</strong> cài và cập nhật phần mềm. Chúng dựa vào kernel để dùng CPU, RAM và I/O, nhưng không vì thế trở thành mã kernel. Một hệ Linux chỉ có giao diện dòng lệnh vẫn có thể hoạt động đầy đủ cho nhiều tác vụ mà không cần desktop.</p>
+<h2>3. Theo một lần đọc file</h2>
+<pre><code class="language-text">Shell phân tích câu lệnh
+  → tạo/chạy chương trình cat
+  → mở đường dẫn, kernel kiểm tra quyền và mount
+  → đọc qua VFS/filesystem
+  → page cache có dữ liệu? Nếu chưa, yêu cầu storage
+  → chép dữ liệu về buffer ứng dụng
+  → ghi ra stdout, ví dụ terminal
+</code></pre>
+<p>Không phải mỗi lần đọc đều truy cập đĩa. Một lần đọc cũng có thể bị chia thành nhiều yêu cầu I/O. Các lớp abstraction giúp chương trình dùng cùng API cho nhiều filesystem nhưng không làm chúng có đặc tính hiệu năng giống nhau.</p>
+<h3>Đi chậm qua từng bước của <code>cat</code></h3>
+<ol>
+<li><strong>Shell nhận lệnh.</strong> Khi bạn gõ <code>cat /tmp/linux-architecture.txt</code>, shell phân tích tên chương trình và đối số, rồi khởi chạy <code>cat</code>. Terminal là nơi nhập/hiển thị; shell là chương trình hiểu cú pháp lệnh. Hai thứ có thể được dùng cùng nhau nhưng không phải cùng một thành phần.</li>
+<li><strong><code>cat</code> yêu cầu mở file.</strong> Nó đưa đường dẫn cho kernel qua lời gọi thư viện/system call. Kernel giải quyết đường dẫn theo cây thư mục và các mount, kiểm tra quyền, rồi trả về file descriptor nếu thành công. Đường dẫn là <strong>tên để tìm đối tượng</strong>, còn file descriptor là <strong>tay cầm tới đối tượng đã mở</strong> trong tiến trình.</li>
+<li><strong><code>cat</code> yêu cầu đọc.</strong> VFS chuyển thao tác tới filesystem phù hợp. Với I/O có bộ đệm thông thường, dữ liệu có thể đã ở <strong>page cache</strong>. Nếu chưa có, filesystem có thể cần yêu cầu tầng storage hoặc nguồn dữ liệu khác; thao tác có thể khiến <code>cat</code> phải chờ. <a href="https://docs.kernel.org/mm/page_cache.html">Tài liệu page cache của kernel</a> mô tả cache là đường thường dùng cho việc đọc/ghi file, dù có trường hợp đi đường khác.</li>
+<li><strong>Dữ liệu trở về ứng dụng.</strong> Kernel chép số byte phù hợp vào buffer của <code>cat</code> và trả số byte đã đọc. <code>cat</code> có thể lặp lại <code>read()</code> nhiều lần cho đến khi hết file.</li>
+<li><strong><code>cat</code> ghi ra stdout.</strong> Nếu stdout nối với terminal, bạn thấy chữ trên màn hình; nếu dùng <code>cat file &gt; out.txt</code>, shell đã nối stdout tới file đích nên cùng chương trình <code>cat</code> sẽ ghi ra file. Như vậy “stdout” là một luồng đầu ra, không đồng nghĩa cố định với màn hình.</li>
+</ol>
+<p>Sơ đồ ở đầu mục là <strong>đường đi khái niệm</strong>. Ví dụ file ở <code>/tmp</code> có thể nằm trên <code>tmpfs</code> (chủ yếu dùng RAM) hoặc trên một filesystem gắn với storage, tùy hệ thống. Một file trên filesystem mạng có thể đi qua network stack. Đừng vẽ mũi tên tới SSD chỉ vì thấy tên “file”; hãy kiểm tra mount thực tế của đường dẫn.</p>
+<h3>Khi <code>cat</code> lỗi, bắt đầu từ lớp nào?</h3>
+<table>
+<thead>
+<tr>
+<th>Thông báo/hiện tượng</th>
+<th>Giả thuyết đầu tiên</th>
+<th>Bằng chứng tiếp theo</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>No such file or directory</code></td>
+<td>Sai đường dẫn, file chưa tồn tại hoặc một thành phần của đường dẫn thiếu</td>
+<td><code>ls -l</code> đường dẫn và thư mục cha; kiểm tra tên, mount</td>
+</tr>
+<tr>
+<td><code>Permission denied</code></td>
+<td>Thiếu quyền với file, thư mục cha hoặc có chính sách hạn chế</td>
+<td><code>ls -ld</code> các thư mục, <code>ls -l</code> file; xem chính sách khi quyền thường có vẻ đúng</td>
+</tr>
+<tr>
+<td><code>Input/output error</code></td>
+<td>Lỗi ở filesystem, thiết bị hoặc nguồn dữ liệu phía sau</td>
+<td>Kiểm tra log kernel và tình trạng thiết bị/phần lưu trữ liên quan</td>
+</tr>
+<tr>
+<td>Lệnh chạy rất chậm</td>
+<td>Có thể chờ I/O, tài nguyên CPU hoặc nguồn dữ liệu khác</td>
+<td>Xem loại filesystem/mount và đo thời gian ở các lớp phù hợp</td>
+</tr>
+</tbody>
+</table>
+<p>Bảng chỉ giúp <strong>đặt giả thuyết</strong>, không phải chẩn đoán chắc chắn. Một lỗi <code>EIO</code> trên filesystem mạng chẳng hạn không nhất thiết là SSD cục bộ hỏng. <a href="https://man7.org/linux/man-pages/man2/read.2.html">man 2 read</a> liệt kê những mã lỗi mà ứng dụng có thể gặp.</p>
+<h2>4. Lab: ghép thành phần với bằng chứng</h2>
+<pre><code class="language-bash">printf 'hello Linux\n' &gt; /tmp/linux-architecture.txt
+cat /tmp/linux-architecture.txt
+stat /tmp/linux-architecture.txt
+findmnt -T /tmp/linux-architecture.txt -o TARGET,SOURCE,FSTYPE
+ps -p 1 -o comm=
+cat /proc/filesystems
+cat /proc/modules | head
+ls /sys/class
+</code></pre>
+<p>Lệnh đầu dùng <code>printf</code> để tạo nội dung thử nghiệm; toán tử <code>&gt;</code> là <strong>redirection do shell xử lý</strong> để mở file đích. <code>cat</code> sau đó là một chương trình khác đọc file vừa tạo. Nếu bạn đã có file cùng tên ở <code>/tmp</code>, lệnh đầu sẽ ghi đè nó; hãy đổi tên file lab nếu cần giữ dữ liệu cũ.</p>
+<table>
+<thead>
+<tr>
+<th>Lệnh</th>
+<th>Đang quan sát điều gì?</th>
+<th>Cách đọc và giới hạn</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cat /tmp/linux-architecture.txt</code></td>
+<td>Ứng dụng user space yêu cầu đọc file</td>
+<td>Thấy chữ <code>hello Linux</code> chứng minh đường đọc thông thường hoạt động, không chứng minh đã truy cập SSD.</td>
+</tr>
+<tr>
+<td><code>stat ...</code></td>
+<td>Metadata của file: kích thước, quyền, thời gian…</td>
+<td>Là thông tin filesystem trả về; không cho biết toàn bộ đường I/O vật lý.</td>
+</tr>
+<tr>
+<td><code>findmnt -T ...</code></td>
+<td>Mount chứa đường dẫn và loại filesystem (<code>FSTYPE</code>)</td>
+<td>Nếu là <code>tmpfs</code>, ví dụ này không đại diện cho một lần đọc file từ SSD; nguồn mount có thể là lớp ảo.</td>
+</tr>
+<tr>
+<td><code>ps -p 1 -o comm=</code></td>
+<td>Tên tiến trình PID 1 trong môi trường quan sát</td>
+<td>Trong container, PID 1 có thể là tiến trình của container, không phải init của host.</td>
+</tr>
+<tr>
+<td><code>cat /proc/filesystems</code></td>
+<td>Các filesystem mà kernel hiện hỗ trợ/đã đăng ký</td>
+<td>Có cả filesystem built-in và module đã nạp; <code>nodev</code> không yêu cầu block device. Không đồng nghĩa tất cả đang được mount.</td>
+</tr>
+<tr>
+<td><code>cat /proc/modules | head</code></td>
+<td>Một phần danh sách module đang nạp</td>
+<td><code>head</code> chỉ in các dòng đầu; danh sách rỗng không chứng minh máy không có driver built-in.</td>
+</tr>
+<tr>
+<td><code>ls /sys/class</code></td>
+<td>Các lớp thiết bị kernel công bố qua sysfs</td>
+<td>Tên lớp không phải danh sách đầy đủ mọi thiết bị vật lý.</td>
+</tr>
+</tbody>
+</table>
+<p><code>/proc</code> là <strong>pseudo-filesystem</strong> cho thông tin tiến trình và kernel; <code>/sys</code> là <strong>sysfs</strong> biểu diễn đối tượng và thuộc tính kernel cho user space. Nhiều mục trông giống file thông thường nhưng giá trị được kernel tạo khi đọc, không nhất thiết nằm thành các byte trên ổ đĩa. Một số mục có thể ghi để đổi cấu hình nên lab này chỉ đọc. Xem <a href="https://man7.org/linux/man-pages/man5/proc.5.html">man 5 proc</a>, <a href="https://www.man7.org/linux/man-pages/man5/proc_filesystems.5.html">man 5 proc_filesystems</a> và <a href="https://docs.kernel.org/filesystems/sysfs.html">tài liệu sysfs của kernel</a>.</p>
+<p>Ví dụ cách đọc kết quả <code>findmnt</code> <strong>giả định</strong>:</p>
+<pre><code class="language-text">TARGET  SOURCE  FSTYPE
+/tmp    tmpfs   tmpfs
+</code></pre>
+<p>Kết quả giả định này cho biết đường dẫn lab nằm trong mount <code>tmpfs</code>. Bạn có thể nói <code>cat</code> đã đi qua giao diện VFS/filesystem, nhưng <strong>không</strong> thể dùng lần chạy đó làm bằng chứng đã đọc SSD. Nếu máy khác báo <code>/</code> là <code>ext4</code> và <code>/tmp</code> nằm dưới <code>/</code>, file lab có thể đi qua storage; ngay cả lúc đó, nội dung có thể được trả từ page cache nên một lần <code>cat</code> vẫn chưa chứng minh có I/O vật lý. Đây là khác biệt giữa <strong>đường đi có thể xảy ra</strong> và <strong>điều đã quan sát được</strong>.</p>
+<p>Ghi mỗi lệnh đang quan sát lớp nào. Nếu <code>/proc/modules</code> rỗng, không kết luận máy không có driver: driver có thể được build vào kernel. Nếu <code>findmnt</code> không có trong môi trường tối giản, dùng <code>df -T /tmp/linux-architecture.txt</code> làm đầu mối rồi ghi rõ giới hạn quan sát. Xóa đúng file lab đã tạo bằng <code>rm /tmp/linux-architecture.txt</code> sau khi hoàn tất.</p>
+<p>Đầu ra: vẽ lại sơ đồ đọc file theo filesystem bạn quan sát được; kèm bảng ba giả thuyết khi <code>cat</code> thất bại: đường dẫn không tồn tại, không đủ quyền, hoặc lỗi I/O. Mỗi giả thuyết ghi <strong>lệnh/bằng chứng sẽ kiểm tra</strong>, không chỉ tên lỗi. Ở bài 16 bạn sẽ kiểm chứng ranh giới system call bằng <code>strace</code>.</p>
+<h2>5. Mẹo và tự kiểm tra</h2>
+<ul>
+<li>“Mọi thứ là file” là cách ghi nhớ giao diện, không có nghĩa mọi đối tượng đều là regular file hoặc hỗ trợ cùng thao tác.</li>
+<li>Shell không phải kernel; terminal không phải shell.</li>
+<li>Hàm <code>strlen()</code> thường xử lý trong user space; <code>read()</code> thường đi vào kernel. Vì sao sự khác biệt này ảnh hưởng tracing? <strong>Công cụ chỉ theo dõi system call sẽ thấy lời gọi đi qua ranh giới kernel, nhưng không thấy mọi lời gọi hàm thuần user space như <code>strlen()</code>.</strong></li>
+<li>Context switch và mode switch khác gì? <strong>Một bên đổi task đang chạy, bên kia đổi mức đặc quyền. Vào kernel không nhất thiết đổi task; khi đổi task, kernel thực hiện việc chuyển ngữ cảnh.</strong></li>
+<li><code>read(fd, buf, 100)</code> trả 27 có chắc là lỗi không? <strong>Không.</strong> Lời gọi có thể đọc ít hơn số byte yêu cầu; chương trình phải dùng giá trị trả về thực tế.</li>
+<li><code>/proc/filesystems</code> có <code>ext4</code> thì <code>/tmp</code> chắc đang dùng ext4 không? <strong>Không.</strong> Danh sách này nói kernel hỗ trợ kiểu filesystem nào; dùng <code>findmnt -T /tmp</code> để xem mount chứa đường dẫn.</li>
+<li><code>/proc/modules</code> không có tên driver của ổ đĩa thì chắc kernel thiếu driver không? <strong>Không.</strong> Driver có thể được build sẵn vào kernel hoặc thiết bị được trình bày qua lớp ảo khác.</li>
+</ul>
+<h2>6. Tổng kết mô hình tư duy</h2>
+<pre><code class="language-text">Ứng dụng user space cần tài nguyên
+      ↓ system call (đổi mức user → kernel)
+Kernel kiểm tra và phối hợp subsystem phù hợp
+      ↓ VFS / memory / scheduler / driver / network…
+Dữ liệu hoặc kết quả quay lại ứng dụng
+</code></pre>
+<p>Khi gặp lỗi, trước hết hỏi <strong>ứng dụng đang yêu cầu tài nguyên nào</strong>; sau đó hỏi <strong>subsystem nào có trách nhiệm ở từng bước</strong>; cuối cùng tìm <strong>bằng chứng phân biệt các giả thuyết</strong>. Đừng suy một lớp bị hỏng chỉ từ tên lệnh hay một thông báo chung. Đó là mô hình sẽ dùng lại ở các bài về system call, bộ nhớ, I/O và xử lý sự cố.</p>
+<h2>Đọc thêm</h2>
+<p>Tra <code>man 2 intro</code>, <code>man 2 read</code>, <code>man 7 hier</code>. Các nguồn chính để kiểm tra bài: <a href="https://docs.kernel.org/">Linux Kernel Documentation</a>, <a href="https://docs.kernel.org/filesystems/vfs.html">VFS</a>, <a href="https://docs.kernel.org/mm/page_cache.html">page cache</a>, <a href="https://docs.kernel.org/filesystems/sysfs.html">sysfs</a>, <a href="https://man7.org/linux/man-pages/man2/read.2.html">man 2 read</a>.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Máy tính và hệ điều hành</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-linux-va-rtos/README.html">← 01.02</a> · <a href="../04-linux-va-distro/README.html">01.04 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

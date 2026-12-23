@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03.03 · Process Management</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>03.03 · Process Management</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-system-call/README.html">← 03.02</a> · <a href="../04-thread-concurrency/README.html">03.04 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B03</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · PID, vòng đời và copy-on-write (bài <a href="../../02-linux-fundamentals/10-process-thread-signal/README.html">12</a>, <a href="../02-system-call/README.html">16</a>, <a href="../../04-kernel-internals/02-quan-ly-bo-nho/README.html">17</a>). <strong>Trọng tâm thực hành</strong> · Quản lý tiến trình con từ C.</p>
+<h2>Vì sao một dòng log xuất hiện hai lần sau fork?</h2>
+<p>Nếu stdout còn giữ chuỗi trong bộ đệm lúc fork, cha và con mỗi bên nhận một bản. Khi cả hai gọi exit, mỗi bên đẩy chuỗi ra một lần. Thử fflush(stdout) trước fork trong chương trình đơn luồng rồi so tệp log.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Hiểu bản chất tiến trình Linux (<code>task_struct</code>), vòng đời và các trạng thái tiến trình, cơ chế tạo tiến trình (<code>fork</code>/<code>vfork</code>/<code>clone</code>/<code>exec</code> + Copy-on-Write), xử lý tiến trình kết thúc (Zombie/Orphan), và cách tổ chức Daemon, Process Group, Session.
+<strong>Liên hệ MCU/FreeRTOS</strong>: Một Task trong FreeRTOS có TCB (<code>StaticTask_t</code>) và stack riêng nhưng <strong>dùng chung không gian nhớ</strong> với mọi task khác (tương đương Thread trên Linux). Một <strong>Process</strong> trên Linux nặng hơn và an toàn hơn: nó có không gian địa chỉ ảo riêng (MMU), bảng File Descriptor riêng, và bảng Signal riêng. Nếu một Process bị crash, các Process khác vẫn sống bình thường.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Vòng đời Tiến trình (States) &amp; Cơ chế fork() + Copy-on-Write + exec()</h2>
+<p><img src="diagrams/03-process-lifecycle-cow.drawio.svg" alt="edfasd" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/03-process-lifecycle-cow.drawio.svg"><code>diagrams/03-process-lifecycle-cow.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Nửa trên (Biểu đồ trạng thái)</strong>: Tiến trình di chuyển liên tục giữa <code>R</code> (Running/Ready) và 2 kiểu ngủ: <code>S</code> (ngủ chờ sự kiện, nhận được signal) và <code>D</code> (ngủ không ngắt được trong kernel I/O — không thể <code>kill -9</code>). Khi thoát sẽ vào <code>Z</code> (Zombie) cho tới khi tiến trình cha gọi <code>waitpid()</code>.</li>
+<li><strong>Nửa dưới trái (Copy-on-Write)</strong>: Ngay sau <code>fork()</code>, cha và con dùng chung khung RAM vật lý ở chế độ <strong>Read-Only</strong> nên không tốn thời gian sao chép toàn bộ RAM. Chỉ khi một bên <em>ghi</em>, MMU mới kích hoạt Page Fault để tách riêng đúng trang 4 KB đó.</li>
+<li><strong>Nửa dưới phải (<code>execve()</code>)</strong>: Thay mới toàn bộ vùng nhớ ELF (Text/Data/Heap/Stack) nhưng <strong>giữ nguyên PID</strong> và các FD không có cờ <code>FD_CLOEXEC</code>.</li>
+</ul>
+<hr />
+<details>
+<summary>Ôn lại kiến thức nền nếu cần</summary>
+<h2>1. Program vs Process, PCB, <code>task_struct</code>, PID &amp; PPID</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Program</strong>: Thực thể <strong>tĩnh</strong> nằm trên đĩa (file ELF chứa mã máy và dữ liệu khởi tạo).</li>
+<li><strong>Process</strong>: Thực thể <strong>động</strong> — một phiên bản đang thực thi của Program, bao gồm không gian địa chỉ ảo (<code>.text</code>, <code>.data</code>, Heap, Stack), trạng thái thanh ghi CPU, bảng File Descriptor mở, biến môi trường, và quyền hạn (UID/GID). Một Program có thể chạy đồng thời thành nhiều Process độc lập.</li>
+<li><strong>PCB (Process Control Block) &amp; <code>struct task_struct</code></strong>: Trong Linux Kernel, PCB được hiện thực bởi cấu trúc dữ liệu khổng lồ <strong><code>struct task_struct</code></strong> (<code>&lt;linux/sched.h&gt;</code>), chứa mọi siêu dữ liệu để quản lý một tiến trình/luồng:
+<ul>
+<li>Định danh (<code>pid</code>, <code>tgid</code>), trạng thái (<code>__state</code>), thông tin lập lịch (<code>prio</code>, <code>sched_entity</code>).</li>
+<li>Con trỏ tới bảng trang bộ nhớ (<code>mm_struct</code>), bảng file mở (<code>files_struct</code>), bảng signal (<code>signal_struct</code>), hệ thống file (<code>fs_struct</code>).</li>
+<li>Liên kết cây tiến trình (<code>parent</code>, <code>real_parent</code>, danh sách <code>children</code>, <code>sibling</code>).</li>
+</ul>
+</li>
+<li><strong>PID (Process ID) &amp; PPID (Parent Process ID)</strong>:
+<ul>
+<li><strong>PID</strong>: Số nguyên dương duy nhất định danh tiến trình. Tiến trình User Space đầu tiên do Kernel khởi chạy là <code>init</code> / <code>systemd</code> có <strong>PID 1</strong> (không bao giờ được chết, nếu chết Kernel Panic).</li>
+<li><strong>PPID</strong>: PID của tiến trình cha đã sinh ra nó. Mọi tiến trình trên Linux tạo thành một <strong>cây tiến trình</strong> duy nhất có gốc là PID 1 (xem bằng <code>pstree -p</code>).</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">#include &lt;stdio.h&gt;
+#include &lt;unistd.h&gt;
+
+int main(void) {
+    printf(&quot;My PID = %d, Parent PPID = %d\n&quot;, getpid(), getppid());
+    return 0;
+}
+</code></pre>
+<pre><code class="language-bash"># Xem cây tiến trình và thông tin PCB xuất ra qua /proc
+pstree -p
+cat /proc/$$/status | grep -E &quot;Name|State|Pid|PPid|Threads&quot;
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Phân tách kiến trúc hệ thống nhúng thành các tiến trình độc lập (vd: <code>network_mgr</code>, <code>sensor_svc</code>, <code>ota_agent</code>) để lỗi bộ nhớ ở module mạng không làm sập module điều khiển phần cứng cốt lõi.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>PID tái sử dụng (PID wrap-around)</strong>: Giới hạn mặc định nằm ở <code>/proc/sys/kernel/pid_max</code> (32768 hoặc 4194304). Khi tiến trình cũ chết và bị thu dọn, PID đó có thể được cấp lại cho tiến trình khác → gửi <code>kill(old_pid, SIGTERM)</code> mà không chắc nó còn sống có thể giết nhầm tiến trình mới (Linux 5.3+ giải quyết bằng <code>pidfd_open()</code>).</li>
+</ul>
+<hr />
+<h2>2. Process Lifecycle, Process States &amp; Context Switching</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Trong vòng đời (Created → Ready → Running → Blocked/Stopped → Terminated), tiến trình Linux chuyển đổi giữa các trạng thái hiển thị qua cột <code>STAT</code> của lệnh <code>ps</code> / <code>top</code>:</p>
+<pre><code>              fork()/clone()
+                    │
+                    ▼
+          ┌───► [ R: Running / Runnable ] ◄───┐
+          │        │         │        │       │
+   wake up│   sleep│    I/O  │ SIGSTOP│       │SIGCONT
+          │        ▼         ▼        ▼       │
+          ├── [ S: Interruptible ]  [ T: Stopped ]
+          └── [ D: Uninterruptible ]
+                       │
+                    exit()
+                       ▼
+              [ Z: Zombie ] ──wait()──► [ X: Dead ]
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Mã trạng thái</th>
+<th>Tên</th>
+<th>Ý nghĩa &amp; Đặc điểm</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong><code>R</code></strong></td>
+<td>Running / Runnable</td>
+<td>Đang chạy trên CPU hoặc đang nằm trong runqueue chờ scheduler cấp CPU</td>
+</tr>
+<tr>
+<td><strong><code>S</code></strong></td>
+<td>Interruptible Sleep</td>
+<td>Đang ngủ chờ sự kiện (socket, pipe, <code>sleep()</code>, mutex). <strong>Có thể</strong> đánh thức sớm bằng Signal</td>
+</tr>
+<tr>
+<td><strong><code>D</code></strong></td>
+<td>Uninterruptible Sleep</td>
+<td>Đang ngủ sâu trong Kernel chờ phần cứng/I/O đĩa/NFS. <strong>KHÔNG thể đánh thức hay giết kể cả <code>kill -9</code></strong> cho tới khi I/O hoàn tất!</td>
+</tr>
+<tr>
+<td><strong><code>T</code></strong></td>
+<td>Stopped / Traced</td>
+<td>Tạm dừng bởi <code>SIGSTOP</code>/<code>SIGTSTP</code> (<code>Ctrl+Z</code>) hoặc đang bị debugger (<code>gdb</code>/<code>strace</code>) dừng (<code>t</code>)</td>
+</tr>
+<tr>
+<td><strong><code>Z</code></strong></td>
+<td>Zombie (Defunct)</td>
+<td>Đã chạy xong, giải phóng hầu hết RAM/FD, nhưng vẫn giữ lại <code>task_struct</code> và exit code chờ cha gọi <code>wait()</code></td>
+</tr>
+<tr>
+<td><strong><code>X</code></strong></td>
+<td>Dead</td>
+<td>Đang bị xóa hoàn toàn khỏi hệ thống (gần như không bao giờ kịp thấy trong <code>ps</code>)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Context Switching</strong>: Quá trình Kernel tạm dừng tiến trình A và chuyển CPU sang chạy tiến trình B:
+<ol>
+<li>Lưu toàn bộ thanh ghi CPU (PC, SP, thanh ghi đa dụng, FPU/NEON) của A vào kernel stack / <code>task_struct</code>.</li>
+<li>Chuyển thanh ghi bảng trang MMU (<strong>CR3</strong> trên x86, <strong>TTBR0</strong> trên ARM64) sang <code>mm_struct</code> của B.</li>
+<li>Nạp lại thanh ghi của B và tiếp tục thực thi.</li>
+</ol>
+<ul>
+<li><strong>Chi phí ẩn (Indirect Cost)</strong>: Ngoài vài trăm chu kỳ lưu/nạp thanh ghi, đổi bảng trang làm <strong>TLB miss</strong> và <strong>L1/L2 CPU Cache lạnh (cold cache)</strong> — đây mới là chi phí lớn nhất của Context Switch giữa hai Process khác nhau.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Theo dõi số lần context switch tự nguyện (voluntary: chờ I/O) và bị cưỡng ép (nonvoluntary: hết timeslice)
+grep ctxt /proc/&lt;pid&gt;/status
+# voluntary_ctxt_switches:    1204
+# nonvoluntary_ctxt_switches: 18
+
+# Tìm các tiến trình đang bị kẹt ở trạng thái D hoặc Z
+ps -eo pid,ppid,stat,wchan:20,comm | grep -E &quot; [DZ]&quot;
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Khi thiết bị Embedded có NFS mount bị rớt mạng hoặc driver SPI/eMMC bị treo DMA, tiến trình đọc file sẽ kẹt vĩnh viễn ở trạng thái <strong><code>D</code></strong>. Soi cột <code>wchan</code> (Wait Channel) hoặc <code>/proc/&lt;pid&gt;/stack</code> giúp chỉ thẳng tên hàm trong Kernel nơi tiến trình đang bị kẹt.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong><code>kill -9</code> không giết được tiến trình trạng thái <code>D</code> và <code>Z</code></strong>:
+<ul>
+<li>Trạng thái <code>D</code>: Kernel không xử lý signal cho tới khi syscall rời khỏi uninterruptible wait.</li>
+<li>Trạng thái <code>Z</code>: Tiến trình đã chết rồi! Muốn dọn Zombie phải gửi signal/sửa code của <strong>tiến trình cha (PPID)</strong> (hoặc giết tiến trình cha để PID 1 dọn hộ).</li>
+</ul>
+</li>
+</ul>
+<hr />
+</details>
+<h2>3. <code>fork()</code>, <code>vfork()</code>, <code>clone()</code>, <code>exec()</code> Family &amp; Copy-on-Write (CoW)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Khác với Windows (<code>CreateProcess</code> làm 1 bước), Unix/Linux tách việc tạo tiến trình mới thành 2 bước độc lập: <strong>nhân bản (<code>fork</code>)</strong> rồi <strong>thay thế mã thực thi (<code>exec</code>)</strong>. Giữa 2 bước đó, tiến trình con có thể tự do chỉnh sửa FD (<code>dup2</code> cho pipe/redirection), đổi thư mục, hạ quyền UID mà không ảnh hưởng cha.</p>
+<ul>
+<li><strong><code>fork()</code></strong>: Nhân bản tiến trình cha tạo ra con. Gọi 1 lần, <strong>trả về 2 lần</strong>: trả về <code>0</code> trong tiến trình con, trả về <code>child_pid &gt; 0</code> trong tiến trình cha (hoặc <code>-1</code> nếu lỗi).</li>
+<li><strong>Copy-on-Write (CoW)</strong>: <code>fork()</code> <em>không</em> copy toàn bộ RAM vật lý của cha (sẽ cực chậm và lãng phí nếu con lập tức gọi <code>exec()</code>). Thay vào đó, Kernel chỉ copy bảng trang (Page Table) và đánh dấu tất cả các trang dữ liệu chung giữa cha và con thành <strong>Read-Only</strong>. Chỉ khi cha hoặc con thực hiện thao tác <strong>ghi</strong>, MMU kích hoạt Page Fault → Kernel lúc đó mới cấp phát một trang vật lý mới và copy đúng trang 4 KB đó.</li>
+<li><strong><code>vfork()</code></strong>: Phiên bản cổ (từ thời chưa có CoW) tạo con dùng chung hẳn không gian địa chỉ với cha và <strong>treo tiến trình cha</strong> cho đến khi con gọi <code>exec()</code> hoặc <code>_exit()</code>. Cực kỳ nguy hiểm (con sửa biến stack hay gọi <code>return</code> sẽ phá hỏng stack của cha); chỉ còn hữu ích trên hệ thống <strong>no-MMU Linux</strong> (uClinux) hoặc dùng <code>posix_spawn()</code> thay thế.</li>
+<li><strong><code>clone()</code></strong>: Syscall gốc cấp thấp bên dưới Linux. Thực chất trong glibc hiện đại, cả <code>fork()</code>, <code>vfork()</code> và <code>pthread_create()</code> đều gọi xuống <code>clone()</code>/<code>clone3()</code> với các bộ cờ khác nhau:
+<ul>
+<li>Tạo Process (<code>fork</code>): không chia sẻ bộ nhớ/FD.</li>
+<li>Tạo Thread (<code>pthread_create</code>): bật <code>CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD</code>.</li>
+<li>Tạo Container (Docker): dùng cờ <code>CLONE_NEWPID | CLONE_NEWNET | CLONE_NEWNS</code> (Linux Namespaces).</li>
+</ul>
+</li>
+<li><strong><code>exec()</code> family</strong>: Nạp chương trình mới <strong>đè hoàn toàn</strong> lên vùng nhớ (<code>.text</code>, <code>.data</code>, Heap, Stack) của tiến trình hiện tại nhưng <strong>giữ nguyên PID</strong>, PPID và các FD không có cờ <code>FD_CLOEXEC</code>. Nếu thành công, <code>exec()</code> <em>không bao giờ quay về</em>.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Hàm</th>
+<th>Truyền tham số</th>
+<th>Tự tìm trong <code>PATH</code>?</th>
+<th>Truyền <code>envp</code> riêng?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>execl(path, arg0, ..., NULL)</code></td>
+<td>Danh sách (<code>l</code> = list)</td>
+<td>Không</td>
+<td>Không</td>
+</tr>
+<tr>
+<td><code>execlp(file, arg0, ..., NULL)</code></td>
+<td>Danh sách (<code>l</code>)</td>
+<td>Có (<code>p</code> = PATH)</td>
+<td>Không</td>
+</tr>
+<tr>
+<td><code>execv(path, argv)</code></td>
+<td>Mảng (<code>v</code> = vector)</td>
+<td>Không</td>
+<td>Không</td>
+</tr>
+<tr>
+<td><code>execvp(file, argv)</code></td>
+<td>Mảng (<code>v</code>)</td>
+<td>Có (<code>p</code>)</td>
+<td>Không</td>
+</tr>
+<tr>
+<td><code>execve(path, argv, envp)</code></td>
+<td>Mảng (<code>v</code>) — <strong>Syscall thật</strong></td>
+<td>Không</td>
+<td>Có (<code>e</code> = env)</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;unistd.h&gt;
+#include &lt;sys/wait.h&gt;
+
+int main(void) {
+    pid_t pid = fork();
+    if (pid &lt; 0) {
+        perror(&quot;fork&quot;);
+        return 1;
+    }
+    if (pid == 0) {
+        /* Tiến trình con */
+        char *args[] = {&quot;ls&quot;, &quot;-la&quot;, &quot;/tmp&quot;, NULL};
+        execvp(&quot;ls&quot;, args);
+        perror(&quot;execvp failed&quot;); /* Chỉ chạy tới đây nếu exec lỗi */
+        _exit(127);              /* PHẢI dùng _exit(), không dùng exit() */
+    }
+    /* Tiến trình cha */
+    int status = 0;
+    waitpid(pid, &amp;status, 0);
+    if (WIFEXITED(status))
+        printf(&quot;Child %d exited with code %d\n&quot;, pid, WEXITSTATUS(status));
+    return 0;
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Viết supervisor/watchdog trên thiết bị nhúng: cha quản lý cấu hình, gọi <code>fork()</code> + <code>execve()</code> để khởi chạy worker, giám sát nếu worker crash thì tự khởi động lại.</li>
+<li>Trên thiết bị RAM nhỏ (64–128 MB) khi ứng dụng chính đã chiếm 70% RAM: gọi <code>fork()</code> có thể thất bại với <code>ENOMEM</code> (nếu tắt memory overcommit) ngay cả khi sắp gọi <code>exec()</code> → giải pháp thực tế là dùng <strong><code>posix_spawn()</code></strong> (dùng <code>vfork</code> an toàn bên dưới trong glibc).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy double-flush <code>stdio</code> buffer sau <code>fork()</code></strong>: Nếu gọi <code>printf(&quot;hello&quot;)</code> (chưa có <code>\n</code> hoặc redirect file nên vẫn nằm trong buffer User Space) rồi <code>fork()</code>, cả cha lẫn con đều copy buffer đó và cùng in <code>&quot;hello&quot;</code> 2 lần! Luôn <code>fflush(NULL)</code> trước <code>fork()</code>, và dùng <code>_exit()</code> trong con nếu <code>exec</code> lỗi.</li>
+<li><strong>FD leak qua <code>exec()</code></strong>: Mọi file/socket mở trước <code>fork()</code> mặc định vẫn mở trong chương trình mới sau <code>exec()</code>. Luôn mở FD với cờ <strong><code>O_CLOEXEC</code></strong> / <strong><code>SOCK_CLOEXEC</code></strong> để Kernel tự đóng chúng khi <code>exec()</code>.</li>
+<li><strong><code>fork()</code> trong chương trình đa luồng (Multi-threaded)</strong>: Cực kỳ nguy hiểm! Sau <code>fork()</code>, tiến trình con <em>chỉ còn duy nhất luồng gọi <code>fork()</code></em>; mọi mutex đang bị các luồng khác giữ trong cha sẽ bị khóa vĩnh viễn trong con → deadlock nếu con gọi <code>malloc()</code> hay <code>printf()</code>. Trong app đa luồng, giữa <code>fork()</code> và <code>exec()</code> chỉ được gọi các hàm <strong>Async-Signal-Safe</strong>.</li>
+</ul>
+<hr />
+<h2>4. <code>wait()</code>, <code>waitpid()</code>, <code>exit()</code>, <code>_exit()</code>, Zombie &amp; Orphan</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong><code>exit(status)</code> (thư viện C)</strong> vs <strong><code>_exit(status)</code> (syscall <code>_exit</code>/<code>exit_group</code>)</strong>:
+<ul>
+<li><code>exit()</code>: Chạy các handler đăng ký qua <code>atexit()</code>, <strong>flush và đóng toàn bộ <code>stdio</code> stream</strong> (<code>stdout</code>, <code>FILE*</code>), rồi mới gọi <code>_exit()</code>.</li>
+<li><code>_exit()</code>: Nhảy thẳng vào Kernel chấm dứt tiến trình ngay lập tức, <strong>không</strong> flush buffer User Space, không chạy destructor C++/atexit.</li>
+</ul>
+</li>
+<li><strong><code>wait(&amp;status)</code> &amp; <code>waitpid(pid, &amp;status, options)</code></strong>: Thu hồi (reap) tiến trình con đã kết thúc và đọc mã thoát qua macro <code>WIFEXITED(st)</code> / <code>WEXITSTATUS(st)</code> (thoát bình thường) hoặc <code>WIFSIGNALED(st)</code> / <code>WTERMSIG(st)</code> (bị giết bởi signal).
+<ul>
+<li><code>waitpid(-1, &amp;status, WNOHANG)</code>: Non-blocking — kiểm tra có con nào chết không, nếu chưa thì trả <code>0</code> ngay (dùng trong vòng lặp hoặc <code>SIGCHLD</code> handler).</li>
+</ul>
+</li>
+<li><strong>Zombie Process (<code>Z</code>)</strong>: Con đã gọi <code>exit()</code> nhưng cha <strong>chưa</strong> gọi <code>wait()</code>/<code>waitpid()</code>. Tuy không tốn RAM dữ liệu nhưng nó vẫn chiếm 1 slot PID và 1 <code>task_struct</code> trong Kernel. Nếu tiến trình server liên tục sinh con mà quên <code>wait()</code>, bảng PID sẽ cạn kiệt (<code>fork</code> trả lỗi <code>EAGAIN</code>).</li>
+<li><strong>Orphan Process</strong>: Cha chết trước con. Con trở thành mồ côi và được Kernel tự động gán lại <code>PPID</code> (reparenting) cho tiến trình <strong>subreaper</strong> gần nhất (đăng ký bằng <code>prctl(PR_SET_CHILD_SUBREAPER, 1)</code>) hoặc mặc định về <strong>PID 1 (<code>init</code>/<code>systemd</code>)</strong>. PID 1 luôn gọi <code>wait()</code> định kỳ nên Orphan không bao giờ trở thành Zombie lâu dài.</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<p>Tránh Zombie hoàn toàn bằng 1 trong 2 cách chuẩn:</p>
+<pre><code class="language-c">/* Cách 1: Không quan tâm exit code của con -&gt; nhờ Kernel tự dọn (POSIX.1-2001) */
+signal(SIGCHLD, SIG_IGN);
+
+/* Cách 2: Cần đọc exit code -&gt; bắt SIGCHLD và gom hết con bằng vòng lặp WNOHANG */
+static void sigchld_handler(int sig) {
+    (void)sig;
+    int saved_errno = errno;
+    while (waitpid(-1, NULL, WNOHANG) &gt; 0) {
+        /* Phải dùng vòng while vì nhiều SIGCHLD có thể bị gộp thành 1! */
+    }
+    errno = saved_errno;
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Container (Docker/Podman): Nếu đặt một app thường (không biết gọi <code>wait()</code>) làm PID 1 bên trong container, các tiến trình con mồ côi sẽ tích tụ thành hàng nghìn Zombie! Đó là lý do cần dùng <code>--init</code> (<code>tini</code>/<code>dumb-init</code>) làm PID 1 trong container.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li>Trong <code>SIGCHLD</code> handler, <strong>phải dùng <code>while (waitpid(-1, &amp;st, WNOHANG) &gt; 0)</code></strong> thay vì gọi <code>wait()</code> một lần duy nhất, vì Standard Signal không xếp hàng (2 con chết gần cùng lúc có thể chỉ phát sinh 1 lần <code>SIGCHLD</code>).</li>
+</ul>
+<hr />
+<h2>5. Daemon Process, Process Group (PGID), Session (SID) &amp; Controlling Terminal</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Để quản lý Job Control trong shell (<code>Ctrl+C</code>, <code>Ctrl+Z</code>, background <code>&amp;</code>), Linux nhóm tiến trình thành 2 cấp phân cấp:</p>
+<pre><code>Session (SID = 1000, gắn với 1 Controlling Terminal /dev/pts/0)
+ ├── Process Group 1000 (Background):  [ bash (PID 1000, leader) ]
+ └── Process Group 1050 (Foreground):  [ cat (PID 1050, leader) ] | [ grep (PID 1051) ]
+                                        ▲
+                      Nhấn Ctrl+C gửi SIGINT tới TOÀN BỘ Foreground PGID 1050!
+</code></pre>
+<ul>
+<li><strong>Process Group (<code>PGID</code>)</strong>: Tập hợp một hoặc nhiều tiến trình liên quan (ví dụ các lệnh nối nhau trong 1 pipeline <code>cmd1 | cmd2</code>). Gửi <code>kill(-pgid, SIGTERM)</code> sẽ gửi tín hiệu tới <em>toàn bộ</em> tiến trình trong group.</li>
+<li><strong>Session (<code>SID</code>)</strong>: Tập hợp một hoặc nhiều Process Group, thường gắn với tối đa 1 <strong>Controlling Terminal (CTTY)</strong> (vd UART <code>/dev/ttyS0</code> hoặc SSH <code>/dev/pts/0</code>). Khi terminal đóng/rớt kết nối SSH, Kernel gửi <strong><code>SIGHUP</code></strong> tới session leader.</li>
+<li><strong><code>setsid()</code></strong>: Tạo một Session mới hoàn toàn và Process Group mới với <code>SID = PGID = PID</code>, đồng thời <strong>tách rời khỏi Controlling Terminal cũ</strong>. (Lưu ý: <code>setsid()</code> sẽ lỗi nếu tiến trình hiện tại đang là Process Group Leader — đó là lý do phải <code>fork()</code> trước rồi để cha thoát).</li>
+<li><strong>Daemon Process</strong>: Tiến trình chạy ngầm liên tục không có Controlling Terminal (<code>?</code> trong cột <code>TTY</code> của <code>ps</code>), thường có PPID = 1, ghi log qua <code>syslog</code> hoặc <code>journald</code>.</li>
+</ul>
+<p><strong>Quy trình tạo Daemon cổ điển (Double-Fork)</strong>:</p>
+<ol>
+<li><code>fork()</code> lần 1 → cha thoát (con không còn là PG leader, sẵn sàng gọi <code>setsid()</code>).</li>
+<li><code>setsid()</code> → tạo session mới, cắt đứt Controlling Terminal.</li>
+<li><code>fork()</code> lần 2 → cha (session leader) thoát. Con không phải session leader nên <strong>không bao giờ vô tình chiếm lại Controlling Terminal</strong> khi <code>open(&quot;/dev/tty...&quot;, O_RDWR)</code> mà quên cờ <code>O_NOCTTY</code>.</li>
+<li><code>umask(0)</code> và <code>chdir(&quot;/&quot;)</code> (tránh khóa thư mục mount point khiến không <code>umount</code> được).</li>
+<li>Đóng các FD cũ và chuyển hướng FD 0, 1, 2 (<code>stdin</code>/<code>stdout</code>/<code>stderr</code>) sang <code>/dev/null</code>.</li>
+</ol>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">#include &lt;fcntl.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;sys/stat.h&gt;
+#include &lt;unistd.h&gt;
+
+void daemonize(void) {
+    pid_t pid = fork();
+    if (pid &lt; 0) _exit(1);
+    if (pid &gt; 0) _exit(0);            /* 1. Cha thoát */
+
+    if (setsid() &lt; 0) _exit(1);       /* 2. Session mới, tách CTTY */
+
+    pid = fork();
+    if (pid &lt; 0) _exit(1);
+    if (pid &gt; 0) _exit(0);            /* 3. Không còn là session leader */
+
+    umask(0);
+    if (chdir(&quot;/&quot;) &lt; 0) _exit(1);     /* 4. Không giữ thư mục đang mount */
+
+    int devnull = open(&quot;/dev/null&quot;, O_RDWR);
+    if (devnull &gt;= 0) {
+        dup2(devnull, STDIN_FILENO);  /* 5. Redirect 0, 1, 2 vào /dev/null */
+        dup2(devnull, STDOUT_FILENO);
+        dup2(devnull, STDERR_FILENO);
+        if (devnull &gt; 2) close(devnull);
+    }
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Trên hệ thống Embedded Linux chạy <strong>BusyBox init / SysVinit</strong>, viết daemon dịch vụ (như MQTT client, Modbus gateway) dùng hàm <code>daemonize()</code> hoặc <code>daemon(0, 0)</code> của glibc.</li>
+<li>Trên hệ thống hiện đại dùng <strong><code>systemd</code></strong> (Yocto mặc định dùng systemd): <strong>KHÔNG NÊN tự double-fork</strong>! Hãy chạy tiến trình ở foreground (<code>Type=simple</code> hoặc <code>Type=notify</code> với <code>sd_notify</code>), để <code>systemd</code> trực tiếp quản lý cgroups, restart, thu thập log <code>stdout</code>/<code>stderr</code> và PID chính xác.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy giữ thư mục làm việc trên USB/SD card</strong>: Nếu daemon chạy từ <code>/mnt/sdcard</code> mà quên <code>chdir(&quot;/&quot;)</code>, khi người dùng gọi <code>umount /mnt/sdcard</code> hệ thống sẽ báo <code>target is busy</code> mãi mãi.</li>
+<li><strong>Bẫy đóng FD 0, 1, 2 mà không trỏ vào <code>/dev/null</code></strong>: Nếu chỉ <code>close(0); close(1); close(2);</code>, file đầu tiên daemon mở sau đó (vd file database hoặc socket) sẽ chiếm FD <code>0</code>, <code>1</code>, hoặc <code>2</code>! Khi một thư viện vô tình gọi <code>printf()</code>/<code>perror()</code>, nó sẽ ghi rác trực tiếp vào file database hoặc socket đó!</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ul>
+<li><strong>Tối ưu tạo tiến trình với <code>clone3()</code> &amp; <code>pidfd</code></strong>: Trên Linux hiện đại (5.3+), <code>pidfd</code> đại diện cho một tiến trình bằng File Descriptor. Bạn có thể đẩy <code>pidfd</code> vào <code>epoll_wait()</code> để chờ nhiều tiến trình con thoát mà không cần đụng vào <code>SIGCHLD</code> handler phức tạp, đồng thời triệt tiêu 100% lỗi race condition PID reuse.</li>
+<li><strong>Linux <code>cgroups</code> v2 và <code>OOM</code> bảo vệ dịch vụ nhúng</strong>: Trong một hệ thống có nhiều Process, quản lý vòng đời không chỉ là <code>fork</code>/<code>wait</code>. Bạn có thể nhóm các process vào các <code>cgroup</code> (qua systemd <code>MemoryMax=</code>, <code>CPUQuota=</code>) để đảm bảo một tiến trình camera bị rò rỉ RAM sẽ bị OOM Killer giết trong phạm vi giới hạn của nó mà không ảnh hưởng đến tiến trình điều khiển thời gian thực.</li>
+<li><strong>Phân biệt <code>tgid</code> và <code>pid</code> trong Kernel</strong>: Bên trong Linux Kernel, <code>task_struct-&gt;pid</code> thực chất là ID của từng <strong>Thread (TID)</strong>, còn cái mà User Space gọi là <strong>PID</strong> (qua <code>getpid()</code>) thực chất là <code>task_struct-&gt;tgid</code> (Thread Group ID — bằng <code>pid</code> của luồng chính). Đó là lý do Linux gọi cả Process lẫn Thread là <em>task</em>.</li>
+</ul>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li>Tại sao <code>fork()</code> có thể nhân bản một tiến trình đang chiếm 500 MB RAM trong chưa đầy 1 ms? Điều gì xảy ra ngay khi tiến trình con sửa đổi 1 biến toàn cục sau <code>fork()</code>?</li>
+<li>Tiến trình của bạn bị kẹt ở trạng thái <code>D</code> và một tiến trình khác ở trạng thái <code>Z</code>. Tại sao <code>kill -9</code> đều vô tác dụng với cả hai, và cách xử lý đúng cho từng trường hợp là gì?</li>
+<li>Giải thích 2 lý do tại sao trong quy trình tạo Daemon cổ điển phải gọi <code>fork()</code> hai lần (trước và sau <code>setsid()</code>), và tại sao phải trỏ FD 0, 1, 2 vào <code>/dev/null</code> thay vì chỉ <code>close()</code> chúng?</li>
+<li>Tại sao trong tiến trình con sau <code>fork()</code>, nếu <code>execve()</code> thất bại thì bắt buộc phải gọi <code>_exit()</code> thay vì <code>exit()</code>?</li>
+<li>Tại sao trong một ứng dụng đa luồng (multi-threaded), gọi <code>fork()</code> rồi tiếp tục gọi <code>malloc()</code> hoặc <code>printf()</code> trong tiến trình con lại có nguy cơ gây Deadlock cực cao?</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-system-call/README.html">← 03.02</a> · <a href="../04-thread-concurrency/README.html">03.04 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

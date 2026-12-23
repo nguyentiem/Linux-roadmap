@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04.05 · Real-time scheduling và PREEMPT_RT</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>04.05 · Real-time scheduling và PREEMPT_RT</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Cơ chế bên trong kernel</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../04-scheduler-linux/README.html">← 04.04</a> · <a href="../06-cpu-scheduling-realtime/README.html">04.06 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L20</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Ưu tiên cao sao vẫn phải chờ?</h2>
+<p><img src="diagrams/20.drawio.svg" alt="Luồng thấp giữ khóa → Luồng cao cần khóa → Chờ chủ khóa chạy" /></p>
+<p><strong>Cơ chế.</strong> Luồng ưu tiên cao bị chặn nên bộ lập lịch không thể chọn nó. Luồng trung bình có thể chiếm CPU mà chủ khóa cần để hoàn thành công việc.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Nếu chủ khóa còn 1 ms và bị việc trung bình chen 6 ms trên cùng CPU, thời gian chờ có thể thành 7 ms. Kế thừa ưu tiên giúp chủ khóa chạy sớm hơn, nhưng vẫn phải làm nốt 1 ms.</p>
+<p><a href="diagrams/20.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../07-dong-thoi-va-khoa/README.html">Liên hệ bài 35 — Đồng thời, khóa và xử lý bất đồng bộ</a></p>
+<h2>Mục tiêu: kết quả đúng nhưng đến muộn có còn đúng không?</h2>
+<p>Một chương trình tạo báo cáo xong chậm thêm một giây có thể vẫn hữu ích. Nhưng chương trình đọc cảm biến và điều khiển cơ cấu mỗi 10 <strong>ms — mili giây</strong>, với 1 ms = 1/1.000 giây, cần kết quả trước một hạn cụ thể; tính đúng mà đưa ra quá muộn có thể không đáp ứng yêu cầu. Bài này nối thời gian CPU với toàn bộ đường đi từ sự kiện đến phản ứng.</p>
+<p>Sau bài này, bạn cần lập ngân sách thời gian; phân biệt <code>SCHED_FIFO</code>, <code>SCHED_RR</code>, <code>SCHED_DEADLINE</code>; hiểu giới hạn của Rate Monotonic và EDF; giải thích đảo ưu tiên và PREEMPT_RT; đo độ trễ thức dậy và viết kết luận có phạm vi. Cần nền tảng bài 04, 18–19. Lab cơ bản chỉ dùng Python và tải có thời hạn, không đổi policy thời gian thực, không sửa kernel hay thiết lập hệ thống.</p>
+<h2>1. Thời gian thực khác “chạy thật nhanh” ở đâu?</h2>
+<p><strong>Real-time — thời gian thực</strong> là yêu cầu kết quả phải xuất hiện trong hạn thời gian cần thiết. <strong>Deadline — hạn hoàn thành</strong> là mốc muộn nhất để kết quả được coi là đúng hạn. <strong>Hard real-time — thời gian thực với hạn bắt buộc</strong> không chấp nhận vi phạm hạn trong điều kiện đã cam kết; <strong>soft real-time — thời gian thực với hạn mềm</strong> cho phép một số lần trễ nhưng chất lượng bị giảm, như âm thanh giật. Cách phân loại phải dựa vào yêu cầu ứng dụng, không chỉ tên policy của hệ điều hành.</p>
+<p><strong>Latency — độ trễ</strong> là thời gian từ một mốc đầu đến mốc phản ứng được chỉ định; phải nói hai mốc. <strong>Jitter — độ dao động thời gian</strong> là sự không đều giữa các lần phản ứng, có thể tính theo độ lệch so với lịch dự kiến hoặc sự thay đổi của các khoảng liên tiếp. Một hệ trung bình rất nhanh nhưng thỉnh thoảng trễ lâu có thể không phù hợp hạn bắt buộc.</p>
+<p>Ví dụ minh họa: hệ A đáp ứng hầu hết lần trong 0,2 ms nhưng có lần 20 ms; hệ B luôn trong khoảng 1–2 ms. Nếu hạn là 5 ms, B đáp ứng các mẫu đã nêu còn A đã có vi phạm. Không được từ vài mẫu suy ra B luôn đúng hạn cho mọi trạng thái chưa đo.</p>
+<p><strong>Kernel — nhân hệ điều hành</strong> quản lý CPU và thiết bị. <strong>Process — tiến trình</strong> là một chương trình đang hoạt động, có tài nguyên riêng. <strong>Thread — luồng thực thi</strong> là dòng lệnh có trạng thái chạy riêng trong tiến trình; <strong>Task — đối tượng kernel lập lịch</strong> trong bài này thường tương ứng một luồng; kernel lập lịch từng luồng. <strong>CPU</strong> là bộ xử lý thực hiện lệnh. <strong>Scheduler — bộ lập lịch</strong> chọn luồng có thể chạy; tăng ưu tiên chỉ tác động một phần của đường đáp ứng.</p>
+<h2>2. Deadline phải tính từ đâu đến đâu?</h2>
+<p><strong>End-to-end — toàn tuyến</strong> nghĩa là từ đầu vào thực tế đến đầu ra thực tế mà yêu cầu đặt ra. Tình huống xuyên suốt: cảm biến tạo mẫu, chương trình đọc và tính, sau đó gửi lệnh đến cơ cấu.</p>
+<p>Trước khi đọc sơ đồ, cần hai thành phần: <strong>interrupt — ngắt</strong> là cách phần cứng báo CPU có sự kiện cần xử lý; <strong>driver — trình điều khiển thiết bị</strong> là phần mềm giúp hệ điều hành giao tiếp với thiết bị cụ thể. <strong>I/O — nhập/xuất</strong> là trao đổi dữ liệu với thiết bị, không chỉ tính toán CPU. Driver có thể xử lý ngắt, đưa dữ liệu về và đánh thức luồng đang đợi.</p>
+<pre><code class="language-text">Cảm biến có mẫu
+    |
+    v
+Thiết bị báo sự kiện → nhân/driver xử lý → luồng trở thành sẵn sàng
+                                               |
+                                               v
+                                     đợi được cấp CPU
+                                               |
+                                               v
+                                  tính toán → gửi dữ liệu
+                                               |
+                                               v
+                                      cơ cấu nhận lệnh
+</code></pre>
+<p>Mỗi mũi tên có thể mang độ trễ riêng. <strong>Runnable — sẵn sàng chạy</strong> nghĩa là luồng đã có điều kiện để thực hiện lệnh nhưng có thể còn đợi CPU. <strong>Blocked — bị chặn để chờ</strong> nghĩa là luồng chưa thể tiếp tục, như chờ dữ liệu hoặc chờ người khác giải phóng tài nguyên. Scheduler không thể ưu tiên một luồng chạy tiếp khi dữ liệu cần chưa có.</p>
+<p>Một bảng ngân sách tự đặt để thấy ranh giới, <strong>không phải thông số đo của phần cứng</strong>:</p>
+<table>
+<thead>
+<tr>
+<th>Đoạn</th>
+<th style="text-align:right">Ngân sách giả định</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Thiết bị tạo/chuyển mẫu và báo sự kiện</td>
+<td style="text-align:right">0,5 ms</td>
+</tr>
+<tr>
+<td>Nhân/driver đưa dữ liệu về</td>
+<td style="text-align:right">0,4 ms</td>
+</tr>
+<tr>
+<td>Đợi CPU và tài nguyên dùng chung</td>
+<td style="text-align:right">0,6 ms</td>
+</tr>
+<tr>
+<td>Tính toán</td>
+<td style="text-align:right">1,2 ms</td>
+</tr>
+<tr>
+<td>Truyền lệnh và cơ cấu nhận</td>
+<td style="text-align:right">0,8 ms</td>
+</tr>
+<tr>
+<td>Tổng</td>
+<td style="text-align:right">3,5 ms</td>
+</tr>
+</tbody>
+</table>
+<p>Nếu hạn toàn tuyến 4 ms, còn 0,5 ms dự phòng theo bảng. Đổi policy có thể giảm một phần chờ CPU nhưng không tự rút ngắn truyền thiết bị. Bảng chỉ có giá trị khi những cận thời gian được xác lập đáng tin cho cùng điều kiện và các đoạn được phân chia đủ, không đếm trùng. Nếu các đoạn có thể song song, cần phân tích đường phụ thuộc thay vì cộng mọi hoạt động bất kể thứ tự.</p>
+<p><strong>WCET — Worst-Case Execution Time</strong>, thời gian thực thi CPU lớn nhất trong điều kiện xác định, khác trung bình và khác mẫu lớn nhất đã tình cờ đo. Muốn cam kết hạn bắt buộc cần cận đáng tin, điều kiện vận hành và phân tích đường chờ; một histogram đẹp chưa chứng minh WCET. <strong>Histogram — bảng/biểu đồ đếm mẫu theo khoảng</strong> sẽ được dùng trong lab để nhìn đuôi độ trễ.</p>
+<h2>3. FIFO và RR dành CPU thế nào?</h2>
+<p><strong>Policy — chính sách lập lịch</strong> là hành vi yêu cầu qua giao diện kernel. <strong>Priority — ưu tiên</strong> của luồng thời gian thực dùng thang riêng: trên Linux với FIFO/RR, 1 thấp và 99 cao. <strong>Nice — mức nhường CPU</strong> ở bài 19 thuộc cách chia của công việc bình thường, không thay thế ưu tiên FIFO/RR. Một luồng bình thường có nice −20 vẫn không tương đương luồng FIFO ưu tiên 1.</p>
+<p><strong>Preemption — thu hồi quyền chạy</strong> cho phép task ưu tiên cao hơn tạm dừng task thấp hơn đang chạy. <strong>Yield — chủ động nhường lượt</strong> là task yêu cầu để task khác có cơ hội; nó không bảo đảm mọi task thấp hơn được chạy.</p>
+<ul>
+<li><strong><code>SCHED_FIFO</code></strong> chọn luồng sẵn sàng có ưu tiên thời gian thực cao nhất. Trong cùng mức, thứ tự theo các quy tắc hàng đợi FIFO. Task đang chạy không tự mất lượt chỉ vì đã dùng một lát định kỳ: nó thường tiếp tục đến khi phải chờ, tự nhường, kết thúc hoặc bị mức cao hơn thu hồi CPU.</li>
+<li><strong><code>SCHED_RR</code></strong> bổ sung <strong>quantum — lát thời gian</strong> giữa các task <strong>cùng mức ưu tiên</strong>. Hết lượt thì task chưa xong chuyển về cuối hàng mức đó. RR không có nghĩa chia đều giữa mọi ưu tiên.</li>
+</ul>
+<p>Các quy tắc chi tiết khi đổi ưu tiên hoặc thức dậy nằm trong <a href="https://man7.org/linux/man-pages/man7/sched.7.html">sched(7)</a>; tổng quan trên cần đặt trong giới hạn CPU và các cơ chế kiểm soát tài nguyên thực tế.</p>
+<p>Ví dụ lý thuyết: A và B cùng FIFO ưu tiên 50, A đang chạy một vòng tính toán không chờ và không nhường; B không được bảo đảm có lượt chỉ vì đã đợi lâu. Với RR cùng mức, B có thể nhận lượt sau lát A. Nhưng nếu H ưu tiên 60 cứ runnable, A/B vẫn không được phục vụ như hai task đồng cấp. Task <code>SCHED_DEADLINE</code> còn thuộc cơ chế riêng, không so bằng số priority 50 này.</p>
+<p><strong>RT throttling — hạn chế phần CPU dành cho tác vụ thời gian thực</strong> có thể giữ cơ hội cho phần việc khác theo cấu hình hệ thống. <strong>Permission — quyền thao tác</strong> và giới hạn tài nguyên cũng kiểm soát ai được bật policy RT. Có sẵn công cụ <code>chrt</code> không có nghĩa người dùng có quyền đổi policy, và <code>chrt -p PID</code> chỉ đọc. Không tắt giới hạn hoặc tạo vòng lặp FIFO ưu tiên cao để thử bài: điều đó không cần cho mục tiêu cơ bản.</p>
+<h2>4. SCHED_DEADLINE: runtime, deadline và period là ba thứ khác nhau</h2>
+<p><strong>Periodic task — công việc định kỳ</strong> sinh một lần việc theo mỗi chu kỳ; <strong>job — một lần việc</strong> là lần kích hoạt cụ thể. <strong>Sporadic task — công việc xuất hiện rải rác với khoảng cách tối thiểu</strong> không nhất thiết đến đều, nhưng các lần kích hoạt không gần nhau hơn chu kỳ tối thiểu đã định.</p>
+<p><strong>Period T — chu kỳ/khoảng cách tối thiểu</strong> cho biết tần suất việc đến. <strong>Relative deadline D — hạn tương đối</strong> tính từ mốc kích hoạt. <strong>Absolute deadline — hạn tuyệt đối</strong> là mốc trên trục thời gian: kích hoạt ở 100 ms, D=8 ms thì hạn tuyệt đối là 108 ms. <strong>Runtime Q — ngân sách CPU</strong> là lượng thời gian tính toán được khai báo trong cơ chế <code>SCHED_DEADLINE</code>; nó không phải tổng thời gian từ kích hoạt đến xong.</p>
+<pre><code class="language-text">100 ms: job kích hoạt                         108 ms: hạn tuyệt đối
+   |                                                  |
+   +---- đợi CPU ----[dùng CPU Q tối đa 2 ms]-----------+
+   |&lt;---------------- D = 8 ms ----------------------&gt;|
+   |&lt;-------------------- T = 10 ms --------------------------&gt;|
+                                                         110 ms: lần kế tiếp
+</code></pre>
+<p>Đọc theo chiều thời gian: Q là phần CPU bên trong khoảng D, không phải một đoạn bắt buộc bắt đầu ngay khi kích hoạt. T nói lúc có thể đến job kế tiếp. Ví dụ Q=2,D=8,T=10 ms đáp ứng quan hệ bắt buộc Q≤D≤T, nhưng quan hệ ấy <strong>chỉ là một điều kiện cấu hình</strong>, không tự chứng minh tập công việc lập lịch được. Giao diện <code>sched_setattr</code> khai báo giá trị thời gian theo nanosecond, với 1 ms=1.000.000 ns và thêm các kiểm tra hợp lệ. <a href="https://man7.org/linux/man-pages/man2/sched_setattr.2.html">Manual sched_setattr</a>.</p>
+<p>Cơ chế kết hợp <strong>EDF — Earliest Deadline First</strong>, chọn job có hạn gần nhất, với <strong>CBS — Constant Bandwidth Server</strong>, cơ chế quản lý ngân sách để một task dùng quá phần không tùy ý phá phần của task khác. Dùng hết runtime có thể bị tạm ngăn chạy đến mốc phục hồi ngân sách theo quy tắc. Hạn mà EDF trong kernel so sánh là <strong>scheduling deadline — hạn nội bộ của bộ lập lịch</strong>, được CBS duy trì cùng ngân sách còn lại; nó không phải lúc nào cũng là hạn nghiệp vụ bạn vừa tính từ một lần cảm biến có mẫu. Task ngủ rồi thức dậy có thể giữ hoặc được cập nhật hạn/ngân sách tùy trạng thái theo thuật toán. Vì vậy ứng dụng vẫn phải theo dõi mốc kích hoạt và hạn nghiệp vụ riêng, không đọc tên <code>SCHED_DEADLINE</code> rồi suy ra mỗi lần thức dậy đều được cấp một ngân sách mới ngay lập tức. <strong>Admission control — kiểm tra tiếp nhận</strong> kiểm tra yêu cầu tài nguyên khi đăng ký; yêu cầu có thể bị từ chối nếu không phù hợp, không phải mọi bộ Q,D,T hợp lệ đều được nhận. <a href="https://docs.kernel.org/scheduler/sched-deadline.html">Tài liệu SCHED_DEADLINE của kernel</a>.</p>
+<p>Với ứng dụng cần 3 ms CPU mà khai Q=2 ms, ngân sách quá thấp có thể khiến bị ngăn chạy trước khi xong. Khai Q lớn hơn mọi nhu cầu cũng không miễn phí: dành phần lớn làm khó nhận các task khác. Dữ liệu Q phải dựa trên phân tích/đo phù hợp và có dự phòng, không lấy trung bình cho yêu cầu hạn bắt buộc.</p>
+<p><strong>Giới hạn:</strong> ngân sách CPU không tự bảo đảm thiết bị trả dữ liệu sớm, khóa được giải phóng sớm hoặc mạng truyền đúng hạn. Nếu nhiệm vụ là cảm biến→cơ cấu, vẫn cần ngân sách toàn tuyến mục 2. Lab ở bài này chỉ tính mô hình, không yêu cầu đăng ký <code>SCHED_DEADLINE</code> thật.</p>
+<h2>5. Tính mức sử dụng có đủ biết mọi deadline đều đạt?</h2>
+<h3>5.1. Rate Monotonic: chu kỳ ngắn có ưu tiên cao</h3>
+<p><strong>Rate Monotonic — ưu tiên theo tần suất định kỳ</strong>, viết RM, đặt task có period ngắn hơn ở ưu tiên cố định cao hơn. Chu kỳ 4 ms được ưu tiên trước chu kỳ 5 ms trong mô hình này. Khác EDF, mức RM không đổi chỉ vì hạn tuyệt đối của job hiện tại đang gần hơn.</p>
+<p>Để dùng kiểm tra cổ điển, cần giả định một CPU; task định kỳ độc lập; deadline bằng period; có thu hồi CPU; biết cận tính toán C của mỗi job; không có chi phí phụ, chờ khóa hoặc chờ I/O ảnh hưởng mô hình. <strong>Utilization U — mức yêu cầu CPU</strong> bằng tổng Cᵢ/Tᵢ. Điều kiện <strong>đủ</strong> của RM là:</p>
+<pre><code class="language-text">U = C1/T1 + C2/T2 + ... + Cn/Tn
+U ≤ n × (2^(1/n) − 1)
+</code></pre>
+<p>n là số task. Với n=2, ngưỡng ≈0,8284. “Đủ” nghĩa là thỏa trong giả định thì có kết luận lập lịch được; vượt ngưỡng <strong>không</strong> tự kết luận thất bại. Ví dụ hai task C/T=1/2 và 2/4 có U=1, vượt 0,8284, nhưng có lịch RM <code>0–1 task ngắn | 1–2 task dài | 2–3 task ngắn | 3–4 task dài</code> lặp mỗi 4 đơn vị: cả hai đạt hạn. <a href="https://www.cs.ru.nl/~hooman/DES/liu-layland.pdf">Bài gốc Liu–Layland 1973</a>.</p>
+<h3>5.2. EDF: hạn gần nhất được chọn, trong đúng mô hình</h3>
+<p>Với task định kỳ độc lập trên một CPU, có thu hồi, deadline bằng period và bỏ qua chi phí phụ/chờ tài nguyên, EDF có thể lập lịch tập task khi U≤1. Không bê tiêu chí ấy nguyên vẹn sang nhiều CPU hoặc deadline ngắn hơn period; cần phân tích phù hợp mô hình.</p>
+<p>Ví dụ chính của bài gốc: C1=1,T1=D1=4 ms; C2=1,T2=D2=5 ms. U=1/4+1/5=0,45, nên đạt điều kiện đủ RM hai task và tiêu chí EDF trong mô hình. Điều đó không có nghĩa hệ thật “còn 55% nên an toàn”: nếu task cần khóa đang bị giữ 10 ms, hạn 4 ms vẫn có thể hỏng dù CPU có nhiều lúc rảnh.</p>
+<h3>5.3. Lab tính mô hình, không thay policy</h3>
+<p>Chạy Python sau để kiểm tra phép tính; nó chỉ in số:</p>
+<pre><code class="language-bash">python3 - &lt;&lt;'PY'
+cases = {
+    'mau_1_4_va_1_5': [(1, 4), (1, 5)],
+    'vuot_nguong_du_nhung_co_lich_RM': [(1, 2), (2, 4)],
+}
+for label, tasks in cases.items():
+    n = len(tasks)
+    u = sum(c / t for c, t in tasks)
+    bound = n * (2 ** (1 / n) - 1)
+    print(label, 'U=', round(u, 4), 'RM_bound=', round(bound, 4),
+          'qua_dieu_kien_du_RM=', u &lt;= bound, 'EDF_model=', u &lt;= 1)
+PY
+</code></pre>
+<p>Kết quả cần đọc: case đầu U=0,45, RM_bound=0,8284 và hai kiểm tra đều <code>True</code>; case thứ hai U=1, kiểm tra đủ RM là <code>False</code> còn EDF là <code>True</code>. <code>False</code> ở cột RM chỉ nghĩa phép kiểm tra đủ không kết luận, không phủ nhận lịch vẽ ở trên. <code>True</code> ở EDF chỉ xét mô hình, không kiểm tra thiết bị, kernel hoặc độ trễ Python.</p>
+<h2>6. Vì sao task cao bị task trung bình giữ chân? Priority inversion</h2>
+<p>Trước hết, <strong>lock — khóa bảo vệ tài nguyên dùng chung</strong> ngăn nhiều luồng cùng sửa dữ liệu làm hỏng trạng thái. <strong>Mutex — khóa loại trừ lẫn nhau</strong> cho phép một luồng giữ và các luồng khác chờ đến khi chủ sở hữu trả khóa. Ví dụ L đang cập nhật cấu trúc dữ liệu cảm biến, H muốn đọc cấu trúc ấy nên phải đợi. <strong>Critical section — đoạn mã được bảo vệ</strong> là phần từ lấy khóa đến trả khóa.</p>
+<p><strong>Priority inversion — đảo ưu tiên</strong> xảy ra khi luồng cao H phải chờ luồng thấp L, trong khi luồng trung bình M tiếp tục lấy CPU của L, khiến H gián tiếp chờ M.</p>
+<pre><code class="language-text">1. L lấy mutex → L chưa trả khóa
+2. H thức dậy → H cần mutex → H bị chặn
+3. M runnable → M có ưu tiên hơn L → L không chạy để trả khóa
+4. H vẫn đợi, dù H có ưu tiên cao hơn M
+</code></pre>
+<p>Đọc từng bước: scheduler ưu tiên H không giúp lúc H bị chặn; người cần được chạy lúc đó lại là L đang giữ tài nguyên H cần. Tăng ưu tiên H thêm nữa cũng không làm khóa tự biến mất.</p>
+<p><strong>Priority inheritance — kế thừa ưu tiên</strong> tạm nâng L theo ưu tiên của H đang chờ khóa phù hợp. Khi L có đủ ưu tiên để chạy trước M, L hoàn tất đoạn được bảo vệ, trả khóa, H có thể chạy; sau đó mức nâng được bỏ theo quy tắc của các khóa/liên hệ chờ còn lại. Đây không phải tăng ưu tiên L vĩnh viễn.</p>
+<p><strong>Deadlock — kẹt do chờ vòng tròn</strong> là tình trạng các luồng giữ tài nguyên và chờ nhau không thể tiến; kế thừa ưu tiên không tự phá vòng chờ. Nó cũng không làm đoạn giữ khóa 10 ms thành 1 ms. Với mutex ứng dụng POSIX, cần cấu hình giao thức thích hợp như <code>PTHREAD_PRIO_INHERIT</code> và kiểm tra hệ hỗ trợ; không mặc định mọi mutex đều kế thừa ưu tiên. <a href="https://man7.org/linux/man-pages/man3/pthread_mutexattr_setprotocol.3p.html">Giao thức mutex POSIX</a>.</p>
+<p>Tự kiểm tra bằng mô hình giấy: đặt L giữ khóa cần thêm 2 ms CPU, H cần khóa, M tính 20 ms. Không kế thừa, M có thể đẩy lùi 2 ms của L; có kế thừa phù hợp, L có cơ hội chạy để trả khóa sớm. Bài tập không đòi chạy ba luồng RT thật.</p>
+<h2>7. PREEMPT_RT thay đổi gì và không tự bảo đảm gì?</h2>
+<p><strong>PREEMPT_RT</strong> là cấu hình/cơ chế kernel tăng khả năng thu hồi CPU trong nhiều đường xử lý của nhân để giảm những khoảng ứng dụng ưu tiên cao không thể nhận CPU. Nó bổ sung nền tảng giảm độ trễ, không là một policy thay <code>SCHED_FIFO</code> hay <code>SCHED_OTHER</code>. Kernel có hỗ trợ PREEMPT_RT và kernel đang bật cấu hình ấy là hai chuyện khác nhau.</p>
+<p><strong>Spinlock — khóa chờ bằng cách quay kiểm tra</strong> dùng trong nhân thường để bảo vệ đoạn ngắn trong những ngữ cảnh nhất định. <strong><code>spinlock_t</code></strong> là loại khóa kernel; trên PREEMPT_RT, ngữ nghĩa của nhiều khóa loại này thay đổi theo cơ chế khóa dựa trên RT-mutex. <strong>RT-mutex — khóa có cơ chế kế thừa ưu tiên của nhân</strong> giúp xử lý tình huống chờ giữa các mức. <strong><code>raw_spinlock_t</code></strong> vẫn giữ vai trò khóa quay cấp thấp cần cho một số vùng rất nhạy cảm. Trên RT, chờ lấy <code>spinlock_t</code> có thể đưa luồng vào trạng thái ngủ để đợi khóa; điều này không có nghĩa mọi thao tác có thể ngủ đều hợp lệ trong mọi ngữ cảnh đang giữ khóa. Phải xét đúng loại khóa và ngữ cảnh theo <a href="https://docs.kernel.org/locking/locktypes.html">tài liệu lock types của kernel</a>. Không lấy quy tắc của cấu hình thường áp nguyên cho mọi đường mã RT. <a href="https://docs.kernel.org/core-api/real-time/differences.html">Khác biệt khóa và ngữ cảnh trên PREEMPT_RT</a>.</p>
+<p><strong>Threaded interrupt — xử lý ngắt qua luồng</strong> chuyển nhiều phần xử lý ngắt sang ngữ cảnh luồng có thể lập lịch; nhờ đó ưu tiên và thu hồi tác động được nhiều hơn. Tuy nhiên vẫn có phần xử lý thấp và loại ngắt/khóa không đi theo đường thông thường. Không khẳng định PREEMPT_RT biến mọi đoạn kernel thành thu hồi được. <a href="https://docs.kernel.org/core-api/real-time/theory.html">Lý thuyết PREEMPT_RT của kernel</a>.</p>
+<p>Ví dụ: trước đây task cao thức dậy trong lúc CPU xử lý một vùng dài không thể bị lấy quyền chạy; task phải đợi vùng ấy kết thúc. Khi vùng được tổ chức thành phần có thể thu hồi, task có cơ hội chạy sớm hơn. Nhưng nếu cơ cấu cần chờ thiết bị vật lý 8 ms, PREEMPT_RT không tự loại bỏ 8 ms ấy.</p>
+<p>Để nhận diện môi trường, <strong>kernel config — cấu hình khi xây dựng nhân</strong> xác định tính năng bật. Chỉ đọc:</p>
+<pre><code class="language-bash">uname -r
+if [[ -r /sys/kernel/realtime ]]; then
+    cat /sys/kernel/realtime
+fi
+if [[ -r /boot/config-$(uname -r) ]]; then
+    grep -E '^CONFIG_PREEMPT_RT=|^# CONFIG_PREEMPT_RT is not set' \
+        &quot;/boot/config-$(uname -r)&quot;
+elif [[ -r /proc/config.gz ]]; then
+    zgrep -E '^CONFIG_PREEMPT_RT=|^# CONFIG_PREEMPT_RT is not set' /proc/config.gz
+fi
+</code></pre>
+<p>Trong Bash, <code>$(uname -r)</code> chèn tên kernel đang chạy vào đường dẫn. <code>CONFIG_PREEMPT_RT=y</code> là dấu cấu hình RT đã bật trong file được kiểm tra. Nếu có <code>/sys/kernel/realtime</code>, đọc ý nghĩa theo bản kernel/distro; <code>1</code> thường dùng để báo kernel RT. Không có file config hoặc không thấy dòng có thể do không công bố cấu hình/khác phiên bản, không đủ kết luận “không hỗ trợ”. Trong <strong>container — môi trường tiến trình được cách ly</strong> vẫn dùng kernel của <strong>host — máy chủ chạy container</strong>, <code>/boot</code> bên trong không nhất thiết có config đúng kernel host. Tên kernel có chữ <code>rt</code> là gợi ý, không thay việc kiểm tra cấu hình và trạng thái thật.</p>
+<h2>8. Lab cơ bản: đo thức dậy trễ bằng Python, không cần RT privilege</h2>
+<h3>8.1. Chuẩn bị và hiểu đại lượng trước khi chạy</h3>
+<p><strong>Privilege — đặc quyền</strong> cho phép thao tác vượt quyền người dùng thường; lab không cần đặc quyền ấy. <strong>Shell — trình nhận lệnh</strong>, như Bash, chạy các lệnh. Chuẩn bị Python 3 và một thư mục lab riêng để lưu <code>wake_jitter.py</code>. Chương trình chạy khoảng 5 giây với 500 mốc, mỗi mốc cách 10 ms, policy bình thường.</p>
+<p><strong>Wall clock — đồng hồ ngày giờ</strong> có thể được chỉnh bởi người dùng/đồng bộ. <strong>Monotonic clock — đồng hồ tăng đơn điệu</strong> không bị nhảy bởi việc chỉnh ngày giờ, phù hợp đo khoảng trong cùng lần chạy. <strong>Absolute schedule — lịch theo mốc tuyệt đối</strong> tính mốc thứ k từ thời điểm bắt đầu; khác ngủ 10 ms sau mỗi lần xử lý, cách sau cộng dồn thời gian làm việc thành <strong>drift — lệch tích lũy</strong>. <a href="https://docs.python.org/3/library/time.html">Python time</a>.</p>
+<p>Lưu mã sau thành <code>wake_jitter.py</code>:</p>
+<pre><code class="language-python">import math
+import time
+
+period = 0.01
+sample_count = 500
+next_release = time.monotonic() + period
+late_ms = []
+for _ in range(sample_count):
+    time.sleep(max(0.0, next_release - time.monotonic()))
+    actual = time.monotonic()
+    late_ms.append(max(0.0, actual - next_release) * 1000)
+    next_release += period
+
+ordered = sorted(late_ms)
+def percentile(p):
+    # Nearest-rank: mẫu ở vị trí ceil(p*N), với chỉ số Python trừ 1.
+    return ordered[math.ceil(p * len(ordered)) - 1]
+
+print('clock:', time.get_clock_info('monotonic'))
+print('samples:', len(ordered), 'period_ms:', period * 1000)
+print('lateness_ms p50=%.3f p99=%.3f max=%.3f' %
+      (percentile(0.50), percentile(0.99), ordered[-1]))
+bins = [0, 0, 0, 0]
+for value in late_ms:
+    if value &lt; 0.1:
+        bins[0] += 1
+    elif value &lt; 1:
+        bins[1] += 1
+    elif value &lt; 10:
+        bins[2] += 1
+    else:
+        bins[3] += 1
+for label, count in zip(['[0,0.1)', '[0.1,1)', '[1,10)', '[10,+inf)'], bins):
+    print('bin_ms', label, 'count', count)
+print('late_over_one_period:', sum(x &gt;= period * 1000 for x in late_ms))
+</code></pre>
+<p><strong>Lateness — trễ so với mốc</strong> là <code>actual−next_release</code>, đổi giây sang ms. <code>time.sleep</code> yêu cầu nghỉ nhưng không hứa thức dậy chính xác; sau khi thời hạn nghỉ đến, task có thể còn đợi CPU. <strong>p50/p99 — phân vị 50%/99%</strong> ở đây lấy mẫu theo quy tắc nearest-rank đã ghi trong mã; với 500 mẫu, p99 là mẫu thứ 495 sau sắp tăng dần. <code>max</code> là mẫu lớn nhất <strong>đã quan sát</strong>, không phải cận lớn nhất có thể xảy ra.</p>
+<p>Nếu trễ hơn một chu kỳ, vòng sau có thể không ngủ mà lấy các mẫu bắt kịp mốc. Chương trình không bỏ qua những mốc đã qua; việc này làm thay đổi phân bố lúc bị chậm dài. Nó không mô phỏng việc cảm biến bắt buộc xử lý mọi job với một lượng tính toán cố định. <code>late_over_one_period</code> đếm mốc trễ ít nhất 10 ms, không chứng minh deadline ứng dụng thật vi phạm nếu hạn của ứng dụng khác 10 ms.</p>
+<h3>8.2. Đo hai trạng thái với cùng affinity</h3>
+<p><strong>Affinity — tập CPU được phép chạy</strong> giữ phép so sánh trên cùng CPU; nó không dành riêng CPU. <strong>Wrapper — chương trình bao ngoài</strong> <code>timeout</code> giới hạn tải cạnh tranh rồi dừng chương trình con. Chạy trên VM hoặc máy thử nghiệm có console/đường điều khiển dự phòng, trong thư mục chứa file vừa lưu, cùng Bash:</p>
+<pre><code class="language-bash">lab_cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+# Trạng thái 1: chưa thêm tải của lab.
+taskset -c &quot;$lab_cpu&quot; python3 wake_jitter.py
+# Trạng thái 2: thêm một chương trình bận cùng CPU, tối đa 15 giây.
+taskset -c &quot;$lab_cpu&quot; timeout --kill-after=2s 15s \
+    python3 -c 'while True: pass' &amp;
+load_wrapper=$!
+sleep 1
+taskset -c &quot;$lab_cpu&quot; python3 wake_jitter.py
+if wait &quot;$load_wrapper&quot;; then load_status=0; else load_status=$?; fi
+printf 'load timeout status=%s\n' &quot;$load_status&quot;
+</code></pre>
+<p><code>$!</code> là PID wrapper, không phải Python con; ở đây chỉ cần chờ wrapper nên không cần tìm con. Status 124 thường nghĩa hết hạn 15 giây, phù hợp lab; 137 có thể là đường buộc kill, cần đọc lại điều kiện. <code>taskset</code> hoặc Python lỗi khởi chạy cần xử lý trước khi so số liệu. Máy cần có công cụ GNU <code>timeout</code> hỗ trợ tùy chọn này. <a href="https://www.gnu.org/software/coreutils/manual/html_node/timeout-invocation.html">GNU timeout</a>.</p>
+<p>Ghi kernel, CPU được phép, policy hiện tại, VM/host và tải nền. “Trạng thái 1” chỉ nghĩa chưa thêm tải này, không bảo đảm toàn máy rảnh. Thử hai hoặc ba lần để thấy biến động, vẫn giữ cùng mốc thời lượng và chương trình.</p>
+<h3>8.3. Cách đọc kết quả và điều chưa được đo</h3>
+<p>Đầu ra <strong>minh họa</strong>, số của máy bạn có thể khác:</p>
+<pre><code class="language-text">samples: 500 period_ms: 10.0
+lateness_ms p50=0.080 p99=0.900 max=3.500
+bin_ms [0,0.1) count 350
+bin_ms [0.1,1) count 146
+bin_ms [1,10) count 4
+bin_ms [10,+inf) count 0
+late_over_one_period: 0
+</code></pre>
+<p>Tổng bin phải bằng 500; ba số p50≤p99≤max. p99=0,9 ms nói ít nhất 495/500 mẫu không lớn hơn mẫu ở hạng đó theo cách tính, vẫn còn những mẫu lớn hơn. <code>max=3,5</code> là cực đại của mẫu này. Không có mốc trễ ≥10 ms chỉ chứng minh điều ấy trong lần đo 500 mốc.</p>
+<p>Đo này gồm ảnh hưởng timer, chờ scheduler, việc chạy Python và thời điểm lấy đồng hồ. <strong>Timer — bộ hẹn giờ</strong> giúp nhân biết lúc cần đánh thức task. Độ phân giải đồng hồ in ra không là bảo đảm độ chính xác <code>sleep</code>; in <code>resolution</code> nhỏ không chứng minh độ trễ cũng nhỏ. Chương trình không đo ngắt thiết bị→cơ cấu, không chứng nhận PREEMPT_RT và không thay phép đo chuyên dụng.</p>
+<p>Một lần có tải mà p99 thấp hơn lần ít tải không chứng minh thêm tải luôn tốt: trạng thái tiết kiệm điện, VM, các việc khác và sai số mẫu có thể đổi. Tăng thời lượng có thể tìm thêm spike, nhưng không biến phép đo thống kê thành chứng minh cận tuyệt đối.</p>
+<h2>9. Nếu cần so kernel RT, phải thiết kế phép đo ra sao?</h2>
+<p><strong>rt-tests</strong> là bộ công cụ thử nghiệm thời gian thực, trong đó <strong>cyclictest</strong> đo sai lệch thức dậy định kỳ bằng mã chuyên dụng. Công cụ có nhiều tùy chọn về policy, ưu tiên, CPU và bộ nhớ, khác theo phiên bản. Chỉ đọc trước:</p>
+<pre><code class="language-bash">command -v cyclictest
+cyclictest --help
+man cyclictest
+</code></pre>
+<p>Có đường dẫn chỉ xác nhận công cụ được tìm thấy; không xác nhận kernel RT hoặc policy đang chạy. Không có lệnh thì xem gói của distro nếu cần bước nâng cao; không cần cài để hoàn thành lab Python. Đối chiếu <a href="https://manpages.debian.org/testing/rt-tests/cyclictest.8.en.html">manual cyclictest từ gói rt-tests của Debian</a> với đúng bản đang cài, không chép mọi tùy chọn của trang testing cho hệ khác.</p>
+<p>Lập ma trận trước khi đo để biết so sánh có ý nghĩa:</p>
+<table>
+<thead>
+<tr>
+<th>Biến</th>
+<th>Cách ghi/giữ</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Phần cứng và nơi chạy</td>
+<td>Cùng máy; phân biệt bare metal — chạy trực tiếp phần cứng — với VM</td>
+</tr>
+<tr>
+<td>Kernel thực chạy và config</td>
+<td><code>uname -r</code>, config phù hợp; cài kernel khác chưa phải đã khởi động kernel ấy</td>
+</tr>
+<tr>
+<td>Policy/ưu tiên/affinity</td>
+<td>Ghi chính xác của luồng đo và luồng tạo tải</td>
+</tr>
+<tr>
+<td>Tải</td>
+<td>Cùng cách tạo tải CPU, lưu trữ, mạng; thử từng loại để biết nguồn ảnh hưởng</td>
+</tr>
+<tr>
+<td>Chu kỳ và thời lượng</td>
+<td>Giữ giống nhau, ghi số mẫu</td>
+</tr>
+<tr>
+<td>Kết quả</td>
+<td>Histogram, max quan sát, phân vị và số lần vượt ngưỡng ứng dụng</td>
+</tr>
+</tbody>
+</table>
+<p>Đo kernel thường và RT trên máy thử nghiệm có đường điều khiển dự phòng, theo quy trình của distro và công cụ. Nếu đo trong VM, phần host vẫn ảnh hưởng và cần ghi rõ. Không tắt RT throttling để giảm số đo; nếu thay cấu hình cần coi đó là biến mới, ghi tác động và khả năng duy trì vận hành. Bài cơ bản không yêu cầu thực hiện những thay đổi ấy.</p>
+<h2>10. Những lỗi thường gặp khi nói “đã đạt real-time”</h2>
+<table>
+<thead>
+<tr>
+<th>Nhầm lẫn</th>
+<th>Cách sửa kết luận</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Trung bình thấp nên luôn đúng hạn</td>
+<td>Đọc đuôi, max quan sát, số vi phạm; cận bảo đảm cần phân tích khác</td>
+</tr>
+<tr>
+<td>p99 thấp nên không còn spike</td>
+<td>1% còn lại vẫn có thể rất lớn; lưu cả max và histogram</td>
+</tr>
+<tr>
+<td>Kernel mới hoặc có chữ rt nên chắc bật RT</td>
+<td>Xem config/kernel thực chạy; tính năng hỗ trợ khác trạng thái bật</td>
+</tr>
+<tr>
+<td>FIFO cao nhất chữa mọi chậm</td>
+<td>Xác định chờ CPU, chờ khóa hay chờ thiết bị; phân tích toàn tuyến</td>
+</tr>
+<tr>
+<td>RR chia đều mọi mức ưu tiên</td>
+<td>RR chia lát trong cùng mức; mức cao còn có thể lấn át mức thấp</td>
+</tr>
+<tr>
+<td>U dưới ngưỡng nên máy thật an toàn</td>
+<td>Kiểm tra giả định độc lập, deadline=period, overhead, blocking và số CPU</td>
+</tr>
+<tr>
+<td>Priority inheritance chữa deadlock</td>
+<td>Nó giúp người giữ khóa chạy, không tự phá vòng chờ</td>
+</tr>
+<tr>
+<td>Max trong 5 giây là WCET</td>
+<td>Gọi đó là max đã đo, nêu tải và trạng thái chưa bao phủ</td>
+</tr>
+</tbody>
+</table>
+<h2>11. Tự kiểm tra và phần nộp lab</h2>
+<ol>
+<li>Q=2,D=8,T=10 ms nghĩa là ứng dụng được chạy liên tục 8 ms mỗi chu kỳ? <strong>Đối chiếu:</strong> không; Q là ngân sách CPU, D là hạn tương đối, T là chu kỳ/khoảng cách tối thiểu.</li>
+<li>Một hệ có U=0,45 nhưng khóa có thể bị giữ 10 ms. Hạn 4 ms có chắc đạt? <strong>Đối chiếu:</strong> không; mức yêu cầu CPU chưa tính đủ chờ tài nguyên.</li>
+<li>RM có U=0,9 với hai task: có kết luận trượt hạn từ ngưỡng 0,8284 không? <strong>Đối chiếu:</strong> không; chỉ vượt điều kiện đủ, cần phân tích riêng.</li>
+<li>H chờ khóa L giữ; M chạy trước L. Chỉ tăng H giúp không? <strong>Đối chiếu:</strong> H còn blocked; cần giảm thời gian giữ khóa và cơ chế thích hợp như kế thừa ưu tiên.</li>
+<li>p99=0,2 ms, max=30 ms, hạn thức dậy 5 ms. Có vi phạm đã quan sát không? <strong>Đối chiếu:</strong> có, max đã vượt 5 ms; p99 không phủ nhận.</li>
+<li>Lab Python không có mẫu trễ quá 10 ms. Có kết luận cảm biến→cơ cấu dưới 10 ms không? <strong>Đối chiếu:</strong> không, chưa đo các đoạn thiết bị, tính toán thật và truyền lệnh.</li>
+</ol>
+<p>Nộp bảng ngân sách toàn tuyến cho một tác vụ cụ thể, hai histogram của lab, p50/p99/max và ít nhất hai giới hạn kết luận. Ghi số liệu của chính máy nếu đã chạy; không trình bày mẫu trong bài thành kết quả quan sát cá nhân.</p>
+<p><strong>Tự nhắc lại:</strong> thời gian thực là đúng hạn trong điều kiện xác định. Scheduler quyết định phần CPU; khóa, thiết bị và đường truyền quyết định những phần chờ khác. PREEMPT_RT giảm nhiều vùng khó thu hồi trong nhân, nhưng ứng dụng vẫn cần ngân sách, thiết kế và đo đúng phạm vi. Bài 21 chuyển sang lưu trữ, nơi thời gian I/O có thể chi phối toàn tuyến.</p>
+<h2>Nguồn đối chiếu</h2>
+<ul>
+<li><a href="https://man7.org/linux/man-pages/man7/sched.7.html">sched(7)</a>, <a href="https://man7.org/linux/man-pages/man2/sched_setattr.2.html">sched_setattr(2)</a>, <a href="https://docs.kernel.org/scheduler/sched-deadline.html">SCHED_DEADLINE của kernel</a>.</li>
+<li><a href="https://www.cs.ru.nl/~hooman/DES/liu-layland.pdf">Liu–Layland, Scheduling Algorithms for Multiprogramming in a Hard-Real-Time Environment, 1973</a>: điều kiện RM/EDF trong mô hình cổ điển.</li>
+<li><a href="https://docs.kernel.org/core-api/real-time/theory.html">PREEMPT_RT theory</a>, <a href="https://docs.kernel.org/core-api/real-time/differences.html">PREEMPT_RT differences</a>, <a href="https://man7.org/linux/man-pages/man3/pthread_mutexattr_setprotocol.3p.html">giao thức mutex POSIX</a>.</li>
+<li><a href="https://docs.python.org/3/library/time.html">Python time</a>, <a href="https://manpages.debian.org/testing/rt-tests/cyclictest.8.en.html">cyclictest manual của rt-tests</a>: cơ chế đo và ranh giới kết luận.</li>
+</ul>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Cơ chế bên trong kernel</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../04-scheduler-linux/README.html">← 04.04</a> · <a href="../06-cpu-scheduling-realtime/README.html">04.06 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

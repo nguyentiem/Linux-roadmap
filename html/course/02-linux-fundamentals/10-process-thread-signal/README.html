@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02.10 · Tiến trình, thread và signal</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>02.10 · Tiến trình, thread và signal</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../09-shell-scripting/README.html">← 02.09</a> · <a href="../11-boot-va-shutdown/README.html">02.11 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L12</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Vì sao tiến trình đã kết thúc vẫn hiện trong ps?</h2>
+<p><img src="diagrams/12.drawio.svg" alt="Con kết thúc → Giữ mã thoát → Cha gọi wait" /></p>
+<p><strong>Cơ chế.</strong> Nhân giữ một bản ghi để tiến trình cha nhận trạng thái kết thúc. Trong thời gian chờ thu nhận, tiến trình con ở trạng thái zombie và đã ngừng chạy mã.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Dùng <code>ps -eo pid,ppid,stat,comm</code>. Nếu STAT bắt đầu bằng Z, lần theo PPID để kiểm tra logic chờ con. Gửi thêm tín hiệu cho zombie không thu hồi bản ghi.</p>
+<p><a href="diagrams/12.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../12-systemd-va-cuu-ho/README.html">Liên hệ bài 15 — systemd, log và cứu hộ dịch vụ</a></p>
+<h2>Mục tiêu và tình huống xuyên suốt</h2>
+<p>Nên học bài 08 và 11 trước. Sau bài này, bạn cần tự giải thích được: chương trình khác tiến trình thế nào; vì sao một tiến trình có nhiều luồng; tạo con, thay chương trình và thu hồi con là ba việc khác nhau; đọc được trạng thái <code>ps</code>; chọn signal phù hợp và kiểm tra kết quả thay vì chỉ tin lệnh đã chạy thành công.</p>
+<p>Hãy hình dung một chương trình thu thập dữ liệu trên thiết bị Linux: nó chờ dữ liệu, xử lý rồi ghi kết quả. Bạn muốn biết nó còn hoạt động không, tạm dừng nó và cuối cùng yêu cầu nó lưu dữ liệu trước khi thoát. Bài học đi từ những thành phần thực hiện công việc này đến cách quan sát và điều khiển chúng.</p>
+<p>Các lab dùng Linux, <strong>shell — bộ đọc và thực hiện lệnh</strong>. Shell nhận chữ bạn nhập, phân tích đối số và gọi chương trình hoặc chức năng có sẵn; ví dụ gõ <code>sleep 300</code> là yêu cầu shell chạy chương trình chờ. Bài dùng <strong>Bash</strong>, một loại shell phổ biến; có thể kiểm tra bằng <code>printf '%s\n' &quot;$BASH_VERSION&quot;</code> trong Bash. Công cụ <code>ps</code> thuộc bộ procps-ng dùng để xem tiến trình, còn Python 3 chạy các chương trình minh họa. Phần lab zombie cần Python từ 3.9; các lab còn lại ghi rõ yêu cầu nếu khác. Không cần quyền quản trị; chỉ tác động đến tiến trình do bạn vừa tạo. Trên thiết bị dùng BusyBox, bản công cụ gọn dành cho hệ nhỏ, <code>ps</code> có thể thiếu các tùy chọn ở đây. Khi đó đọc <code>ps --help</code> và dùng thông tin trong <code>/proc</code> như hướng dẫn bên dưới. Mọi đầu ra mẫu trong bài là <strong>minh họa</strong>, PID và thời gian trên máy bạn sẽ khác.</p>
+<h2>1. Khi gõ một lệnh, thứ gì thực sự chạy?</h2>
+<h3>1.1. Chương trình trên ổ lưu trữ và tiến trình đang tồn tại</h3>
+<p><strong>Chương trình</strong> là tập hợp chỉ dẫn để máy thực hiện công việc, chẳng hạn file thực thi <code>/usr/bin/sleep</code>. <strong>Tiến trình — process</strong> là một lần thực thi chương trình, cùng bộ nhớ, các tài nguyên và thông tin quản lý của lần chạy đó. File chương trình có thể còn trên ổ khi không có tiến trình nào chạy nó; ngược lại, chạy cùng chương trình hai lần thường tạo hai tiến trình khác nhau.</p>
+<p><strong>Kernel — nhân hệ điều hành</strong> là phần lõi quản lý CPU, bộ nhớ và việc truy cập thiết bị. CPU là bộ xử lý thực hiện chỉ dẫn. Chương trình ứng dụng và Bash chạy trong <strong>user space — không gian ứng dụng</strong>, nơi chúng phải yêu cầu kernel thực hiện các thao tác được kiểm soát như tạo tiến trình hoặc đọc dữ liệu. <strong>System call — lời gọi hệ thống</strong> là giao diện yêu cầu đó, ví dụ <code>fork()</code> yêu cầu tạo tiến trình con. Lệnh bạn gõ không phải bản thân kernel; Bash phân tích lệnh rồi tổ chức việc chạy nó.</p>
+<p>Bạn có thể kiểm tra hai lớp này:</p>
+<pre><code class="language-bash">command -v sleep
+sleep 300 &amp;
+lab_pid=$!
+ps -p &quot;$lab_pid&quot; -o pid,ppid,stat,etime,args
+</code></pre>
+<p><code>command -v</code> tìm cách shell sẽ gọi <code>sleep</code>; nó không xác nhận có <code>sleep</code> đang chạy. <code>sleep 300</code> chờ khoảng 300 giây; dấu <code>&amp;</code> cho Bash chạy công việc ở nền và trả lại khả năng nhập lệnh. <code>$!</code> là PID của công việc nền vừa khởi chạy; gán ngay vào <code>lab_pid</code> để một lệnh nền khác không làm mất giá trị cần dùng. <strong>PID — mã số tiến trình</strong> giúp chọn đúng đối tượng trong hệ thống đang quan sát, ví dụ chọn một lần chạy <code>sleep</code> trong hai lần chạy cùng tên. PID chỉ có ý nghĩa trong phạm vi tiến trình bạn đang nhìn thấy và trong thời gian đối tượng còn tồn tại. <strong>PPID — mã số tiến trình cha</strong> chỉ tiến trình đã tạo hoặc hiện đang làm cha của nó.</p>
+<p>Ví dụ <code>ps</code> có thể hiện:</p>
+<pre><code class="language-text">    PID    PPID STAT     ELAPSED COMMAND
+  24110   23800 S          00:02 sleep 300
+</code></pre>
+<p>Đọc từ trái sang phải: tiến trình 24110 có cha 23800, đang chờ (<code>S</code>), đã tồn tại hai giây và chạy <code>sleep 300</code>. <code>ps</code> là ảnh chụp tại thời điểm đọc; nó không chứng minh tiến trình luôn ở trạng thái đó. Kết thúc ví dụ để không để lại công việc nền: <strong>signal — tín hiệu</strong> là thông báo điều khiển gửi đến tiến trình; <code>TERM</code> yêu cầu kết thúc, còn lệnh <code>wait</code> của Bash chờ và lấy kết quả của con. Vì đây là con do chính Bash vừa tạo nên Bash có thể chờ nó. Trong phần 5 và lab 1, bạn sẽ phân biệt gửi yêu cầu với hoàn tất kết thúc:</p>
+<pre><code class="language-bash">kill -TERM &quot;$lab_pid&quot;
+wait &quot;$lab_pid&quot;
+</code></pre>
+<h3>1.2. “Môi trường thực thi” gồm những gì?</h3>
+<p><strong>Không gian địa chỉ</strong> là tập hợp các địa chỉ bộ nhớ mà chương trình có thể sử dụng. Bạn có thể hình dung nó như bản đồ riêng của một tiến trình: vùng chỉ dẫn, dữ liệu và vùng phục vụ các lời gọi hàm. Địa chỉ ở hai tiến trình có cùng giá trị không có nghĩa chúng trỏ vào cùng dữ liệu vật lý. Sự tách biệt giúp một ứng dụng không tùy tiện sửa dữ liệu của ứng dụng khác; vẫn có cơ chế chia sẻ bộ nhớ có chủ đích.</p>
+<p><strong>File descriptor — số hiệu tài nguyên đang mở</strong> là một số nguyên để chương trình yêu cầu đọc/ghi một tài nguyên. Ví dụ thông thường: 0 là đầu vào chuẩn, 1 là đầu ra chuẩn, 2 là đầu ra báo lỗi; chúng có thể nối với terminal hoặc file. <strong>Terminal — thiết bị đầu cuối</strong> là nơi bạn nhập lệnh và nhận chữ hiển thị. Descriptor không chỉ dùng cho file thường mà còn cho các kênh giao tiếp. Các số 0/1/2 chỉ là quy ước ban đầu: chương trình có thể đóng hoặc đổi đích của chúng. Kiểm tra descriptor của chính Bash:</p>
+<pre><code class="language-bash">ls -l /proc/$$/fd
+</code></pre>
+<p><code>$$</code> là PID của Bash trong ngữ cảnh thông thường của lab. <code>/proc</code> là cây thông tin do kernel cung cấp dưới dạng file/thư mục, không phải kho file dữ liệu thông thường trên ổ. Thư mục <code>fd</code> chứa các liên kết cho biết descriptor đang nối đến đâu. Có thể thấy <code>0</code>, <code>1</code>, <code>2</code> trỏ đến <code>/dev/pts/...</code>, một terminal; nếu chuyển đầu ra vào file thì đích khác. Việc thấy descriptor chỉ cho biết tài nguyên mở, không chứng minh ứng dụng đang sử dụng nó đúng cách.</p>
+<h2>2. Vì sao cần phân biệt process với thread?</h2>
+<p><strong>Thread — luồng thực thi</strong> là một đường thực hiện chỉ dẫn bên trong tiến trình. Ví dụ chương trình thu thập dữ liệu có một luồng chờ dữ liệu và một luồng xử lý dữ liệu. Luồng giúp tổ chức nhiều phần việc trong cùng môi trường tài nguyên.</p>
+<p>Các luồng cùng tiến trình dùng chung dữ liệu trong không gian địa chỉ và bảng descriptor. Mỗi luồng có trạng thái thực thi riêng: <strong>stack — ngăn xếp lời gọi</strong>, vùng giữ dữ liệu phục vụ các hàm đang chạy; <strong>thanh ghi</strong>, các ô lưu trữ nhanh trong CPU giữ trạng thái tính toán; và vị trí chỉ dẫn cần chạy tiếp. Nhờ trạng thái riêng, luồng xử lý có thể tạm dừng rồi tiếp tục dù luồng nhận dữ liệu đã chạy thêm. Chia sẻ dữ liệu không có nghĩa dữ liệu tự được bảo vệ: nếu hai luồng đồng thời cập nhật một biến, ứng dụng cần cơ chế phối hợp để tránh kết quả phụ thuộc thứ tự chạy.</p>
+<pre><code class="language-text">Tiến trình thu thập dữ liệu (một PID)
+├── Tài nguyên chung: bộ nhớ dữ liệu, bảng descriptor
+├── Luồng chính: stack và trạng thái CPU riêng
+├── Luồng nhận:  stack và trạng thái CPU riêng
+└── Luồng xử lý: stack và trạng thái CPU riêng
+                         ↓
+                Kernel chọn luồng được chạy
+                         ↓
+                         CPU
+</code></pre>
+<p>Đọc từ trên xuống: các nhánh luồng cùng thuộc một tiến trình, nhưng mỗi nhánh có trạng thái riêng. Mũi tên cuối biểu thị kernel cấp thời gian CPU cho từng đơn vị thực thi; không phải cả ba luôn chạy đồng thời.</p>
+<p><strong>Scheduler — bộ lập lịch</strong> là cơ chế kernel chọn đơn vị thực thi được dùng CPU. <strong>Task</strong> là đối tượng thực thi kernel quản lý; trên Linux, mỗi luồng là một task có thể được lập lịch. <strong>Runnable — sẵn sàng chạy</strong> nghĩa là task có thể chạy khi được cấp CPU, không nhất thiết đang chiếm CPU. <strong>Lõi CPU</strong> là đơn vị xử lý bên trong CPU; máy có nhiều lõi có thể thực hiện nhiều đường chỉ dẫn cùng lúc. Kernel còn nhìn thấy <strong>CPU logic</strong>, đơn vị lập lịch do phần cứng cung cấp; một lõi có thể cung cấp nhiều CPU logic nhờ chia sẻ tài nguyên xử lý. Một CPU logic luân phiên phục vụ nhiều task; các CPU logic khác nhau có thể chạy task đồng thời, nhưng không có nghĩa mỗi task sở hữu riêng toàn bộ tài nguyên một lõi. Vì vậy số luồng lớn không chứng minh chương trình xử lý nhanh hơn: các luồng có thể đều chờ dữ liệu hoặc chờ nhau.</p>
+<p>Trên Linux, <strong>TID — mã số luồng</strong> nhận diện từng luồng; các luồng cùng nhóm có chung mã nhóm <strong>TGID</strong>, thường là PID được công cụ hiển thị cho tiến trình. Luồng chính có TID bằng TGID. Xem bằng <code>ps -L</code> trong lab 3; không nhầm TID Linux với mọi loại mã luồng do thư viện/ngôn ngữ trả về. Nguồn đối chiếu: <a href="https://man7.org/linux/man-pages/man7/pthreads.7.html">pthreads(7)</a>.</p>
+<h2>3. Một tiến trình được tạo, đổi chương trình và kết thúc thế nào?</h2>
+<h3>3.1. <code>fork()</code> tạo con, không phải chỉ mở một file chương trình</h3>
+<p><strong>Tiến trình cha/con</strong> là quan hệ tạo tiến trình. Với <code>fork()</code>, kernel tạo con có PID mới. Cha nhận PID con từ lời gọi; con nhận giá trị 0, nên hai bên có thể chọn nhánh công việc khác nhau. Nếu tạo thất bại, cha nhận lỗi và không có con mới.</p>
+<p>Con có không gian địa chỉ riêng, ban đầu chứa dữ liệu tương ứng với cha. Trên Linux, <strong>copy-on-write — chỉ sao chép khi ghi</strong> giúp tránh sao chép ngay toàn bộ dữ liệu bộ nhớ: các trang dữ liệu có thể được dùng chung vật lý lúc đầu; khi một bên sửa, kernel tách bản sao cần thiết. <strong>Trang bộ nhớ</strong> là đơn vị kernel dùng để quản lý các khối bộ nhớ, không phải một file. Ví dụ cha có biến bằng 10, con sửa thành 20 thì biến riêng của cha vẫn là 10. Đây là mô hình bộ nhớ thông thường sau fork; vùng được tạo để chia sẻ là ngoại lệ.</p>
+<p>Các descriptor được kế thừa có điểm tinh tế: cha và con có bảng descriptor riêng nhưng các mục tương ứng có thể cùng tham chiếu đến một đối tượng file đang mở trong kernel. Vì thế vị trí đọc/ghi có thể được chia sẻ. Không suy ra “bộ nhớ riêng” đồng nghĩa “mọi tài nguyên hoàn toàn riêng”. Xem <a href="https://man7.org/linux/man-pages/man2/fork.2.html">fork(2)</a>; lab zombie bên dưới dùng <code>os.fork()</code> để quan sát cha/con, không đo chi phí copy-on-write.</p>
+<h3>3.2. <code>execve()</code> thay nội dung đang chạy trong tiến trình hiện tại</h3>
+<p>Sau khi tạo con, con thường cần chạy một chương trình khác. <code>execve()</code> nhận đường dẫn chương trình, các đối số và môi trường rồi thay hình ảnh chương trình của tiến trình gọi nó. <strong>Đối số</strong> là dữ liệu truyền trên dòng lệnh, như <code>300</code> trong <code>sleep 300</code>. <strong>Môi trường</strong> là các cặp tên/giá trị truyền cho chương trình, như biến <code>PATH</code> giúp shell tìm lệnh.</p>
+<p>Nếu thành công, chương trình cũ không chạy tiếp sau lời gọi này; danh tính tiến trình thường thấy qua PID vẫn được giữ. Các ví dụ trong bài đều exec từ tiến trình một luồng; nếu exec trong tiến trình nhiều luồng, các luồng khác bị loại bỏ và có thêm quy tắc về danh tính luồng. Một số tài nguyên được giữ, một số bị thay/reset; chẳng hạn descriptor có cờ đóng khi exec sẽ bị đóng. Không nên hiểu exec là giữ nguyên mọi thuộc tính. Xem <a href="https://man7.org/linux/man-pages/man2/execve.2.html">execve(2)</a>.</p>
+<p>Để tự kiểm chứng PID không đổi, chạy Bash con, tránh thay chính shell đang làm việc:</p>
+<pre><code class="language-bash">bash -c 'printf &quot;before exec: PID=%s\n&quot; &quot;$$&quot;; exec sleep 300' &amp;
+exec_pid=$!
+sleep 0.2
+ps -p &quot;$exec_pid&quot; -o pid,ppid,args
+kill -TERM &quot;$exec_pid&quot;
+wait &quot;$exec_pid&quot;
+</code></pre>
+<p><code>bash -c</code> tạo một Bash thực hiện chuỗi lệnh trong dấu nháy. <code>exec</code> là lệnh của Bash yêu cầu thay chính Bash con bằng <code>sleep</code>. PID in trước exec phải khớp PID mà <code>ps</code> thấy đang chạy <code>sleep</code>. Chờ 0,2 giây chỉ giúp giảm khả năng đọc quá sớm, không phải bảo đảm đồng bộ trên máy quá tải; nếu vẫn thấy Bash, đọc lại <code>ps</code> ngay sau đó.</p>
+<h3>3.3. Kết thúc thực thi khác với thu hồi trạng thái</h3>
+<p><strong>Exit status — trạng thái kết thúc</strong> là thông tin cho bên chờ biết công việc kết thúc thế nào. Một chương trình có thể tự thoát với mã 0 hoặc mã khác, hay bị kết thúc bởi signal. Kernel giữ đủ thông tin để cha lấy kết quả bằng các lời gọi thuộc họ <code>wait</code>, chẳng hạn <code>waitpid()</code> chọn một con cụ thể.</p>
+<pre><code class="language-text">Cha (Bash)                       Con
+    │                             │
+    ├──── tạo con ────────────────►│ PID mới
+    │                             ├─ exec: chạy chương trình khác
+    │                             ├─ hoạt động / chờ / tiếp tục
+    │                             └─ kết thúc thực thi
+    │                                   │
+    │                         giữ trạng thái kết thúc (Z)
+    └──── wait: nhận kết quả ────────────┘
+                     ↓
+           thu hồi thông tin con
+</code></pre>
+<p>Mũi tên tạo con tạo danh tính mới; exec ở nhánh con đổi chương trình; đường wait lấy kết quả rồi giải phóng thông tin còn giữ. Cha có thể gọi wait trước khi con thoát và chờ đến lúc có kết quả. <strong>SIGCHLD — tín hiệu báo sự thay đổi trạng thái của con</strong> giúp cha biết lúc nào nên kiểm tra, nhưng bản thân việc nhận tín hiệu không tự thay cho thao tác thu hồi con. Sơ đồ mô tả trường hợp thông thường cần thu hồi. Nếu ứng dụng chủ động đặt SIGCHLD thành bỏ qua hoặc dùng tùy chọn không giữ trạng thái con đã chết, Linux có thể không giữ zombie; không nhầm việc chủ động bỏ qua này với action mặc định của SIGCHLD. Đây là một lý do không thể chỉ dựa vào việc không thấy Z để kết luận cha đã gọi wait.</p>
+<p><strong>Zombie — tiến trình đã kết thúc nhưng chưa được thu hồi trạng thái</strong> không còn thực thi chỉ dẫn. Nó còn bản ghi quản lý nhỏ, không giữ toàn bộ bộ nhớ như một chương trình đang chạy. Gửi KILL không giải quyết zombie vì không còn hoạt động để giết; phải xử lý việc cha chờ con. Nhiều zombie tích tụ vẫn gây vấn đề vì tiêu thụ các bản ghi quản lý.</p>
+<p><strong>Orphan — tiến trình mất cha ban đầu</strong> là khái niệm về quan hệ cha, không phải trạng thái đã chết. Khi cha thoát, con được chuyển sang cha nhận nuôi phù hợp: có thể là <strong>subreaper</strong>, tiến trình được cấu hình nhận và thu hồi các hậu duệ mồ côi, hoặc tiến trình init liên quan. <strong>Init</strong> là tiến trình đầu tiên của môi trường tiến trình, thường mang PID 1 và có vai trò thu hồi con được nhận nuôi. Trong <strong>PID namespace — phạm vi đánh số và nhìn thấy tiến trình</strong>, ví dụ bên trong một container, PID và cha nhận nuôi nhìn thấy có thể khác bên ngoài. Container là môi trường ứng dụng được cô lập bằng cơ chế kernel; không mặc định cha mới luôn là PID 1 của toàn máy.</p>
+<p>Một orphan vẫn có thể chạy bình thường; một zombie có thể vẫn còn cha ban đầu. Nguồn: <a href="https://man7.org/linux/man-pages/man2/wait.2.html">wait(2), phần NOTES</a>.</p>
+<h2>4. Đọc trạng thái để biết tiến trình đang làm gì</h2>
+<p>Công cụ <code>ps</code> in thông tin được quan sát tại một thời điểm. Cột <code>STAT</code> bắt đầu bằng trạng thái chính, có thể kèm ký tự phụ. Bảng sau giúp chọn câu hỏi cần kiểm tra tiếp, không phải chẩn đoán nguyên nhân chỉ bằng một chữ.</p>
+<table>
+<thead>
+<tr>
+<th>Chữ</th>
+<th>Ý nghĩa</th>
+<th>Cách suy luận phù hợp</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>R</code></td>
+<td>Đang chạy hoặc sẵn sàng chạy</td>
+<td>Có khả năng được cấp CPU; không chứng minh luôn đang chạy</td>
+</tr>
+<tr>
+<td><code>S</code></td>
+<td>Chờ có thể bị đánh thức/ngắt</td>
+<td>Ví dụ <code>sleep</code> chờ thời gian; không đồng nghĩa bị lỗi</td>
+</tr>
+<tr>
+<td><code>D</code></td>
+<td>Chờ không ngắt được theo cơ chế chờ thông thường</td>
+<td>Thường liên quan chờ trong kernel; cần tìm nơi chờ</td>
+</tr>
+<tr>
+<td><code>T</code></td>
+<td>Bị dừng</td>
+<td>Có thể do STOP hoặc thao tác điều khiển công việc</td>
+</tr>
+<tr>
+<td><code>t</code></td>
+<td>Dừng do theo dõi/gỡ lỗi</td>
+<td>Phân biệt với dừng điều khiển công việc</td>
+</tr>
+<tr>
+<td><code>Z</code></td>
+<td>Đã kết thúc, còn chờ thu hồi</td>
+<td>Kiểm tra cha và việc chờ con</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Wait channel — vị trí chờ</strong> là tên vị trí/hàm kernel nơi task đang ngủ, giúp định hướng điều tra. Ví dụ:</p>
+<pre><code class="language-bash">ps -p &quot;$lab_pid&quot; -o pid,ppid,stat,wchan:24,etime,args
+</code></pre>
+<p>Chỉ dùng khi <code>lab_pid</code> còn trỏ đến tiến trình lab đang sống. <code>ETIME</code> là thời gian từ khi bắt đầu, không phải thời gian CPU đã dùng. <code>WCHAN</code> có thể là <code>-</code>, <code>0</code> hoặc bị hạn chế hiển thị; không suy ra rằng không có chờ. <strong>Permission — quyền truy cập</strong> là quy tắc hệ thống quyết định bạn được xem hoặc tác động tài nguyên nào; ví dụ có thể xem <code>ps</code> nhưng không đọc được stack kernel của tiến trình khác. <strong>Stack kernel</strong> ở đây là dấu vết các hàm kernel đang thực hiện, khác với việc xem toàn bộ dữ liệu stack của ứng dụng. Khi được phép, <code>/proc/PID/stack</code> hỗ trợ điều tra sâu hơn; <code>PID</code> trong đường dẫn là ký hiệu thay thế, phải đổi thành mã tiến trình thật, ví dụ <code>/proc/24110/stack</code>. Có thể gặp <code>Permission denied</code> dù xem được <code>ps</code>, do kernel giới hạn việc đọc dấu vết này.</p>
+<p>Một <code>D</code> kéo dài không tự chứng minh ổ đĩa hỏng: cần kết hợp nơi chờ, thông tin thiết bị và diễn biến theo thời gian. KILL cũng có thể chưa làm task biến mất khi nó chưa ra khỏi đường chờ kernel phù hợp. Không cố tạo trạng thái D bằng cách gây lỗi thiết bị trong lab này. Nguồn mô tả các cột và trạng thái: <a href="https://man7.org/linux/man-pages/man1/ps.1.html">ps(1)</a>.</p>
+<h2>5. Signal là yêu cầu gì và ai xử lý?</h2>
+<p><strong>Signal — tín hiệu</strong> là thông báo sự kiện gửi đến tiến trình hoặc luồng, như yêu cầu kết thúc hay thông báo thao tác từ terminal. <code>kill</code> là công cụ gửi signal; tên của nó không có nghĩa mọi signal đều làm chết tiến trình.</p>
+<p><strong>Action — cách xử lý — mặc định</strong> là cách hệ thống xử lý khi chương trình không thiết lập cách xử lý khác. <strong>Handler — hàm xử lý tín hiệu</strong> là phần ứng dụng đăng ký để phản ứng, ví dụ đánh dấu rằng cần ngừng nhận dữ liệu. <strong>Bỏ qua</strong> nghĩa là nhận mà không thực hiện phản ứng đó. <strong>Chặn signal</strong> là trì hoãn việc giao; tín hiệu có thể ở trạng thái <strong>pending — đang chờ giao</strong>, không giống bỏ qua.</p>
+<p>Để thấy vị trí của ứng dụng trong cơ chế này, đọc sơ đồ từ trên xuống rồi đi theo các nhánh cuối:</p>
+<pre><code class="language-text">Bạn / terminal / sự kiện kernel
+                 │ tạo signal
+                 v
+          Kernel kiểm tra và ghi nhận
+                 │ có thể chờ nếu bị chặn
+                 v
+          Giao signal khi đủ điều kiện
+                 ├── Action mặc định: kết thúc / dừng / tiếp tục / bỏ qua
+                 ├── Đã đặt bỏ qua: không chạy handler
+                 └── Handler ứng dụng: đánh dấu yêu cầu, xử lý tiếp
+</code></pre>
+<p>Mũi tên là các giai đoạn từ phát sinh đến giao, không phải cam kết xử lý ngay lập tức. Nhánh handler thể hiện mã ứng dụng chạy để phản ứng; kernel không tự biết phải lưu bản ghi cảm biến nào. KILL và STOP là ngoại lệ không cho ứng dụng đổi cách xử lý.</p>
+<p>Các tín hiệu cần dùng trước tiên:</p>
+<table>
+<thead>
+<tr>
+<th>Signal</th>
+<th>Hành vi chính</th>
+<th>Khi nào dùng</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SIGTERM</code></td>
+<td>Mặc định kết thúc; ứng dụng có thể xử lý</td>
+<td>Yêu cầu thoát bình thường, cho ứng dụng cơ hội dọn dẹp</td>
+</tr>
+<tr>
+<td><code>SIGINT</code></td>
+<td>Mặc định kết thúc; có thể xử lý</td>
+<td>Thường do Ctrl+C</td>
+</tr>
+<tr>
+<td><code>SIGSTOP</code></td>
+<td>Dừng, không thể bắt/bỏ qua/chặn</td>
+<td>Tạm dừng để quan sát</td>
+</tr>
+<tr>
+<td><code>SIGCONT</code></td>
+<td>Tiếp tục tiến trình đã dừng</td>
+<td>Cho tiến trình chạy tiếp</td>
+</tr>
+<tr>
+<td><code>SIGKILL</code></td>
+<td>Kết thúc, không thể bắt/bỏ qua/chặn</td>
+<td>Khi cần buộc kết thúc, chấp nhận mất dọn dẹp ứng dụng</td>
+</tr>
+</tbody>
+</table>
+<p>Dọn dẹp là việc ứng dụng chủ động hoàn tất, như lưu dữ liệu hoặc kết thúc giao dịch. TERM <strong>cho cơ hội</strong>, không bảo đảm ứng dụng có handler hay sẽ thoát nhanh. KILL vẫn khiến kernel thu hồi tài nguyên của tiến trình khi nó kết thúc, nhưng không chạy mã lưu dữ liệu của ứng dụng. Nguồn: <a href="https://man7.org/linux/man-pages/man7/signal.7.html">signal(7)</a>.</p>
+<h3>5.1. Từ lệnh <code>kill</code> đến kết quả nhìn thấy</h3>
+<p>Với <code>kill -TERM &quot;$lab_pid&quot;</code>, Bash gửi yêu cầu tới kernel, kernel kiểm tra đối tượng và quyền gửi, rồi tổ chức giao tín hiệu. Ứng dụng có thể phản ứng sau đó. Lệnh gửi thành công không đồng nghĩa việc dọn dẹp đã hoàn tất; dùng <code>wait</code> để chờ con kết thúc và kiểm tra kết quả.</p>
+<p>Trong lab chỉ dùng PID dương vừa tạo. PID 0 hoặc PID âm có ý nghĩa gửi đến nhóm/nhiều tiến trình, không phải giá trị thay thế khi chưa biết PID. <strong>Nhóm tiến trình</strong> là tập hợp tiến trình dùng cho điều khiển công việc, ví dụ nhiều lệnh trong cùng một chuỗi nối đầu ra với đầu vào. <code>kill -0 PID</code> không gửi tín hiệu thực; nó kiểm tra sự tồn tại và quyền gửi. Thành công không chứng minh ứng dụng khỏe hay đang xử lý dữ liệu. Nguồn: <a href="https://man7.org/linux/man-pages/man2/kill.2.html">kill(2)</a>.</p>
+<p>PID có thể được dùng lại sau khi đối tượng cũ biến mất. Kiểm tra bằng <code>ps</code> ngay trước thao tác giảm nhầm lẫn trong lab, nhưng không loại bỏ hoàn toàn khoảng thời gian giữa kiểm tra và gửi. Phần mềm quản lý tiến trình lâu dài cần cơ chế nhận diện chắc chắn hơn. Chẳng hạn <strong>pidfd — descriptor tham chiếu tới một đối tượng tiến trình</strong> cho phép giữ tham chiếu gắn với đối tượng đó để thao tác, thay vì chỉ giữ số PID có thể tái sử dụng; giao diện này phụ thuộc hỗ trợ kernel và công cụ. Xem <a href="https://man7.org/linux/man-pages/man2/pidfd_open.2.html">pidfd_open(2)</a>; không coi một số PID lưu từ hôm qua là danh tính vĩnh viễn.</p>
+<h3>5.2. Ctrl+C, Ctrl+Z, <code>jobs</code> khác <code>ps</code> ở đâu?</h3>
+<p><strong>Foreground — công việc tiền cảnh</strong> là công việc đang được terminal cho tương tác trực tiếp; <strong>background — công việc nền</strong> cho phép shell tiếp tục nhận lệnh. <strong>Job — công việc do shell quản lý</strong> có thể gồm một hoặc nhiều tiến trình. Khi điều khiển công việc hoạt động trong Bash tương tác, Ctrl+C thường gửi INT tới nhóm tiền cảnh; Ctrl+Z thường gửi TSTP, một signal dừng có thể được xử lý, khác STOP không thể xử lý.</p>
+<pre><code class="language-bash">sleep 300
+# Nhấn Ctrl+Z để trở lại dấu nhắc
+jobs -l
+bg %1
+fg %1
+# Nhấn Ctrl+C khi sleep ở tiền cảnh
+</code></pre>
+<p><code>%1</code> là số job minh họa: dùng số thực từ <code>jobs</code>, đừng mặc định luôn là 1. <code>bg</code> tiếp tục ở nền; <code>fg</code> đưa về tiền cảnh. <code>jobs</code> chỉ biết công việc của shell hiện tại. Mở terminal khác có thể thấy <code>sleep</code> bằng <code>ps</code> nhưng không có job tương ứng để <code>fg</code>. Job control có thể không được bật trong script hoặc môi trường không có terminal tương tác. Đối chiếu <code>help jobs</code>, <code>help bg</code>, <code>help fg</code> trên Bash và <a href="https://www.gnu.org/software/bash/manual/html_node/Job-Control.html">GNU Bash: Job Control</a>.</p>
+<h3>5.3. Giới hạn khi viết handler</h3>
+<p>Ví dụ Python ở dưới là minh họa ngừng vòng lặp. <strong>Bộ thông dịch Python</strong> là chương trình thực hiện mã Python của bạn; vì vậy ngoài cơ chế signal của Linux còn có cách Python chuyển sự kiện thành lời gọi hàm Python. Python thực hiện handler trong luồng chính, tại các điểm kiểm tra của bộ thông dịch; công việc kéo dài trong mã mở rộng có thể trì hoãn phản ứng. Không suy rộng cách Python xử lý sang C. Handler C chạy trong ngữ cảnh bất đồng bộ, nghĩa là có thể chen vào công việc đang làm; nhiều hàm thông thường không an toàn để gọi ở đó. Khi học lập trình hệ thống, đọc <a href="https://man7.org/linux/man-pages/man7/signal-safety.7.html">signal-safety(7)</a> trước khi đưa thao tác phức tạp vào handler.</p>
+<p>Với nhiều luồng, cách xử lý signal là thuộc tính chung của tiến trình nhưng bộ signal bị chặn có thể khác theo luồng. Signal gửi tới tiến trình không có nghĩa mọi luồng đều chạy handler. Các signal thông thường cũng không phải hàng đợi đếm sự kiện đáng tin cậy: nhiều lần cùng loại đang pending có thể gộp lại. Dùng cơ chế giao tiếp thích hợp nếu mỗi sự kiện phải được ghi nhận.</p>
+<h2>6. Chuẩn bị và quy tắc đọc lab</h2>
+<p>Chạy các lab trong cùng một Bash tương tác thông thường, không bật <code>set -e</code> (chế độ có thể khiến shell/script thoát khi gặp mã lỗi); <code>wait</code> sau khi con bị signal thường trả mã khác 0 có chủ đích. Các lab không sửa cấu hình hệ thống. Tạo thư mục chứa mã thử bằng:</p>
+<pre><code class="language-bash">mkdir -p ~/linux-lab
+bash --version
+ps --version
+python3 --version
+</code></pre>
+<p><code>mkdir -p</code> tạo thư mục nếu chưa có. Các lệnh phiên bản xác nhận công cụ có thể gọi được, không xác nhận bất kỳ ứng dụng lab nào đang chạy. Nếu Python chưa có hoặc <code>ps</code> thiếu tùy chọn, bổ sung công cụ theo distro trước khi tiếp tục; không sao chép lệnh cài của distro khác.</p>
+<p>Các file lab bên dưới là file người học tự tạo trong <code>~/linux-lab</code>, không phải file bài học có sẵn. Nếu đã có file cùng tên chứa việc của bạn, chọn tên khác và sửa đường dẫn tương ứng.</p>
+<h2>7. Lab 1 — Quan sát, dừng, tiếp tục và kết thúc</h2>
+<h3>Bước 1: tạo đúng một đối tượng để điều khiển</h3>
+<pre><code class="language-bash">sleep 300 &amp;
+lab_pid=$!
+printf 'lab PID=%s\n' &quot;$lab_pid&quot;
+ps -p &quot;$lab_pid&quot; -o pid,ppid,stat,etime,args
+jobs -l
+</code></pre>
+<p>Đối chiếu PID trong <code>ps</code> và <code>jobs</code>; <code>ARGS</code> phải là <code>sleep 300</code>. Thường thấy <code>S</code> vì chương trình đang chờ thời gian. Nếu chỉ thấy tiêu đề, tiến trình đã thoát hoặc PID không còn đúng; tạo lại và lưu <code>$!</code> ngay, không gửi signal đến số đoán.</p>
+<h3>Bước 2: dừng và xác nhận</h3>
+<pre><code class="language-bash">kill -STOP &quot;$lab_pid&quot;
+sleep 0.2
+ps -p &quot;$lab_pid&quot; -o pid,stat,args
+</code></pre>
+<p>Kỳ vọng chữ đầu của <code>STAT</code> là <code>T</code>. Việc chờ ngắn để thuận tiện quan sát, không là cam kết thời gian giao tín hiệu. Nếu chưa thấy <code>T</code>, kiểm tra lại PID và đọc lại. Dừng giữ tiến trình tồn tại; nó chưa kết thúc và chưa trả kết quả cuối cho cha.</p>
+<h3>Bước 3: tiếp tục rồi kết thúc</h3>
+<pre><code class="language-bash">kill -CONT &quot;$lab_pid&quot;
+sleep 0.2
+ps -p &quot;$lab_pid&quot; -o pid,stat,args
+kill -TERM &quot;$lab_pid&quot;
+wait &quot;$lab_pid&quot;
+lab_status=$?
+printf 'status=%s\n' &quot;$lab_status&quot;
+ps -p &quot;$lab_pid&quot; -o pid,stat,args
+</code></pre>
+<p>Sau CONT, thường lại thấy <code>S</code>. <code>sleep</code> không cài handler dọn dẹp như chương trình ở lab 2 nên TERM kết thúc nó theo mặc định. Lệnh Bash <code>wait</code> chờ con và trả kết quả mà Bash lưu cho công việc đó. Khi job control được bật, <code>wait</code> thông thường có thể trở lại khi công việc thay đổi trạng thái, chẳng hạn bị dừng; <code>wait -f &quot;$lab_pid&quot;</code> yêu cầu chờ kết thúc thực sự trên Bash hỗ trợ tùy chọn <code>-f</code>. Lab đã CONT và không gửi STOP thêm nên dùng <code>wait</code> thông thường; <code>$?</code> lấy mã của lệnh vừa xong, nên phải lưu ngay trước khi chạy <code>printf</code> hoặc <code>ps</code>.</p>
+<p>Bash biểu diễn kết thúc do signal số N bằng <code>128 + N</code>. Trên nhiều máy Linux, TERM là 15 nên thấy 143; xác định bằng <code>kill -l TERM</code> thay vì mặc định số trên mọi kiến trúc. Đây là quy ước Bash, không phải giá trị nguyên thô mà mọi API <code>wait</code> trả về. Trong C, kết quả phải được giải mã bằng các phép kiểm tra như <code>WIFSIGNALED</code> và <code>WTERMSIG</code>. Nguồn đối chiếu: <a href="https://www.gnu.org/software/bash/manual/html_node/Exit-Status.html">GNU Bash: Exit Status</a>, <a href="https://man7.org/linux/man-pages/man2/wait.2.html">wait(2)</a>.</p>
+<p><code>ps</code> cuối thường chỉ còn tiêu đề: đối tượng đã biến mất trong thời điểm kiểm tra. Bash có thể đã thu hồi con từ trước, vẫn giữ kết quả để lệnh <code>wait</code> lấy lại; vì vậy lab này không nhất thiết cho bạn nhìn thấy zombie.</p>
+<h2>8. Lab 2 — TERM cho cơ hội dọn dẹp, KILL bỏ qua mã ứng dụng</h2>
+<p>Lưu nội dung sau thành <code>~/linux-lab/signals.py</code>:</p>
+<pre><code class="language-python">import os
+import signal
+import time
+
+running = True
+
+def stop(signum, frame):
+    global running
+    running = False
+
+signal.signal(signal.SIGTERM, stop)
+print(f&quot;ready pid={os.getpid()}&quot;, flush=True)
+try:
+    while running:
+        time.sleep(0.2)
+finally:
+    print(&quot;cleanup complete&quot;, flush=True)
+</code></pre>
+<p><code>import</code> nạp các <strong>module — nhóm chức năng Python</strong>, chẳng hạn module <code>signal</code> chứa giao diện đăng ký xử lý tín hiệu. Biến <code>running</code> lưu cờ đúng/sai điều khiển vòng lặp; <code>global</code> cho hàm <code>stop</code> sửa biến ở cấp chương trình thay vì tạo biến riêng trong hàm. <code>os.getpid()</code> lấy PID hiện tại. <code>signal.signal</code> đăng ký hàm <code>stop</code> cho TERM; <code>signum</code> là số tín hiệu được nhận, còn <code>frame</code> mô tả điểm mã Python bị ngắt. Lab không cần dùng hai tham số này. Khi Python gọi hàm đó, nó chỉ đổi cờ <code>running</code>; vòng lặp thấy cờ sai sẽ kết thúc và đi qua <code>finally</code>, phần chạy khi rời khối <code>try</code> theo luồng thực thi Python. <code>flush=True</code> yêu cầu đẩy chữ ra ngay để dễ quan sát mốc sẵn sàng. Đây là mô phỏng dọn dẹp bằng một dòng chữ, không chứng minh dữ liệu thực tế đã được ghi an toàn.</p>
+<h3>Thử TERM</h3>
+<pre><code class="language-bash">python3 ~/linux-lab/signals.py &amp;
+app_pid=$!
+</code></pre>
+<p><strong>Chờ nhìn thấy <code>ready pid=...</code> rồi mới chạy tiếp.</strong> Nếu gửi TERM trước khi đăng ký handler, kết quả không còn kiểm chứng cơ chế mong muốn.</p>
+<pre><code class="language-bash">ps -p &quot;$app_pid&quot; -o pid,stat,args
+kill -TERM &quot;$app_pid&quot;
+wait &quot;$app_pid&quot;
+app_status=$?
+printf 'status=%s\n' &quot;$app_status&quot;
+</code></pre>
+<p>Kỳ vọng thấy <code>cleanup complete</code> và mã 0. Lý do: TERM được handler tiếp nhận, ứng dụng tự rời vòng lặp bình thường, chứ không bị kết thúc theo action mặc định. Vì thế “đã gửi TERM” không luôn dẫn đến 143. Vòng lặp chờ ngắn nên thường phản ứng nhanh, nhưng không phải cam kết thời gian cho mọi ứng dụng.</p>
+<h3>Thử KILL trên một lần chạy mới</h3>
+<pre><code class="language-bash">python3 ~/linux-lab/signals.py &amp;
+app_pid=$!
+</code></pre>
+<p>Chờ dòng <code>ready</code>, kiểm tra rồi gửi:</p>
+<pre><code class="language-bash">ps -p &quot;$app_pid&quot; -o pid,stat,args
+kill -KILL &quot;$app_pid&quot;
+wait &quot;$app_pid&quot;
+app_status=$?
+printf 'status=%s\n' &quot;$app_status&quot;
+</code></pre>
+<p>Kỳ vọng không có <code>cleanup complete</code> từ lần chạy này; trên máy có KILL số 9, Bash thường trả 137. Không có handler nào cứu được việc dọn dẹp trong Python sau KILL. <code>finally</code> cũng không là bảo đảm chống mất điện hay sự cố làm chương trình không thể tiếp tục. Với hệ thu thập dữ liệu thật, phải thiết kế việc lưu dữ liệu định kỳ và phục hồi sau gián đoạn. Nguồn về hành vi Python: <a href="https://docs.python.org/3/library/signal.html">tài liệu module signal</a>.</p>
+<h2>9. Lab 3 — Một PID có thể chứa nhiều luồng</h2>
+<p>Lưu thành <code>~/linux-lab/threads.py</code>:</p>
+<pre><code class="language-python">import os
+import threading
+import time
+
+def worker():
+    print(f&quot;worker native TID={threading.get_native_id()}&quot;, flush=True)
+    time.sleep(30)
+
+threads = [threading.Thread(target=worker) for _ in range(2)]
+for thread in threads:
+    thread.start()
+print(f&quot;ready PID={os.getpid()}&quot;, flush=True)
+for thread in threads:
+    thread.join()
+</code></pre>
+<p><code>threading.Thread</code> tạo luồng chạy hàm <code>worker</code>; <code>start</code> cho nó bắt đầu; <code>join</code> chờ luồng hoàn tất. Luồng chính cùng hai worker thường tạo tổng cộng ba luồng. <code>get_native_id()</code> có trên Python từ 3.8 và trả mã luồng của hệ điều hành; nếu máy cũ hơn, bỏ phần in TID và vẫn dùng <code>ps</code> để quan sát.</p>
+<pre><code class="language-bash">python3 ~/linux-lab/threads.py &amp;
+thread_pid=$!
+# Chờ dòng ready rồi chạy ngay trong khoảng 30 giây
+ps -L -p &quot;$thread_pid&quot; -o pid,lwp,nlwp,stat,comm
+cat &quot;/proc/$thread_pid/status&quot;
+wait &quot;$thread_pid&quot;
+</code></pre>
+<p>Trong <code>ps</code>, <code>LWP</code> là mã task/luồng Linux; <code>NLWP</code> là số luồng của tiến trình. Kỳ vọng ba dòng cùng PID nhưng LWP khác nhau, một LWP bằng PID. Trong <code>status</code>, tìm <code>Threads:</code> để đối chiếu số lượng; <code>Tgid</code> là mã nhóm, <code>Pid</code> ở file cấp tiến trình thường là mã luồng chính. Thứ tự các dòng in của worker có thể khác do thứ tự được chạy không cố định. Tài liệu các trường: <a href="https://man7.org/linux/man-pages/man5/proc_pid_status.5.html">proc_pid_status(5)</a>.</p>
+<p>Có thể dùng <code>top -H -p &quot;$thread_pid&quot;</code> khi nó còn sống: <code>top</code> cập nhật liên tục, <code>-H</code> hiển thị luồng, nhấn <code>q</code> để thoát công cụ. <code>COMM</code> trong <code>ps</code> là tên ngắn của task; cùng tên <code>python3</code> ở nhiều dòng không có nghĩa đây là cùng một luồng. Ví dụ này chỉ xác nhận cấu trúc luồng; hai worker chủ yếu ngủ, nên không kiểm chứng hiệu năng tính toán song song. Với Python, khả năng thực hiện mã Python đồng thời còn phụ thuộc bản triển khai và cấu hình; không rút kết luận từ số dòng <code>ps</code>.</p>
+<h2>10. Lab 4 — Nhìn thấy zombie rồi thu hồi nó</h2>
+<p>Lab này cố tình cho cha chậm thu hồi con khoảng 20 giây, sau đó tự dọn. Không cần gửi KILL. Lưu thành <code>~/linux-lab/zombie.py</code>:</p>
+<pre><code class="language-python">import os
+import time
+
+child_pid = os.fork()
+if child_pid == 0:
+    os._exit(7)
+
+print(f&quot;parent={os.getpid()} child={child_pid}&quot;, flush=True)
+time.sleep(20)
+waited_pid, status = os.waitpid(child_pid, 0)
+print(f&quot;reaped={waited_pid} exit={os.waitstatus_to_exitcode(status)}&quot;,
+      flush=True)
+</code></pre>
+<p><code>os.fork()</code> là giao diện Python cho việc tạo con trên hệ Unix. Con gọi <code>os._exit(7)</code> để kết thúc ngay với mã 7; cách thoát này bỏ qua dọn dẹp cấp Python và chỉ dùng để giữ ví dụ tối giản. Cha ngủ để bạn kịp xem rồi gọi <code>os.waitpid</code>: tham số 0 ở đây là tùy chọn chờ bình thường, <strong>không phải PID 0</strong>. <code>waitstatus_to_exitcode</code> giải mã trạng thái API, có từ Python 3.9.</p>
+<pre><code class="language-bash">python3 ~/linux-lab/zombie.py &amp;
+zombie_parent=$!
+</code></pre>
+<p>Đọc dòng <code>parent=... child=...</code>, lấy <strong>PID con thực tế</strong> để xem trong khoảng 20 giây. Ví dụ nếu dòng in có <code>child=25101</code> thì chạy:</p>
+<pre><code class="language-bash">ps -p 25101 -o pid,ppid,stat,args
+</code></pre>
+<p>Kỳ vọng <code>Z</code> và có thể có chữ <code>&lt;defunct&gt;</code>, chỉ tiến trình đã kết thúc. PPID khớp cha vừa in. Sau khoảng 20 giây, chương trình in <code>reaped=... exit=7</code>. Kiểm tra lại đúng PID con rồi chờ cha:</p>
+<pre><code class="language-bash">ps -p 25101 -o pid,ppid,stat,args
+wait &quot;$zombie_parent&quot;
+printf 'parent status=%s\n' &quot;$?&quot;
+</code></pre>
+<p>Thay 25101 bằng PID bạn thực sự quan sát. Sau thu hồi, thường không còn dòng con; cha thoát bình thường với 0 dù con thoát 7. Cha và con có kết quả riêng, không tự truyền mã con thành mã cha. Nếu bạn kiểm tra quá muộn, không thấy Z là đúng vì đã được thu hồi. Nếu môi trường có chính sách không giữ zombie, hoặc hạn chế <code>fork</code>, kết quả cũng có thể khác; đọc lỗi và đối chiếu môi trường thay vì coi đầu ra mẫu là bắt buộc.</p>
+<p>Lab chứng minh “con chết” và “cha nhận kết quả” là hai thời điểm. Nó không tạo orphan; muốn chẩn đoán orphan trên hệ thật cần theo dõi PPID trước/sau khi cha thoát, đồng thời xác định phạm vi PID và cơ chế nhận nuôi, không chỉ tìm PPID bằng 1.</p>
+<h3>10.1. Thử thêm: con sửa dữ liệu, cha có bị đổi theo không?</h3>
+<p>Để nối quan hệ cha/con với bộ nhớ riêng, lưu thành <code>~/linux-lab/fork-data.py</code> rồi chạy <code>python3 ~/linux-lab/fork-data.py</code>. Chương trình một luồng này chỉ tạo một con, chờ thu hồi và tự kết thúc:</p>
+<pre><code class="language-python">import os
+
+value = 10
+print(f&quot;before fork: pid={os.getpid()} value={value}&quot;, flush=True)
+child_pid = os.fork()
+if child_pid == 0:
+    value = 20
+    print(f&quot;child: pid={os.getpid()} ppid={os.getppid()} value={value}&quot;,
+          flush=True)
+    os._exit(0)
+
+os.waitpid(child_pid, 0)
+print(f&quot;parent: pid={os.getpid()} value={value}&quot;, flush=True)
+</code></pre>
+<p>Đọc ba dòng theo thứ tự: trước fork có giá trị 10; con có PID mới, PPID bằng PID cha và đổi giá trị thành 20; sau khi chờ con, cha vẫn thấy 10. Việc chờ trước khi cha in kết quả làm thứ tự dễ đối chiếu. Nó xác nhận dữ liệu thông thường không tự chia sẻ sau fork, <strong>không đo trực tiếp việc sao chép trang vật lý</strong>: Python còn quản lý đối tượng và làm nhiều thao tác bộ nhớ khác. Bài 17 sẽ giải thích sâu hơn copy-on-write và cách đo bộ nhớ.</p>
+<p>Không đưa ví dụ <code>os.fork()</code> này vào ứng dụng nhiều luồng rồi suy ra vẫn an toàn. Khi fork từ tiến trình nhiều luồng, con chỉ giữ luồng gọi fork; dữ liệu về khóa có thể được kế thừa trong khi luồng giữ khóa không tồn tại ở con. <strong>Khóa — cơ chế giới hạn ai được sửa tài nguyên tại một thời điểm</strong>, ví dụ buộc một luồng hoàn tất cập nhật trước khi luồng khác vào. Nếu trạng thái khóa không phù hợp, con có thể chờ mãi. Thiết kế fork/exec trong ứng dụng nhiều luồng cần tuân thủ quy tắc của thư viện và kernel; lab cố ý dùng chương trình một luồng.</p>
+<h3>10.2. Khi gặp zombie ngoài lab, nên kiểm tra theo thứ tự nào?</h3>
+<p>Trước hết, ghi đúng PID zombie và đọc <code>PPID</code> bằng <code>ps -p PID -o pid,ppid,stat,args</code>, thay <code>PID</code> bằng số thực. Sau đó xem cha bằng <code>ps -p PPID -o pid,ppid,stat,args</code>, thay <code>PPID</code> bằng số vừa đọc. Quan sát lại sau một khoảng thời gian để phân biệt zombie thoáng qua với tích tụ kéo dài. Nếu cha đang xử lý hàng nghìn con, một lần chụp thấy Z chưa đủ kết luận nó bỏ quên việc thu hồi.</p>
+<p><strong>Log — bản ghi sự kiện của ứng dụng/hệ thống</strong> giúp biết cha gặp lỗi gì, chẳng hạn thông báo tạo con hoặc chờ con thất bại. Tìm log của ứng dụng cha hoặc dùng công cụ tracing phù hợp khi có quyền; tracing là quan sát các thao tác thực thi để kiểm chứng cơ chế, được học ở bài 16. Nếu cha không thu hồi con, sửa vòng chờ/thiết kế ứng dụng hoặc xử lý qua cơ chế quản lý dịch vụ của nó sau khi hiểu tác động. Không có một lệnh KILL vào zombie thay thế được công việc này. Những lab ở bài chỉ tạo zombie ngắn hạn và đã tự thu hồi.</p>
+<h2>11. Lỗi thường gặp và cách kiểm tra lại</h2>
+<table>
+<thead>
+<tr>
+<th>Hiện tượng hoặc suy luận</th>
+<th>Giải thích và bước kiểm tra</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kill: No such process</code></td>
+<td>Tiến trình có thể đã thoát, PID sai hoặc không thấy trong phạm vi hiện tại. Kiểm tra PID và <code>ps</code>, không thử số khác ngẫu nhiên.</td>
+</tr>
+<tr>
+<td><code>Operation not permitted</code></td>
+<td>Không có quyền gửi signal. Trong lab phải chọn con do bạn tạo; đừng tự thêm quyền quản trị để tác động tiến trình khác.</td>
+</tr>
+<tr>
+<td>TERM gửi thành công nhưng chương trình còn</td>
+<td>Có thể bị chặn, được xử lý nhưng chưa thoát, hoặc dọn dẹp đang chờ. Xem trạng thái, log và tiến triển; thành công của <code>kill</code> chưa xác nhận shutdown.</td>
+</tr>
+<tr>
+<td>STOP xong rồi TERM nhưng không thấy dọn dẹp</td>
+<td>Tiến trình đang dừng không chạy mã handler như bình thường; trong thử nghiệm hãy CONT rồi TERM để nó có cơ hội xử lý.</td>
+</tr>
+<tr>
+<td>KILL rồi vẫn thấy <code>Z</code></td>
+<td>Nó đã chết, còn cần cha/reaper thu hồi. Kiểm tra PPID và hành vi chờ con.</td>
+</tr>
+<tr>
+<td>KILL rồi còn <code>D</code></td>
+<td>Có thể chưa thoát đường chờ kernel. Điều tra nơi chờ và tài nguyên liên quan, không gửi lặp KILL như một cách sửa nguyên nhân.</td>
+</tr>
+<tr>
+<td><code>wait: ... not a child</code></td>
+<td><code>wait</code> của Bash dùng cho con/job của shell đó, không chờ tùy ý một PID từ terminal khác. Chạy trong shell đã khởi tạo lab.</td>
+</tr>
+<tr>
+<td><code>jobs</code> trống nhưng <code>ps</code> có tiến trình</td>
+<td>Hai công cụ có phạm vi khác nhau; <code>jobs</code> không phải danh sách toàn hệ thống.</td>
+</tr>
+<tr>
+<td><code>$?</code> bằng 0 dù trước đó <code>wait</code> lỗi</td>
+<td>Bạn đã chạy lệnh khác trước khi lấy <code>$?</code>. Lưu ngay <code>status=$?</code>.</td>
+</tr>
+<tr>
+<td>Nhiều luồng nên chắc chắn dùng nhiều lõi hiệu quả</td>
+<td>Chưa đủ bằng chứng: xem mức dùng CPU từng luồng và đo công việc thực; luồng có thể chờ hoặc tranh chấp dữ liệu.</td>
+</tr>
+<tr>
+<td>Tìm tên chương trình rồi gửi signal hàng loạt</td>
+<td>Cùng tên có thể là nhiều lần chạy với mục đích khác. Lab dùng PID mới tạo và đối chiếu <code>ARGS</code>.</td>
+</tr>
+</tbody>
+</table>
+<h2>12. Tự kiểm tra: áp dụng mô hình vào tình huống mới</h2>
+<ol>
+<li>Có <code>/usr/bin/python3</code> và <code>python3 --version</code> chạy được. Bạn có kết luận chương trình thu thập dữ liệu đang chạy không? <strong>Tiêu chí:</strong> phân biệt file/công cụ có sẵn với một lần thực thi; cần quan sát tiến trình và dấu hiệu ứng dụng hoạt động.</li>
+<li><code>ps -L</code> có bốn dòng cùng PID. Có bốn tiến trình độc lập không? <strong>Tiêu chí:</strong> nhận diện cùng nhóm tiến trình, TID riêng và tài nguyên chia sẻ; số luồng không xác nhận bốn lõi đều bận.</li>
+<li>Một Bash con exec thành <code>sleep</code>; tên lệnh đổi nhưng PID giữ nguyên. Vì sao? <strong>Tiêu chí:</strong> exec thay chương trình, fork mới tạo con có PID mới.</li>
+<li>Một con là Z, cha vẫn sống. Gửi KILL vào con có thu hồi nó không? <strong>Tiêu chí:</strong> con không còn chạy; tìm việc wait/thu hồi ở cha, tránh giết cha tùy tiện.</li>
+<li>TERM vào ứng dụng lab trả 0 nhưng TERM vào <code>sleep</code> trả 143 trên máy có TERM số 15. Hai kết quả có mâu thuẫn không? <strong>Tiêu chí:</strong> một bên xử lý rồi tự thoát, bên kia bị signal kết thúc; phân biệt quy ước Bash với trạng thái API.</li>
+<li>Tiến trình D kéo dài và <code>wchan</code> bị ẩn. Có đủ bằng chứng kết luận ổ hỏng không? <strong>Tiêu chí:</strong> chưa; cần dữ liệu bổ sung và quyền quan sát thích hợp.</li>
+<li>Bạn đổi sang terminal khác, <code>ps</code> còn thấy công việc nhưng <code>fg</code> không tìm thấy. Giải thích thế nào? <strong>Tiêu chí:</strong> job thuộc shell tạo nó, không thuộc mọi terminal.</li>
+<li>Con thoát 7, chương trình cha nhận kết quả rồi thoát 0. Script chờ cha nên nhận mã nào? <strong>Tiêu chí:</strong> nhận mã cha; cha phải chủ động quyết định có truyền lỗi con ra ngoài hay không.</li>
+</ol>
+<p>Bài tập tổng hợp: chạy lại lab 2, ghi PID, trạng thái trước TERM, dòng dọn dẹp, kết quả <code>wait</code> và kết quả <code>ps</code> cuối. Sau đó thử KILL trên lần chạy mới. Tự đối chiếu được cả <strong>đã gửi yêu cầu → ứng dụng phản ứng thế nào → đã kết thúc chưa → ai lấy kết quả</strong> là đạt, không chỉ nhớ các số 143 và 137.</p>
+<h2>13. Tóm tắt mô hình cần nhớ</h2>
+<p>Chương trình là chỉ dẫn; tiến trình là một lần thực thi có tài nguyên và danh tính. Luồng là đường thực thi trong tiến trình; kernel lập lịch từng task, còn số luồng không tự chứng minh hiệu năng. <code>fork</code> tạo con, <code>exec</code> đổi chương trình trong đối tượng đang có, <code>wait</code> nhận và thu hồi kết quả con.</p>
+<p><code>R/S/D/T/Z</code> giúp đặt câu hỏi tiếp theo, không thay thế việc điều tra. Zombie đã kết thúc; orphan mất cha ban đầu. Signal là thông báo có cách xử lý; TERM cho ứng dụng cơ hội thoát sạch, KILL không chạy mã dọn dẹp. Gửi thành công và kết thúc thành công là hai điều phải kiểm chứng riêng.</p>
+<p>Bài shell scripting kế tiếp sẽ dùng những quan hệ này để chạy công việc nền, lưu PID và xử lý mã kết thúc đúng thời điểm.</p>
+<h2>Nguồn và cách đọc thêm</h2>
+<p>Các nguồn được đối chiếu khi biên soạn ngày 27-09-2026; tài liệu trực tuyến có thể mô tả bản công cụ mới hơn máy bạn. Ưu tiên thêm <code>man</code>/<code>help</code> của bản đã cài nếu cú pháp khác. <code>man</code> là công cụ đọc tài liệu tại máy: số 1 chỉ lệnh người dùng, 2 chỉ system call, 7 chỉ bài tổng quan.</p>
+<ul>
+<li><a href="https://man7.org/linux/man-pages/man2/fork.2.html">Linux man-pages: fork(2)</a>, <a href="https://man7.org/linux/man-pages/man2/execve.2.html">execve(2)</a>, <a href="https://man7.org/linux/man-pages/man2/wait.2.html">wait(2)</a>: vòng đời tiến trình.</li>
+<li><a href="https://man7.org/linux/man-pages/man7/pthreads.7.html">pthreads(7)</a>, <a href="https://man7.org/linux/man-pages/man5/proc_pid_status.5.html">proc_pid_status(5)</a>: luồng và thông tin kiểm tra.</li>
+<li><a href="https://man7.org/linux/man-pages/man7/signal.7.html">signal(7)</a>, <a href="https://man7.org/linux/man-pages/man2/kill.2.html">kill(2)</a>, <a href="https://man7.org/linux/man-pages/man7/signal-safety.7.html">signal-safety(7)</a>: giao và xử lý tín hiệu.</li>
+<li><a href="https://man7.org/linux/man-pages/man1/ps.1.html">ps(1), tài liệu procps-ng</a>: tùy chọn và trạng thái; tại máy dùng <code>man ps</code>.</li>
+<li><a href="https://www.gnu.org/software/bash/manual/html_node/Job-Control.html">GNU Bash: Job Control</a>, <a href="https://www.gnu.org/software/bash/manual/html_node/Exit-Status.html">Exit Status</a>: tại máy xem <code>help wait</code>, <code>help kill</code>, <code>help jobs</code> và <code>man bash</code>.</li>
+<li><a href="https://docs.python.org/3/library/signal.html">Python signal</a>, <a href="https://docs.python.org/3/library/threading.html">threading</a>, <a href="https://docs.python.org/3/library/os.html">os</a>: đối chiếu giao diện Python và giới hạn theo phiên bản.</li>
+</ul>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../09-shell-scripting/README.html">← 02.09</a> · <a href="../11-boot-va-shutdown/README.html">02.11 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

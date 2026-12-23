@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04.07 · Đồng thời, khóa và xử lý bất đồng bộ</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>04.07 · Đồng thời, khóa và xử lý bất đồng bộ</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Cơ chế bên trong kernel</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../06-cpu-scheduling-realtime/README.html">← 04.06</a> · <a href="../08-driver-va-io/README.html">04.08 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L35</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Tăng hai lần sao chỉ thêm một?</h2>
+<p><img src="diagrams/35.drawio.svg" alt="Cả hai đọc 7 → Cả hai tính 8 → Cùng ghi 8" /></p>
+<p><strong>Cơ chế.</strong> Ngay cả khi mỗi lần đọc và ghi riêng lẻ đều nguyên tử, chuỗi đọc rồi tính rồi ghi vẫn có thể xen kẽ. Hai luồng cùng dựa vào giá trị cũ.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Vẽ lại với thao tác atomic_fetch_add trên cùng bộ đếm nguyên tử. Một luồng nhận giá trị cũ 7, luồng kia nhận 8 nên cuối cùng được 9. Với C, biến thường có data race còn dẫn tới hành vi không xác định.</p>
+<p><a href="diagrams/35.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="README.html">Liên hệ bài 35 — Đồng thời, khóa và xử lý bất đồng bộ</a></p>
+<h2>Mục tiêu: giữ dữ liệu đúng khi thứ tự chạy thay đổi</h2>
+<p>Hai luồng cùng tăng số bản ghi đã xử lý, cuối cùng số đếm bị thiếu. Thêm khóa làm số đúng nhưng một thiết kế khác lại chờ mãi. Vấn đề không chỉ là “nhiều luồng”: cần biết dữ liệu nào được chia sẻ, điều kiện đúng nào phải giữ và quan hệ nào cho phép đọc kết quả của nhau.</p>
+<p>Nên đã học bài 12, 16, 20, 34 và biết C/pthreads cơ bản. Bài nhắc lại khái niệm trước khi dùng, chỉ chạy chương trình nhỏ của bạn, giới hạn thời gian và không thử khóa/kernel context bằng mã gây treo host.</p>
+<p>Sau bài, bạn cần phân biệt race với data race/undefined behavior, chọn mutex hoặc atomic theo invariant, đọc report của công cụ mà không coi chạy thử đúng là chứng minh, vẽ deadlock và biết vì sao quy tắc user space khác một số ngữ cảnh kernel.</p>
+<h2>1. Đồng thời có bắt buộc nhiều lõi CPU không?</h2>
+<p><strong>Process — tiến trình</strong> là một lần chương trình đang chạy; <strong>thread — luồng thực thi</strong> là một dòng công việc trong process. Các thread cùng process thường dùng chung bộ nhớ, nhưng có trạng thái thực thi riêng. <strong>CPU</strong> thực hiện chỉ dẫn; <strong>lõi CPU</strong> là đơn vị xử lý bên trong CPU. <strong>Kernel — nhân hệ điều hành</strong> quản lý tài nguyên và chọn task — đơn vị thực thi thường tương ứng thread Linux — được dùng CPU.</p>
+<p><strong>Concurrency — đồng thời về tiến triển</strong> nghĩa nhiều công việc có thể xen kẽ trong cùng khoảng thời gian. <strong>Parallelism — thực hiện song song</strong> nghĩa nhiều công việc thực sự chạy cùng lúc trên nhiều đơn vị xử lý. Một CPU vẫn có concurrency: thread A bị tạm ngừng giữa đọc và ghi, thread B chạy chen vào. Do đó “máy chỉ có một lõi” không tự loại bỏ race.</p>
+<p><strong>Pthreads — giao diện luồng POSIX</strong> cung cấp các hàm như <code>pthread_create</code> tạo luồng và <code>pthread_join</code> chờ một luồng kết thúc. <strong>POSIX</strong> là tập chuẩn giao diện hệ điều hành phổ biến; API — tập hàm/quy tắc ứng dụng gọi — có quy ước trả lỗi riêng. Nhiều hàm pthread trả trực tiếp mã lỗi khác 0, không đặt <code>errno</code> như nhiều syscall. Xem <a href="https://man7.org/linux/man-pages/man7/pthreads.7.html">pthreads(7)</a>.</p>
+<p>Tình huống xuyên suốt là hai worker — luồng thực hiện việc — mỗi bên ghi nhận 100000 lần hoàn tất công việc. Sau khi cả hai đã được join, mong đợi tổng 200000. Đây là bộ đếm đơn giản, chưa phải cơ chế công bố một bản ghi dữ liệu hoàn chỉnh.</p>
+<h2>2. <code>counter++</code> có gì mà không an toàn cho hai luồng?</h2>
+<p>Ở mức ý nghĩa, <code>counter++</code> cần đọc giá trị, cộng một rồi ghi kết quả. <strong>Race condition — điều kiện tranh chấp</strong> là lỗi kết quả phụ thuộc thứ tự/timing của các thao tác mà thiết kế không kiểm soát phù hợp. Một lịch xen kẽ <strong>minh họa mô hình</strong>, chưa phải cam kết thực thi C:</p>
+<pre><code class="language-text">Ban đầu counter = 10
+Thread A: đọc 10
+Thread B: đọc 10
+Thread A: tính 11, ghi 11
+Thread B: tính 11, ghi 11
+Kết quả mô hình: 11 thay vì 12
+</code></pre>
+<p>Đọc theo từng dòng thời gian. Hai thread đều làm việc nhưng một lần cập nhật bị che. Không dùng sơ đồ để khẳng định compiler luôn tạo đúng ba lệnh hay C chương trình lỗi luôn chỉ mất một lần tăng.</p>
+<p><strong>Data race — tranh chấp dữ liệu theo mô hình bộ nhớ C</strong> xảy ra khi các truy cập xung đột ở thread khác nhau, ít nhất một bên ghi, đối tượng/thao tác không thỏa điều kiện atomic và không có quan hệ đồng bộ cần thiết. <strong>Undefined behavior — hành vi không được chuẩn bảo đảm</strong> nghĩa chuẩn C không cam kết kết quả hợp lệ nào; không chỉ là “đôi khi thiếu vài đơn vị”. Bản lỗi có thể in đúng 200000 ở một lần chạy mà vẫn sai thiết kế. Nguồn chính: <a href="https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf">bản dự thảo chuẩn C11 N1570, mục 5.1.2.4</a>.</p>
+<p><strong><code>volatile</code></strong> yêu cầu một số quy tắc về truy cập đối tượng theo ngôn ngữ, thường dùng cho tương tác đặc biệt; nó không biến tăng biến thành atomic và không tạo đồng bộ thread. Thêm volatile hoặc sleep để “cho thread khác kịp chạy” không sửa data race.</p>
+<h2>3. Mutex bảo vệ cái gì: một biến hay một điều kiện đúng?</h2>
+<p><strong>Mutex — khóa loại trừ lẫn nhau</strong> cho một thread giữ quyền đi vào phần việc được bảo vệ tại một thời điểm. <strong>Critical section — vùng thao tác cần bảo vệ</strong> là đoạn code truy cập/cập nhật dữ liệu chung theo giao thức khóa. <strong>Invariant — điều kiện đúng phải luôn được giữ ở các điểm quan sát phù hợp</strong> là mục tiêu thật của khóa.</p>
+<p>Với bộ đếm, invariant là “mỗi lần hoàn tất tăng đúng một, không mất cập nhật”. Với hàng đợi, có thể là “số phần tử khớp dữ liệu và chỉ số đầu/cuối hợp lệ”. Một mutex bảo vệ cả nhóm dữ liệu liên quan; nếu chỉ khóa lúc ghi số lượng nhưng đọc dữ liệu/đổi chỉ số ở ngoài, invariant vẫn có thể hỏng.</p>
+<pre><code class="language-text">Thread A                         Thread B
+lock mutex thành công            lock mutex: chưa được vào
+  đọc/sửa dữ liệu                   chờ theo cơ chế thư viện/kernel
+  giữ invariant
+unlock mutex                     lock thành công sau đó
+                                   đọc/sửa dữ liệu đã được đồng bộ
+                                 unlock mutex
+</code></pre>
+<p>Mũi tên thời gian ngầm từ trên xuống. Mutex không bảo vệ tự động mọi dòng code trong process: <strong>mọi đường truy cập liên quan</strong> phải tuân thủ cùng giao thức. Khóa/nhả phù hợp còn tạo quan hệ đồng bộ để thread sau quan sát thay đổi trước theo mô hình được quy định, không chỉ chặn thực thi cùng thời điểm. Xem <a href="https://man7.org/linux/man-pages/man3/pthread_mutex_lock.3p.html">pthread_mutex_lock</a>.</p>
+<p>Không giữ khóa trong lúc làm I/O — nhập/xuất như chờ mạng hoặc ghi file — kéo dài nếu có thể tách an toàn: thread khác sẽ chờ lâu. Nhưng cũng không nhả giữa một cập nhật nhiều bước rồi để lộ trạng thái dở dang. Cần xác định ranh giới invariant trước khi tối ưu độ dài vùng khóa.</p>
+<h2>4. Atomic, semaphore, condition variable và futex giải quyết việc khác nhau ra sao?</h2>
+<p><strong>Atomic — thao tác nguyên tử theo mô hình ngôn ngữ</strong> có quy tắc rõ để các thread không thấy một thao tác bị chia vụn như truy cập thường. C11 cung cấp kiểu/hàm trong <code>&lt;stdatomic.h&gt;</code>. <strong>Memory ordering — thứ tự quan sát bộ nhớ</strong> quy định quan hệ giữa thao tác atomic và dữ liệu khác. <strong>Happens-before — quan hệ trước/sau do mô hình đồng bộ xác lập</strong> không chỉ là đồng hồ cho thấy A chạy trước B.</p>
+<p>Trong lab chỉ cần cộng bộ đếm bằng <code>atomic_fetch_add_explicit(..., memory_order_relaxed)</code>. <strong>Relaxed — thứ tự nới lỏng</strong> vẫn bảo đảm tính nguyên tử cho cập nhật atomic đó, nhưng không dùng nó làm bằng chứng “dữ liệu khác đã được công bố xong”. Ví dụ đặt cờ ready rồi đọc một buffer ở thread khác cần giao thức phù hợp, thường có quan hệ release/acquire — công bố/tiếp nhận — hoặc mutex; không chỉ thay mỗi biến cờ thành atomic rồi mặc định mọi thứ an toàn. Atomic cũng không tự giữ invariant gồm nhiều biến/thao tác. Tra mục 7.17 trong <a href="https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf">C11 N1570</a>.</p>
+<p><strong>Semaphore — bộ đếm quyền lấy tài nguyên</strong> cho phép một số lượng công việc vào theo số suất; ví dụ giới hạn tối đa ba việc dùng một nhóm tài nguyên. <code>sem_wait</code> lấy/đợi suất, <code>sem_post</code> trả/tăng suất. Nó không có đúng mô hình ownership — chủ giữ — như mutex; chọn theo việc đếm suất hoặc khóa dữ liệu. Xem <a href="https://man7.org/linux/man-pages/man3/sem_wait.3.html">sem_wait(3)</a>.</p>
+<p><strong>Condition variable — biến điều kiện để chờ thay đổi trạng thái</strong> phối hợp với mutex và <strong>predicate — điều kiện logic trên dữ liệu</strong>, ví dụ hàng đợi chưa rỗng. Thread phải kiểm tra predicate trong vòng <code>while</code>; một lần được đánh thức không bảo đảm dữ liệu đã thỏa mãn. <code>pthread_cond_wait</code> nhả mutex để chờ và lấy lại khi quay về; kiểm tra predicate ngoài giao thức đó có thể làm bỏ lỡ thay đổi. Xem <a href="https://man7.org/linux/man-pages/man3/pthread_cond_wait.3p.html">pthread_cond_wait</a>.</p>
+<p><strong>Futex — cơ chế đợi/đánh thức trên một giá trị trong bộ nhớ user space</strong> là hỗ trợ của kernel mà nhiều primitive — thành phần đồng bộ — thư viện có thể dùng ở đường chờ. Mutex không nhất thiết syscall mỗi lần: lúc không tranh khóa có thể xử lý trong user space. Thấy <code>futex</code> trong strace gợi ý cơ chế đồng bộ/chờ, không tự xác định mutex ứng dụng nào là thủ phạm. Xem <a href="https://man7.org/linux/man-pages/man2/futex.2.html">futex(2)</a>.</p>
+<p><strong>Spinlock — khóa chờ chủ động</strong> kiểm tra lặp lại khi chưa lấy được khóa, tiêu thụ CPU thay vì ngủ theo cách chờ thông thường. Nó có ích trong một số vùng rất ngắn/ngữ cảnh kernel nhưng không thay mutex cho mọi code ứng dụng. Trên hệ một CPU hoặc thread giữ khóa bị ngừng chạy, quay vòng có thể làm tốn thời gian; ngữ nghĩa kernel còn phụ thuộc PREEMPT_RT ở mục 8.</p>
+<h2>5. Lab: mặc định an toàn, so mutex với atomic</h2>
+<h3>5.1. Điều kiện và mã chương trình</h3>
+<p>Cần Linux, GCC có C11 và pthreads; chạy trong terminal — cửa sổ giao tiếp văn bản — dùng Bash, shell đọc/thực hiện lệnh. Lab khoảng 200000 cập nhật, không giữ chạy vô hạn. <code>mktemp -d</code> tạo thư mục tạm riêng tránh ghi đè <code>counter.c</code>/binary cũ; chỉ tiếp tục khi tạo thành công. Dùng Bash thường không bật <code>set -e</code>, vì lệnh sanitizer/timeout có thể trả lỗi có chủ đích:</p>
+<pre><code class="language-bash">concurrency_lab=$(mktemp -d)
+cd -- &quot;$concurrency_lab&quot; || exit 1
+</code></pre>
+<p>Lưu mã thành <code>counter.c</code>. Chế độ mặc định là mutex an toàn; <code>atomic</code> cũng an toàn cho hợp đồng đếm. Chế độ <code>race</code> cố ý sai <strong>chỉ để công cụ phát hiện</strong>, không dùng làm phép đo/kỳ vọng số đếm:</p>
+<pre><code class="language-c">#include &lt;pthread.h&gt;
+#include &lt;stdatomic.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+
+#define LOOPS 100000L
+static long counter;
+static atomic_long atomic_counter;
+static int mode; /* 0: locked, 1: atomic, 2: intentional race */
+static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void check(int error, const char *operation) {
+    if (error != 0) {
+        fprintf(stderr, &quot;%s failed: code=%d\n&quot;, operation, error);
+        exit(EXIT_FAILURE);
+    }
+}
+
+static void *worker(void *unused) {
+    (void)unused;
+    for (long i = 0; i &lt; LOOPS; ++i) {
+        if (mode == 1) {
+            atomic_fetch_add_explicit(&amp;atomic_counter, 1, memory_order_relaxed);
+        } else if (mode == 2) {
+            counter++; /* intentional data race: not valid concurrent C */
+        } else {
+            check(pthread_mutex_lock(&amp;mutex), &quot;lock&quot;);
+            counter++;
+            check(pthread_mutex_unlock(&amp;mutex), &quot;unlock&quot;);
+        }
+    }
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    if (argc &gt; 2) return 2;
+    if (argc == 2) {
+        if (strcmp(argv[1], &quot;atomic&quot;) == 0) mode = 1;
+        else if (strcmp(argv[1], &quot;race&quot;) == 0) mode = 2;
+        else if (strcmp(argv[1], &quot;locked&quot;) != 0) return 2;
+    }
+    atomic_init(&amp;atomic_counter, 0);
+    pthread_t a, b;
+    check(pthread_create(&amp;a, NULL, worker, NULL), &quot;create a&quot;);
+    check(pthread_create(&amp;b, NULL, worker, NULL), &quot;create b&quot;);
+    check(pthread_join(a, NULL), &quot;join a&quot;);
+    check(pthread_join(b, NULL), &quot;join b&quot;);
+    long result = mode == 1
+        ? atomic_load_explicit(&amp;atomic_counter, memory_order_relaxed)
+        : counter;
+    printf(&quot;counter=%ld expected=%ld\n&quot;, result, 2 * LOOPS);
+    check(pthread_mutex_destroy(&amp;mutex), &quot;destroy&quot;);
+    return 0;
+}
+</code></pre>
+<p><code>mode</code> được đặt <strong>trước</strong> khi tạo thread và không sửa tiếp, nên các worker không tranh ghi biến này. Biến static bắt đầu bằng 0; <code>atomic_init</code> khởi tạo atomic counter trước khi tạo thread, không cạnh tranh với truy cập nào. <code>check</code> kiểm tra mã trả trực tiếp của pthread, không đọc <code>errno</code>. Nếu API thất bại, lab kết thúc cả process và không báo kết quả thành công; chương trình production — hệ vận hành thật — thường cần chính sách thu hồi/recovery chi tiết hơn.</p>
+<p><code>pthread_join</code> bảo đảm mỗi worker đã hoàn tất trước khi main đọc tổng. Không đọc <code>counter</code> giữa lúc worker còn tăng mà không giữ khóa; một reader bỏ giao thức khóa cũng có thể gây data race. Với atomic, relaxed đủ cho <strong>bộ đếm riêng</strong> và việc chờ join ở đây; không suy sang một hàng đợi/buffer khác.</p>
+<h3>5.2. Biên dịch và chạy hai chế độ đúng</h3>
+<pre><code class="language-bash">gcc -std=c11 -Wall -Wextra -g -O0 -pthread counter.c -o counter
+timeout 5s ./counter locked
+timeout 5s ./counter atomic
+</code></pre>
+<p><code>-pthread</code> chọn hỗ trợ biên dịch/liên kết luồng, <code>-g</code> giữ debug info, <code>-O0</code> giảm tối ưu cho lab. Chỉ chạy khi biên dịch thành công. <code>timeout 5s</code> giới hạn thử nghiệm; nếu trả 124, chưa hoàn thành, không phải bằng chứng số đếm đúng. Mỗi lần bình thường cần in:</p>
+<pre><code class="language-text">counter=200000 expected=200000
+</code></pre>
+<p>Đây là <strong>kết quả kỳ vọng từ hợp đồng</strong>, không là số xuất hiện bắt buộc nếu thiếu tài nguyên/API lỗi. Xác nhận mã 0 ngay sau mỗi lệnh bằng <code>printf 'status=%s\n' &quot;$?&quot;</code> nếu cần. Bản an toàn vừa giữ invariant vừa chờ đủ worker. Nó chưa chứng minh một kiểu khóa nhanh hơn kiểu khác; không dùng thời gian một lần chạy O0 với workload nhỏ làm benchmark — phép đo hiệu năng đáng tin.</p>
+<p>Không chạy <code>./counter race</code> để “xem có ra 200000 không” rồi đánh giá đúng/sai. Data race đã vi phạm mô hình C dù một lần trùng số mong đợi; compiler có quyền biến đổi theo tiền đề code hợp lệ.</p>
+<h3>5.3. Tùy chọn: ThreadSanitizer kiểm tra đường sai</h3>
+<p><strong>ThreadSanitizer — công cụ chèn theo dõi truy cập/đồng bộ để tìm data race</strong>, viết TSan, cần compiler/runtime — phần hỗ trợ lúc chạy — phù hợp. Nó có overhead và cần không gian địa chỉ/bộ nhớ đáng kể so với binary thường; trên board ít RAM bỏ bước này, không tăng giới hạn host để ép chạy. Xem <a href="https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Options.html">GCC instrumentation options</a>, <a href="https://clang.llvm.org/docs/ThreadSanitizer.html">TSan của Clang</a>.</p>
+<p>Trong máy/VM đủ tài nguyên:</p>
+<pre><code class="language-bash">gcc -std=c11 -g -O1 -fsanitize=thread -pthread counter.c -o counter-tsan
+timeout 5s ./counter-tsan race
+</code></pre>
+<p>Chạy chế độ sai <strong>chỉ trong bản được instrument — gắn mã theo dõi — này</strong> để đọc chẩn đoán. Kỳ vọng nếu runtime hoạt động và phát hiện đường truy cập là report <code>WARNING: ThreadSanitizer: data race</code>, chứa lần ghi/đọc ở <code>worker</code>, địa chỉ đối tượng và stack của thread liên quan. Report/exit status phụ thuộc runtime/cấu hình, không dùng số counter của đường UB làm sản phẩm đạt.</p>
+<p>Nếu có <code>FATAL: ThreadSanitizer: unexpected memory mapping</code>, lỗi khởi tạo/runtime, hết hạn hoặc thiếu hỗ trợ, ghi lại compiler/kernel/môi trường và dừng. <strong>Đây không phải race report của chương trình</strong>, và không có report không chứng minh không race. Có thể chạy bản <code>locked</code> dưới sanitizer trong môi trường phù hợp để kiểm tra đường đã sửa, nhưng nó vẫn chỉ kiểm tra các đường/thứ tự đã thực sự chạy; không chứng minh toàn bộ ứng dụng khác.</p>
+<h2>6. Deadlock, livelock và starvation khác nhau ra sao?</h2>
+<p><strong>Deadlock — bế tắc</strong> là các bên chờ điều kiện/tài nguyên mà chính vòng chờ ngăn hoàn tất. Ví dụ hai mutex A/B:</p>
+<pre><code class="language-text">Thread 1 giữ A, đợi B đang do Thread 2 giữ
+Thread 2 giữ B, đợi A đang do Thread 1 giữ
+
+Wait-for graph — đồ thị ai chờ ai:
+Thread 1 --đợi tài nguyên của--&gt; Thread 2
+Thread 2 --đợi tài nguyên của--&gt; Thread 1
+</code></pre>
+<p>Mũi tên tạo vòng, nên không thread nào tự tiến tới nhả khóa theo thiết kế đó. Không cần cố chạy fixture treo để thấy quan hệ. Một cách sửa là <strong>thứ tự khóa toàn cục</strong>: mọi path — đường đi trong code — lấy A trước B, nhả sau khi dữ liệu đạt invariant. Chỉ sửa một nhánh mà nhánh khác còn B→A chưa đủ.</p>
+<p><strong>Livelock — hoạt động nhưng không tiến triển</strong> là hai bên liên tục nhả/thử/nhường nhau mà không hoàn tất; khác deadlock ngủ chờ, nó có thể dùng CPU. <strong>Starvation — thiếu cơ hội tiến triển kéo dài</strong> là một task không lấy được CPU/khóa/tài nguyên đủ để hoàn tất, dù bên khác vẫn chạy. Lock/atomic không tự bảo đảm fairness — phân phối cơ hội công bằng — ở mọi thiết kế.</p>
+<p><strong>Timeout — giới hạn chờ</strong> giúp phát hiện/giới hạn một lần đợi, nhưng cần rollback — đưa trạng thái dở dang về điều kiện hợp lệ — hoặc xử lý lỗi. Không được báo “thành công” sau khi chỉ bỏ qua một khóa chưa lấy được. <code>trylock</code> thất bại cũng không cho phép đi vào critical section như đã sở hữu khóa.</p>
+<p>Với process treo thuộc quyền của bạn, GDB <code>thread apply all bt</code> cho các thread đang ở đâu; kết hợp log — bản ghi sự kiện — và quan sát lại để phân biệt chờ bình thường với vòng chờ. Một thread ở <code>futex</code> không tự chứng minh deadlock, có thể đang chờ công việc đúng thiết kế. Quyền attach/tác động timing vẫn có giới hạn như bài 34.</p>
+<h2>7. Bất đồng bộ có nghĩa được khóa hoặc làm mọi việc trong handler không?</h2>
+<p><strong>Asynchronous — bất đồng bộ</strong> nghĩa sự kiện hoàn tất/thông báo không cần theo đúng chuỗi chờ trực tiếp của nơi khởi tạo; chương trình phải quản lý trạng thái/vòng đời dữ liệu đến lúc được dùng. <strong>Callback — hàm gọi lại</strong> xử lý một sự kiện; nó chạy ở đâu, có thể ngủ hay lấy khóa không phụ thuộc cơ chế, không chỉ tên callback.</p>
+<p><strong>Signal handler — hàm xử lý tín hiệu</strong> có thể chen vào code đang giữ mutex. Gọi lại thao tác không an toàn hoặc lấy cùng khóa trong handler có thể treo/sai; mutex thông thường không là công cụ an toàn cho mọi signal handler C. Chỉ dùng API theo quy tắc async-signal-safe — an toàn trong ngữ cảnh tín hiệu bất đồng bộ — hoặc thiết kế chuyển yêu cầu về luồng làm việc phù hợp. Xem <a href="https://man7.org/linux/man-pages/man7/signal-safety.7.html">signal-safety(7)</a>.</p>
+<p>Với condition variable/hàng đợi, handler/nguồn sự kiện chỉ báo việc có thể đến; worker kiểm tra predicate và xử lý dưới giao thức dữ liệu. Không dùng một cờ thường giữa thread rồi gọi đó là “bất đồng bộ” để tránh quy tắc memory model.</p>
+<h2>8. Trong kernel, vì sao có nơi không được ngủ?</h2>
+<p><strong>Context — ngữ cảnh thực thi</strong> cho biết code đang chạy trong loại hoạt động nào và những gì được phép. <strong>Hard interrupt — ngắt phần cứng trực tiếp</strong> cần xử lý theo quy tắc không được ngủ tùy ý; <strong>ngủ</strong> ở đây là nhường CPU để chờ có thể kéo dài, không phải gọi sleep trong mọi ngữ cảnh. Mutex có thể chờ/ngủ nên không đưa nguyên mẫu user-space mutex vào mọi interrupt handler.</p>
+<p><strong>Workqueue — cơ chế đưa công việc sang worker kernel</strong> giúp xử lý phần việc trong ngữ cảnh thích hợp có thể thực hiện những thao tác cần chờ khi được phép. <strong>Softirq — cơ chế xử lý công việc hoãn trong kernel</strong> có quy tắc riêng, không coi như thread ứng dụng thông thường dù một số công việc có thể được thực hiện bởi kernel thread. Xem <a href="https://docs.kernel.org/core-api/workqueue.html">kernel workqueue</a>.</p>
+<p><strong>RCU — Read-Copy-Update</strong> hỗ trợ đọc đồng thời theo giao thức, thường cho phép reader tránh khóa kiểu mutex ở những cấu trúc phù hợp. <strong>Grace period — khoảng đảm bảo các reader cũ đã đi qua điểm cần thiết</strong> cho phép trì hoãn thu hồi đối tượng đến lúc không còn reader trước đó dùng nó. Không <code>free</code> đối tượng ngay sau bỏ tham chiếu khỏi cấu trúc rồi mặc định mọi reader đã xong; RCU không tự thay mọi invariant cập nhật hay mọi mutex. Xem <a href="https://docs.kernel.org/RCU/whatisRCU.html">RCU của kernel</a>.</p>
+<p><strong>PREEMPT_RT — cấu hình/biến thể kernel cho khả năng đáp ứng thời gian thực</strong> đổi ngữ nghĩa một số khóa/ngữ cảnh. <code>spinlock_t</code> có thể dùng cơ chế khác với kernel thường; <code>raw_spinlock_t</code> giữ những ràng buộc thấp hơn theo quy tắc. Không khẳng định mọi spinlock luôn tắt preemption — khả năng bị task khác thay trên CPU — hoặc mọi interrupt đều thực thi giống kernel không RT. Xem <a href="https://docs.kernel.org/locking/locktypes.html">lock types</a> và <a href="https://docs.kernel.org/core-api/real-time/differences.html">khác biệt realtime</a>.</p>
+<p>Phần kernel là ranh giới cần biết trước học driver: không viết/nạp module thử ngủ trong ngắt, không gây treo hệ thống để làm bài. Phải xác định kernel/config và API/context thật trước áp dụng quy tắc khóa.</p>
+<h2>9. Lỗi thường gặp và tự kiểm tra</h2>
+<table>
+<thead>
+<tr>
+<th>Suy luận dễ sai</th>
+<th>Cách kiểm tra/sửa</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Race version in đúng nhiều lần nên không lỗi</td>
+<td>Xem giao thức đồng bộ và chuẩn C, không suy từ số ngẫu nhiên</td>
+</tr>
+<tr>
+<td><code>volatile</code> đủ cho chia sẻ thread</td>
+<td>Cần mutex/atomic và ordering đúng mục tiêu</td>
+</tr>
+<tr>
+<td>Mỗi lần ghi có mutex là đủ</td>
+<td>Mọi reader/writer và cả invariant nhiều biến phải cùng giao thức</td>
+</tr>
+<tr>
+<td>Atomic counter bảo vệ luôn buffer</td>
+<td>Đếm nguyên tử khác công bố dữ liệu, cần giao thức phù hợp</td>
+</tr>
+<tr>
+<td>Thread ở futex nên chắc deadlock</td>
+<td>Đọc mọi backtrace, predicate/tài nguyên và tiến triển</td>
+</tr>
+<tr>
+<td>Timeout hết thì cứ dùng dữ liệu dở</td>
+<td>Cần xử lý lỗi/rollback, chưa sở hữu khóa thì không được vào</td>
+</tr>
+<tr>
+<td>Spinlock nhanh hơn mutex ở mọi nơi</td>
+<td>Phụ thuộc context, thời gian giữ, tranh chấp và lập lịch</td>
+</tr>
+</tbody>
+</table>
+<ol>
+<li>Máy một lõi có thể mất cập nhật do nhiều thread không đồng bộ không? <strong>Đối chiếu:</strong> có thể xen kẽ; trong C data race còn là UB, không chỉ mô hình mất số.</li>
+<li><code>counter</code> được khóa khi ghi nhưng main đọc khi worker chưa join, không giữ mutex. Có đúng không? <strong>Đối chiếu:</strong> reader cũng phải đồng bộ; chờ join hoặc lấy khóa theo thiết kế.</li>
+<li>Khi nào relaxed atomic đủ trong lab? <strong>Đối chiếu:</strong> chỉ đếm một atomic, main chờ cả hai thread; không dùng làm cờ công bố dữ liệu khác.</li>
+<li>Hàng đợi dùng condition variable được đánh thức. Có được đọc ngay mà không kiểm tra predicate? <strong>Đối chiếu:</strong> không; kiểm tra trong while với mutex do spurious wakeup/điều kiện đã đổi.</li>
+<li>Mọi nơi lấy A trước B có giúp loại vòng A/B? <strong>Đối chiếu:</strong> giúp với mô hình này, cần áp dụng mọi path; không chứng minh không có deadlock từ tài nguyên khác.</li>
+<li>TSan báo fatal mapping thay vì data race. Đó có là report đạt không? <strong>Đối chiếu:</strong> không; ghi hạn chế runtime, vẫn giải thích data race bằng mô hình code.</li>
+<li>Có thể gọi hàm chờ/ngủ trong mọi callback kernel không? <strong>Đối chiếu:</strong> không; phải biết context và quy tắc kernel/config, đặc biệt RT.</li>
+</ol>
+<p>Giữ output/status của locked và atomic, sơ đồ vòng chờ và thứ tự khóa đã đề xuất. Nếu TSan chạy được, chú thích report đường sai; nếu không, ghi lỗi thật, không thay bằng output minh họa. Không cần cố tạo deadlock hoặc test kernel interrupt trên host.</p>
+<p><strong>Mô hình ghi nhớ:</strong> xác định dữ liệu chung → viết invariant → chọn giao thức đồng bộ/ordering → mọi đường truy cập tuân thủ → kiểm tra tiến triển và giới hạn. Mutex, atomic và các primitive giải quyết trách nhiệm khác nhau; số luồng không bảo đảm đúng hoặc nhanh. Bài 36 chuyển từ chia sẻ trong process sang cách ly tầm nhìn và điều khiển tài nguyên giữa nhóm process.</p>
+<h2>Nguồn và đối chiếu môi trường</h2>
+<p>Nguồn C11, POSIX/Linux man-pages, GCC/Clang và kernel được gắn tại phần liên quan. Tra <code>man pthreads</code>, <code>man pthread_mutex_lock</code>, <code>man pthread_cond_wait</code>, <code>man 2 futex</code>, compiler version và tài liệu kernel đang chạy. Cấu hình sanitizer, libc, kiến trúc và PREEMPT_RT có thể làm cách quan sát khác; không biến kết quả một lần test thành chứng minh tổng quát.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Cơ chế bên trong kernel</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../06-cpu-scheduling-realtime/README.html">← 04.06</a> · <a href="../08-driver-va-io/README.html">04.08 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

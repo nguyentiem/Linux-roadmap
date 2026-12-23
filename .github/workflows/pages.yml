@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - 'html/**'
+      - '**/*.md'
+      - '**/*.svg'
+      - '**/examples/**'
+      - 'tools/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -26,6 +30,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and validate curriculum
+        run: |
+          python -m pip install -r tools/requirements.txt
+          python tools/build.py
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
         with:

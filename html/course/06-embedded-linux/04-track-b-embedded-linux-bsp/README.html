@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06.04 · Embedded Linux BSP &amp; Board Bring-up (Junior → Mid-level → Senior → Nâng cao)</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>06.04 · Embedded Linux BSP &amp; Board Bring-up (Junior → Mid-level → Senior → Nâng cao)</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Embedded Linux và BSP</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../03-embedded-linux/README.html">← 06.03</a> · <a href="../../ROADMAP.html">Chọn phần tiếp theo</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B18</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · Boot và thiết bị (bài <a href="../../02-linux-fundamentals/11-boot-va-shutdown/README.html">14</a>, <a href="../../04-kernel-internals/08-driver-va-io/README.html">23</a>, <a href="../01-build-kernel/README.html">38</a>). <strong>Trọng tâm thực hành</strong> · Bring-up Ethernet trên bo thật.</p>
+<h2>Có eth0 sao chưa truyền được gói?</h2>
+<p>Driver có thể đã đăng ký giao diện trong khi PHY chưa thiết lập liên kết vật lý. Nếu giao diện đã bật mà ethtool báo Link detected là no, thử dây và cổng đã biết tốt rồi kiểm tra nguồn, reset và địa chỉ PHY trước khi xử lý DHCP.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Làm chủ chuỗi kỹ năng Embedded Linux BSP từ Junior (Embedded C truy vết thanh ghi, cross-compile &amp; build image tái tạo được, chẩn đoán boot qua UART) → Mid-level (Device Tree &amp; driver binding, bring-up Flash/MTD và Ethernet MAC–PHY–DSA) → Senior (kế hoạch first-boot 10 mốc trên board phần cứng mới) → Nâng cao (C++ hardware self-test, JTAG, DMA/cache coherency, Secure Boot &amp; rollback).
+<em>Liên hệ MCU/FreeRTOS</em>: Trên MCU, bạn khởi tạo clock/pin/ngoại vi trực tiếp trong mã C (<code>HAL_Init</code>). Trên Embedded Linux, công việc tách thành 3 tầng: <strong>Bootloader (SPL/U-Boot)</strong> dựng nguồn/clock/DDR tối thiểu → <strong>Device Tree (DTB)</strong> mô tả phần cứng dạng dữ liệu → <strong>Linux Kernel Drivers</strong> đọc DTB và cấu hình thanh ghi qua subsystem chuẩn.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Đường dẫn Bring-up Ethernet (MAC ↔ PHY ↔ RJ45) &amp; Lộ trình 10 Mốc First-Boot Board Mới</h2>
+<p><img src="diagrams/18-bsp-ethernet-bringup-flow.drawio.svg" alt="Đường dẫn Bring-up Ethernet (MAC ↔ PHY ↔ RJ45) &amp; Lộ trình 10 Mốc First-Boot Board Mới" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/18-bsp-ethernet-bringup-flow.drawio.svg"><code>diagrams/18-bsp-ethernet-bringup-flow.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Nửa trên (Full-path Ethernet Bring-up)</strong>: Lần đúng từ trong ra ngoài: <strong>SoC MAC</strong> (driver, pinmux, clock 125MHz, DMA ring) → <strong>MII/RMII/RGMII + MDIO</strong> (chú ý <code>rgmii-id</code> delay và địa chỉ PHY) → <strong>PHY/Switch (DSA)</strong> → <strong>RJ45</strong>, rồi chốt xác minh bằng <code>dmesg</code>, <code>ethtool -S</code> (kiểm tra lỗi CRC) và <code>iperf3 --bidir</code>.</li>
+<li><strong>Nửa dưới (10 mốc First-Boot board mới)</strong>: Đi tuần tự từ phần cứng (<code>M1 Nguồn → M2 Clock → M3 Reset → M4 Boot Straps → M5 UART</code>) sang phần mềm (<code>M6 DDR → M7 U-Boot → M8 Kernel+DTB → M9 RootFS → M10 Peripherals</code>) để khoanh vùng rạch ròi lỗi mạch điện, lỗi Bootloader hay lỗi Device Tree/Driver.</li>
+</ul>
+<hr />
+<h2>1. Junior · Embedded C trong BSP &amp; Truy vết Thanh ghi</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Làm BSP không thể né tránh việc đọc/sửa code C trực tiếp trong U-Boot, Linux Kernel và driver để kiểm chứng phần cứng có thực sự nhận cấu hình đúng như datasheet hay không.</p>
+<ul>
+<li><strong>Truy vết từ API xuống thanh ghi</strong>: Từ hàm driver (ví dụ <code>my_gpio_set()</code>) → ánh xạ địa chỉ vật lý sang địa chỉ ảo kernel qua <code>devm_ioremap_resource()</code> (trả về con trỏ <code>void __iomem *</code>) → thao tác thanh ghi MMIO bằng <code>readl()</code>/<code>writel()</code>.</li>
+<li><strong>Bit mask &amp; Bit shift chuẩn kernel</strong>: Thay vì viết hằng số khó đọc như <code>0x1c00</code>, kernel dùng <code>BIT(n)</code>, <code>GENMASK(hi, lo)</code>, <code>FIELD_PREP(mask, val)</code> và <code>FIELD_GET(mask, reg)</code> giúp đối chiếu 1-1 với bảng bit trong datasheet.</li>
+<li><strong>Tại sao KHÔNG dùng <code>*(volatile uint32_t *)addr</code> trên Linux Kernel?</strong>
+<ul>
+<li><code>volatile</code> chỉ ngăn compiler tối ưu hóa lần đọc/ghi, <strong>KHÔNG</strong> đảm bảo thứ tự thực thi của CPU out-of-order/write-buffer (<strong>memory barrier</strong>) và không xử lý endianness hay bus width.</li>
+<li><code>readl()</code>/<code>writel()</code> bao gồm cả memory barrier (đảm bảo ghi RAM xong trước khi kick DMA register) và kiểm tra tĩnh <code>__iomem</code> bằng công cụ <code>sparse</code>. (Chỉ dùng <code>readl_relaxed()</code>/<code>writel_relaxed()</code> ở hot-path khi bạn tự chủ động chèn barrier).</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa (Đối chiếu Datasheet → Kernel MMIO)</h3>
+<p>Giả sử Datasheet thanh ghi <code>CTRL_REG</code> tại offset <code>0x04</code>: bit <code>[0]</code> = <code>ENABLE</code>, bit <code>[7:4]</code> = <code>CLK_DIV</code>, bit <code>[8]</code> = <code>IRQ_EN</code>.</p>
+<pre><code class="language-c">#include &lt;linux/bitfield.h&gt;
+#include &lt;linux/bits.h&gt;
+#include &lt;linux/io.h&gt;
+
+#define REG_CTRL            0x04
+#define CTRL_ENABLE         BIT(0)
+#define CTRL_CLK_DIV_MASK   GENMASK(7, 4)
+#define CTRL_IRQ_EN         BIT(8)
+
+static void hw_configure(void __iomem *base, u32 div)
+{
+    u32 val = readl(base + REG_CTRL);
+    val &amp;= ~CTRL_CLK_DIV_MASK;                     // Xóa trường cũ
+    val |= FIELD_PREP(CTRL_CLK_DIV_MASK, div);     // Dịch và mask giá trị mới
+    val |= CTRL_ENABLE | CTRL_IRQ_EN;
+    writel(val, base + REG_CTRL);                  // Ghi kèm memory barrier
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Kiểm tra trực tiếp thanh ghi pinmux/clock/PHY trong driver khi ngoại vi im lặng, hoặc đọc nóng từ userspace trong lúc debug nhanh bằng <code>devmem2 0x020e0014 w</code> (chỉ dùng khi debug lab!).</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy quên bật Clock hoặc nhả Reset trước khi đọc MMIO</strong>: Trên nhiều SoC ARM (i.MX, STM32MP, TI AM335x), đọc thanh ghi của ngoại vi khi chưa cấp clock sẽ gây <strong>External Abort / Kernel Oops treo cứng</strong>!</li>
+<li><strong>Bẫy thanh ghi Write-1-to-Clear (W1C)</strong>: Các thanh ghi Interrupt Status thường xóa cờ bằng cách ghi <code>1</code> vào bit đó; dùng mẫu Read-Modify-Write (<code>val |= BIT(x)</code>) sẽ vô tình xóa sạch mọi cờ ngắt khác đang pending.</li>
+</ul>
+<hr />
+<details>
+<summary>Ôn lại kiến thức nền nếu cần</summary>
+<h2>2. Junior · Cross-Compilation, Kbuild &amp; Reproducible Firmware Build</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Cross Toolchain &amp; Sysroot</strong>: Bộ biên dịch chạy trên Host (x86_64) tạo mã máy cho Target (ARM/ARM64/RISC-V). <strong>Sysroot</strong> chứa header và thư viện chuẩn (<code>libc</code>, <code>libpthread</code>) của Target để tránh linker kéo nhầm thư viện của máy Host.</li>
+<li><strong><code>ARCH</code> &amp; <code>CROSS_COMPILE</code></strong>: Hai biến môi trường cốt lõi của hệ thống <strong>Kbuild</strong> (Linux/U-Boot).</li>
+<li><strong>Kconfig &amp; <code>defconfig</code></strong>: Hệ thống chọn cấu hình tính năng/driver dạng cây phụ thuộc (<code>.config</code>). Khi sửa cấu hình bằng <code>menuconfig</code>, luôn xuất bản gọn bằng <code>make savedefconfig</code> để lưu vào Git thay vì commit file <code>.config</code> dài hàng nghìn dòng.</li>
+<li><strong>Reproducible Build Metadata</strong>: Một bản build chuyên nghiệp phải <strong>tái tạo lại được</strong> sau 6 tháng: luôn ghi lại manifest gồm git commit SHA (U-Boot, Kernel, Buildroot/Yocto layer), toolchain version, <code>defconfig</code> diff, lệnh build chính xác và <code>SOURCE_DATE_EPOCH</code>.</li>
+</ul>
+<h3>Ví dụ minh họa (Build Kernel + Modules + DTB cho ARM64)</h3>
+<pre><code class="language-bash">export ARCH=arm64
+export CROSS_COMPILE=aarch64-linux-gnu-
+export O=../build-kernel   # Build out-of-tree giữ sạch mã nguồn
+
+# 1. Nạp defconfig và tinh chỉnh nếu cần
+make defconfig
+make menuconfig
+make savedefconfig         # Xuất ra ../build-kernel/defconfig tối giản
+
+# 2. Build Kernel Image, Device Tree Blobs (DTB) và Kernel Modules
+make -j$(nproc) Image dtbs modules
+
+# 3. Cài modules vào thư mục staging của RootFS (KHÔNG cài vào / của host!)
+make INSTALL_MOD_PATH=../rootfs-staging modules_install
+
+# 4. Lưu metadata tái tạo build
+{
+  echo &quot;KERNEL_COMMIT=$(git rev-parse HEAD)&quot;
+  echo &quot;TOOLCHAIN=$(${CROSS_COMPILE}gcc --version | head -n1)&quot;
+  echo &quot;BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)&quot;
+} &gt; ../build-kernel/build-manifest.txt
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Tích hợp CI/CD build firmware tự động bằng Buildroot/Yocto, hoặc build nhanh kernel/DTB rời rồi nạp qua TFTP/NFS trong giai đoạn phát triển driver (tiết kiệm 90% thời gian so với flash thẻ nhớ).</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy Kernel Version Magic mismatch (<code>vermagic</code>)</strong>: Build module <code>.ko</code> từ kernel tree khác commit/config với kernel đang chạy trên board → <code>insmod</code> báo <code>Invalid module format</code>.</li>
+<li><strong>Quên truyền <code>ARCH=</code> khi chạy <code>make menuconfig</code></strong>: Tạo <code>.config</code> của x86_64 làm hỏng toàn bộ cấu hình ARM.</li>
+</ul>
+<hr />
+<h2>3. Junior · Linux Boot Troubleshooting qua Log UART</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>UART serial console (<code>115200 8N1</code>) là &quot;ống nghe&quot; quan trọng nhất của kỹ sư BSP. Mọi quá trình boot Linux đi qua 4 mốc tuần tự:</p>
+<pre><code class="language-text">[1. Bootloader]            [2. Kernel Init]           [3. Mount RootFS]          [4. Userspace / PID 1]
+ROM → SPL → U-Boot  ───►  Uncompress, Parse DTB, ───► Mount ext4/UBIFS/NFS  ───► Run /sbin/init (BusyBox
+Khởi tạo DDR, nạp         Init subsystems &amp;           theo bootargs root=        / systemd) → login shell
+Kernel + DTB vào RAM      built-in drivers
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Giai đoạn dừng</th>
+<th>Dấu hiệu điển hình trên log UART</th>
+<th>Hạng mục đối chiếu &amp; xử lý ngay</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>1. Bootloader</strong></td>
+<td>Màn hình đen hoàn toàn, ký tự rác, hoặc treo ở <code>SPL:</code> / <code>DRAM:</code></td>
+<td>Nguồn/boot-mode pins, sai baudrate hoặc đảo TX/RX, cấu hình DDR timing sai, U-Boot không tìm thấy <code>Image</code>/<code>*.dtb</code> trên SD/eMMC/Flash.</td>
+</tr>
+<tr>
+<td><strong>2. Kernel Init</strong></td>
+<td>Treo ngay sau <code>Starting kernel ...</code> hoặc gặp <code>Kernel panic</code> / <code>Oops</code> sớm</td>
+<td>Sai <code>console=ttyS0,115200</code> trong <code>bootargs</code>, địa chỉ load Kernel/DTB bị đè lên nhau trong RAM, sai <code>earlycon</code>, driver built-in treo khi đụng thanh ghi chưa cấp clock.</td>
+</tr>
+<tr>
+<td><strong>3. Mount RootFS</strong></td>
+<td><code>VFS: Cannot open root device &quot;mmcblk0p2&quot;</code> hoặc <code>Unable to mount root fs</code></td>
+<td>Sai tham số <code>root=</code> hoặc thiếu <code>rootwait</code> (eMMC/USB chưa kịp enumerate!), driver storage biên dịch dạng module (<code>=m</code>) thay vì built-in (<code>=y</code>) khi không có initramfs, thiếu hỗ trợ ext4/UBIFS.</td>
+</tr>
+<tr>
+<td><strong>4. Userspace / PID 1</strong></td>
+<td><code>No working init found</code> / <code>Kernel panic - Attempted to kill init!</code> / không có shell</td>
+<td>Sai quyền thực thi <code>/sbin/init</code>, sai kiến trúc ABI/dynamic linker (<code>/lib/ld-linux-*.so</code>), thiếu <code>getty</code> trên đúng cổng tty trong <code>/etc/inittab</code> hoặc systemd unit lỗi.</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa (Đọc mốc trên UART log thực tế)</h3>
+<pre><code class="language-text">U-Boot SPL 2024.01 ... DRAM: 512 MiB          &lt;-- [Mốc 1] SPL khởi tạo DDR thành công
+## Flattened Device Tree blob at 83000000
+Starting kernel ...                           &lt;-- [Giao điểm 1→2] Nếu im lặng tại đây: bật earlycon!
+[    0.000000] Booting Linux on physical CPU 0x0
+[    0.000000] Machine model: Acme Industrial Board
+[    1.421005] EXT4-fs (mmcblk0p2): mounted filesystem  &lt;-- [Mốc 3] Mount RootFS thành công
+[    1.435112] Run /sbin/init as init process           &lt;-- [Mốc 4] Bàn giao sang Userspace
+acme-board login:
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Xử lý board treo ngay khi vừa flash image mới, nâng cấp phiên bản kernel/U-Boot hoặc đổi chip eMMC/DDR từ nhà cung cấp khác.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Kinh nghiệm vàng khi treo tại <code>Starting kernel ...</code></strong>: Bật <code>CONFIG_EARLY_PRINTK</code> / thêm <code>earlycon</code> và <code>loglevel=8 ignore_loglevel</code> vào U-Boot <code>bootargs</code> để thấy log trước khi serial driver chính thức khởi chạy.</li>
+</ul>
+<hr />
+</details>
+<h2>4. Mid-level · Device Tree &amp; Driver Integration</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p><strong>Device Tree</strong> tách mô tả phần cứng (địa chỉ base, IRQ, pinmux, clock, reset, topology bus) ra khỏi mã nguồn C của kernel:</p>
+<ul>
+<li><strong>Từ Schematic + Datasheet → DTS/DTSI</strong>:
+<ol>
+<li>Đọc schematic tìm chân nối ngoại vi → tra datasheet SoC lấy cấu hình <strong>pinmux</strong> (<code>pinctrl</code>), số <strong>clock</strong>, <strong>reset line</strong>, <strong>GPIO/IRQ</strong>.</li>
+<li>Tra chuẩn thuộc tính bắt buộc/tùy chọn trong <code>Documentation/devicetree/bindings/&lt;subsystem&gt;/*.yaml</code>.</li>
+<li>Chỉnh file <code>.dts</code> (board-level, kế thừa SoC <code>.dtsi</code>), biên dịch ra <code>.dtb</code> (<code>make dtbs</code> hoặc <code>dtc</code>).</li>
+</ol>
+</li>
+<li><strong>Cơ chế Binding &amp; Deferred Probe</strong>:
+<ul>
+<li>Kernel duyệt DTB, tạo <code>platform_device</code> (hoặc <code>i2c_client</code>/<code>spi_device</code>) và khớp chuỗi <strong><code>compatible</code></strong> với bảng <code>of_device_id</code> của driver.</li>
+<li>Khi khớp, kernel gọi hàm <strong><code>probe()</code></strong> của driver.</li>
+<li>Nếu tài nguyên phụ thuộc (ví dụ clock, regulator, GPIO expander) chưa sẵn sàng, <code>probe()</code> trả về <strong><code>-EPROBE_DEFER</code></strong> — kernel đưa thiết bị vào hàng chờ thử lại sau (<strong>Deferred Probe</strong>).</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa (DTS node &amp; Lệnh xác minh trên board)</h3>
+<pre><code class="language-dts">&amp;fec1 {
+    pinctrl-names = &quot;default&quot;;
+    pinctrl-0 = &lt;&amp;pinctrl_enet1&gt;;
+    phy-mode = &quot;rgmii-id&quot;;          // PHY tự chèn TX/RX internal delay 2ns
+    phy-handle = &lt;&amp;ethphy0&gt;;
+    status = &quot;okay&quot;;
+
+    mdio {
+        #address-cells = &lt;1&gt;;
+        #size-cells = &lt;0&gt;;
+        ethphy0: ethernet-phy@1 {
+            compatible = &quot;ethernet-phy-ieee802.3-c22&quot;;
+            reg = &lt;1&gt;;              // Địa chỉ MDIO PHY (từ chân strap schematic)
+            reset-gpios = &lt;&amp;gpio1 24 GPIO_ACTIVE_LOW&gt;;
+            reset-assert-us = &lt;10000&gt;;
+            reset-deassert-us = &lt;30000&gt;;
+        };
+    };
+};
+</code></pre>
+<pre><code class="language-bash"># Kiểm tra DTB THỰC TẾ đã nạp trên board (tránh bẫy sửa DTS nhưng U-Boot load DTB cũ!)
+tr '\0' '\n' &lt; /sys/firmware/devicetree/base/model
+dtc -I fs /sys/firmware/devicetree/base -O dts | grep -A 15 &quot;ethernet-phy&quot;
+
+# Kiểm tra driver binding &amp; danh sách thiết bị đang bị kẹt deferred probe
+ls -l /sys/bus/platform/drivers/fec/
+cat /sys/kernel/debug/devices_deferred
+dmesg | grep -iE &quot;fec|mdio|phy|defer|probe&quot;
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Port BSP từ board tham chiếu (EVK/Reference Board) sang board sản phẩm của công ty khi thay đổi chân pinmux, chip PHY Ethernet, codec âm thanh hoặc cảm biến I2C/SPI.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy &quot;sửa DTS mãi không có tác dụng&quot;</strong>: Rất hay gặp do U-Boot vẫn tải file <code>.dtb</code> cũ trong phân vùng boot hoặc quên <code>status = &quot;okay&quot;</code> (mặc định trong <code>.dtsi</code> là <code>&quot;disabled&quot;</code>).</li>
+<li><strong>Kẹt <code>devices_deferred</code> vĩnh viễn</strong>: Driver cung cấp regulator/clock/pinctrl bị tắt trong Kconfig (<code>=n</code>) hoặc lỗi <code>probe()</code>, khiến thiết bị phụ thuộc đứng chờ mãi không in lỗi rõ ràng.</li>
+</ul>
+<hr />
+<h2>5. Mid-level · Peripheral Bring-up (Flash/MTD &amp; Ethernet)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<h4>A. Flash &amp; MTD (Memory Technology Device)</h4>
+<p>Khác với eMMC/SD (là block device có FTL bên trong), raw <strong>SPI NOR / NAND Flash</strong> đi qua tầng <strong>MTD</strong> (phân vùng định nghĩa trong DTS <code>partitions</code> hoặc <code>mtdparts=</code>). Với NAND, dùng <strong>UBI/UBIFS</strong> trên MTD để quản lý bad-block và wear-leveling.</p>
+<pre><code class="language-dts">/* Ví dụ khai báo phân vùng MTD trên SPI NOR Flash trong DTS */
+&amp;ecspi1 {
+    flash@0 {
+        compatible = &quot;jedec,spi-nor&quot;;
+        reg = &lt;0&gt;;
+        spi-max-frequency = &lt;40000000&gt;;
+        partitions {
+            compatible = &quot;fixed-partitions&quot;;
+            #address-cells = &lt;1&gt;;
+            #size-cells = &lt;1&gt;;
+            partition@0      { label = &quot;bootloader&quot;; reg = &lt;0x000000 0x100000&gt;; read-only; };
+            partition@100000 { label = &quot;u-boot-env&quot;; reg = &lt;0x100000 0x040000&gt;; };
+            partition@140000 { label = &quot;kernel-fit&quot;; reg = &lt;0x140000 0xEC0000&gt;; };
+        };
+    };
+};
+</code></pre>
+<pre><code class="language-bash">cat /proc/mtd                  # Liệt kê các phân vùng mtd0, mtd1...
+mtdinfo /dev/mtd2              # Xem eraseblock size, page size, OOB size
+mtd_debug info /dev/mtd1       # Kiểm tra kích thước &amp; loại flash từ userspace
+ubiattach -m 3 -d 0            # Gắn MTD3 (NAND) vào UBI device 0
+</code></pre>
+<h4>B. Ethernet Bring-up (Toàn tuyến phần cứng &amp; phần mềm)</h4>
+<pre><code class="language-text">[SoC MAC] ═══ MII / RMII / RGMII (Data + Clock) ═══► [External PHY] ──► [Magnetics/RJ45]
+    └─────────── MDIO / MDC (Management Bus) ──────────────▲
+                 (Hoặc nối tới Managed Switch qua DSA + VLAN tagging)
+</code></pre>
+<p>Chuỗi xác minh Ethernet chuẩn từ dưới lên:</p>
+<ol>
+<li><strong>MDIO &amp; PHY ID</strong>: <code>dmesg</code> phải đọc được <code>PHY ID</code> (khác <code>0x00000000</code> và <code>0xffffffff</code>). Nếu đọc ra <code>0xffff</code>, kiểm tra nguồn PHY, chân <code>PHY_RST</code> (timing assert/deassert!), điện trở pull-up đường MDIO, và <strong>PHY address</strong> strapping.</li>
+<li><strong>Clock &amp; Interface Mode</strong>:
+<ul>
+<li><strong>RMII</strong>: Cần clock 50MHz chuẩn xác (kiểm tra hướng clock: MAC xuất ra hay PHY/oscillator cấp vào).</li>
+<li><strong>RGMII</strong>: Cần 125MHz (cho 1Gbps) và cực kỳ nhạy với <strong>TX/RX clock delay</strong> (<code>rgmii</code>, <code>rgmii-id</code>, <code>rgmii-txid</code>, <code>rgmii-rxid</code> — sai delay gây hiện tượng <strong>link UP 1000Mbps nhưng ping không thông hoặc toàn lỗi CRC!</strong>).</li>
+</ul>
+</li>
+<li><strong>Auto-Negotiation &amp; Link</strong>: Xác nhận speed/duplex khớp giữa 2 đầu.</li>
+<li><strong>Switch &amp; DSA (Distributed Switch Architecture)</strong>: Khi board có chip switch (Marvell/KSZ/RTL), Linux DSA biểu diễn từng cổng switch như một netdev chuẩn (<code>lan1</code>, <code>lan2</code>, <code>wan</code>) kết hợp <code>bridge vlan</code> cho VLAN hardware offloading.</li>
+</ol>
+<h3>Ví dụ minh họa (Xác minh Ethernet sau bring-up)</h3>
+<pre><code class="language-bash">ethtool eth0             # Kiểm tra Speed (1000Mb/s), Duplex (Full), Auto-neg, Link detected: yes
+ethtool -S eth0          # QUAN TRỌNG: kiểm tra rx_crc_errors, rx_align_errors, tx_dropped phải = 0
+ip -s link show eth0     # Đối chiếu RX/TX packets và errors
+iperf3 -c 192.168.1.100 --bidir -t 60   # Stress truyền 2 chiều (phát hiện lỗi RGMII timing/DMA)
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Mang board lên dây chuyền kiểm thử phần cứng (bring-up &amp; DVT): xác nhận flash lưu được firmware/cấu hình ổn định và cổng Ethernet đạt băng thông chuẩn không rớt gói trước khi bàn giao cho team ứng dụng.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Link UP nhưng 0 gói nhận được (hoặc toàn CRC error)</strong>: 90% do sai <code>phy-mode</code> (<code>rgmii</code> vs <code>rgmii-id</code>), sai pinmux drive-strength, hoặc sai chiều clock 50MHz RMII.</li>
+<li><strong>Đừng chỉ ping thử 4 gói</strong>: Một lỗi RGMII timing biên có thể pass <code>ping</code> 64 byte nhưng rớt hàng loạt gói khi chạy <code>iperf3 --bidir</code> full-duplex 1500B!</li>
+</ul>
+<hr />
+<h2>6. Senior · New-Board First Boot Bring-up Plan (10 Mốc)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Khi nhận bản mạch phần cứng đầu tiên (Rev A / EVT) từ nhà máy, kỹ sư Senior không cắm nguồn rồi flash ngay image hoàn chỉnh — mà đi theo <strong>kế hoạch 10 mốc kiểm soát rủi ro</strong>, cô lập rõ lỗi <strong>Hardware vs Bootloader vs Kernel</strong>:</p>
+<table>
+<thead>
+<tr>
+<th>Mốc</th>
+<th>Hạng mục kiểm tra</th>
+<th>Công cụ đo</th>
+<th>Kết quả kỳ vọng</th>
+<th>Khoanh vùng khi lỗi</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>1. Nguồn</strong></td>
+<td>Short-circuit, điện áp các rail (3V3, 1V8, VDD_CORE, DDR) &amp; Power Sequencing</td>
+<td>DMM (đo trở kháng trước khi cấp nguồn!), DC PSU hạn dòng, Oscilloscope 4 kênh</td>
+<td>Không chạm chập, đúng điện áp ±3%, đúng thứ tự lên nguồn của datasheet SoC</td>
+<td>Lỗi HW (PMIC, tụ ngắn mạch, ngược linh kiện).</td>
+</tr>
+<tr>
+<td><strong>2. Clock</strong></td>
+<td>Thạch anh chính (24/25MHz), RTC 32.768kHz</td>
+<td>Oscilloscope (probe 10x điện dung thấp)</td>
+<td>Sóng ổn định đúng tần số &amp; biên độ</td>
+<td>Lỗi HW (sai tải tụ load cap, tinh thể lỗi).</td>
+</tr>
+<tr>
+<td><strong>3. Reset</strong></td>
+<td>Tín hiệu POR / nRESET giữ thấp đủ thời gian sau khi nguồn ổn định</td>
+<td>Oscilloscope</td>
+<td>Nhả mức cao sạch, không glitch sau power-good</td>
+<td>Lỗi HW (mạch supervisor/reset IC).</td>
+</tr>
+<tr>
+<td><strong>4. Boot Straps</strong></td>
+<td>Điện áp các chân chọn nguồn boot (SD/eMMC/NOR/USB) lúc nhả reset</td>
+<td>DMM / Logic Analyzer</td>
+<td>Đúng bảng mức logic Boot ROM</td>
+<td>Lỗi HW (điện trở pull-up/down sai hoặc bị ngoại vi kéo nhầm).</td>
+</tr>
+<tr>
+<td><strong>5. UART Console</strong></td>
+<td>Kênh debug serial đầu tiên</td>
+<td>USB-UART + Logic Analyzer</td>
+<td>Có tín hiệu TX từ Boot ROM / SPL (<code>115200 8N1</code>)</td>
+<td>Không có TX → kiểm tra lại Mốc 1–4 hoặc thử chế độ USB recovery của ROM.</td>
+</tr>
+<tr>
+<td><strong>6. DDR Calibration</strong></td>
+<td>Khởi tạo DDR3/DDR4/LPDDR4 &amp; stress test bộ nhớ trong SPL/U-Boot</td>
+<td>U-Boot <code>mtest</code> / công cụ DDR stress của hãng SoC</td>
+<td>Pass test read/write/walking-bit ở tốc độ mục tiêu</td>
+<td>Lỗi Bootloader (sai timing/impedance config) hoặc lỗi HW (trace length/hàn BGA).</td>
+</tr>
+<tr>
+<td><strong>7. Bootloader</strong></td>
+<td>U-Boot đầy đủ, đọc được storage/network</td>
+<td>UART + lệnh U-Boot (<code>mmc list</code>, <code>sf probe</code>, <code>ping</code>)</td>
+<td>Đọc được phân vùng boot &amp; nạp Kernel/DTB vào RAM</td>
+<td>Lỗi cấu hình U-Boot / pinmux / nguồn storage.</td>
+</tr>
+<tr>
+<td><strong>8. Kernel</strong></td>
+<td>Uncompress, parse DTB, init scheduler/IRQ/console</td>
+<td>UART (<code>earlycon</code>, <code>loglevel=8</code>)</td>
+<td>Không Oops/Panic, nhận đúng CPU cores &amp; RAM</td>
+<td>Lỗi DTB / Kconfig / driver built-in.</td>
+</tr>
+<tr>
+<td><strong>9. RootFS</strong></td>
+<td>Mount root &amp; vào shell PID 1</td>
+<td>UART (<code>mount</code>, <code>df -h</code>, <code>dmesg</code>)</td>
+<td>Vào shell ổn định, mount đúng R/W hoặc R/O</td>
+<td>Lỗi <code>bootargs</code>, driver storage hoặc image rootfs.</td>
+</tr>
+<tr>
+<td><strong>10. Peripherals</strong></td>
+<td>Flash, Ethernet, I2C, SPI, USB, GPIO, Watchdog</td>
+<td><code>i2cdetect</code>, <code>ethtool</code>, <code>iperf3</code>, Logic Analyzer</td>
+<td>Đạt chuẩn tốc độ, 0 error counter</td>
+<td>Lỗi DTS (pinmux/clock/IRQ) hoặc lỗi đường mạch ngoại vi.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Cold-Boot Stress Test (Bắt buộc trước khi ký nhận board)</strong>:
+Lắp relay điều khiển nguồn tự động <strong>cắt/cấp nguồn nguội 100–500 chu kỳ</strong> (kèm test ở biên nhiệt độ nếu có buồng nhiệt). Mục tiêu phát hiện các lỗi xác suất thấp (2–5% fail): tụ xả chưa hết làm loạn power sequencing, PHY không kịp reset, hoặc DDR training lỗi ở nhiệt độ lạnh/nóng.</p>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<p>Phối hợp trực tiếp giữa kỹ sư BSP và kỹ sư phần cứng (EE) trong tuần đầu tiên nhận mẫu PCB Rev A (EVT/DVT) để lập danh sách ECO (sửa mạch) sớm nhất có thể.</p>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Không đo trở kháng các rail nguồn trước khi cấp điện</strong>: Một tụ gốm hàn chạm trên đường 3V3 có thể làm cháy PMIC hoặc SoC mẫu hiếm ngay giây đầu tiên.</li>
+<li><strong>Chỉ test <code>reboot</code> phần mềm (warm boot)</strong>: Warm boot bỏ qua power sequencing và không xả hết tụ nguồn, che giấu hoàn toàn lỗi khởi động nguội ngoài thực tế.</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ol>
+<li><strong>C++ Hardware Self-Test Tooling (Production / Factory Test)</strong>:
+Viết một binary C++ chạy lúc xuất xưởng hoặc bảo trì: kiểm tra phiên bản FW (<code>/etc/os-release</code>, <code>/proc/version</code>), kiểm tra storage (<code>/proc/mtd</code> hoặc block device + test read/write checksum), kiểm tra Ethernet (<code>operstate == &quot;up&quot;</code>, tốc độ link, error counter = 0) → xuất báo cáo JSON có cấu trúc kèm mã thoát <code>0</code> (PASS) / <code>1</code> (FAIL):<pre><code class="language-cpp">#include &lt;fstream&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+
+std::string read_line(const std::string &amp;path) {
+    std::ifstream f(path);
+    std::string s;
+    std::getline(f, s);
+    return s;
+}
+
+int main() {
+    std::string fw    = read_line(&quot;/proc/version&quot;);
+    std::string link  = read_line(&quot;/sys/class/net/eth0/operstate&quot;);
+    std::string rxerr = read_line(&quot;/sys/class/net/eth0/statistics/rx_crc_errors&quot;);
+    bool mtd_ok  = !read_line(&quot;/proc/mtd&quot;).empty();
+    bool eth_ok  = (link == &quot;up&quot; &amp;&amp; rxerr == &quot;0&quot;);
+    bool pass    = !fw.empty() &amp;&amp; mtd_ok &amp;&amp; eth_ok;
+
+    std::cout &lt;&lt; &quot;{\&quot;fw_ok\&quot;:&quot; &lt;&lt; (!fw.empty()) &lt;&lt; &quot;,\&quot;storage_ok\&quot;:&quot; &lt;&lt; mtd_ok
+              &lt;&lt; &quot;,\&quot;eth_ok\&quot;:&quot; &lt;&lt; eth_ok &lt;&lt; &quot;,\&quot;result\&quot;:\&quot;&quot; &lt;&lt; (pass ? &quot;PASS&quot; : &quot;FAIL&quot;)
+              &lt;&lt; &quot;\&quot;}\n&quot;;
+    return pass ? 0 : 1;
+}
+</code></pre>
+</li>
+<li><strong>JTAG Debugging (OpenOCD / Trace32 + <code>gdb-multiarch</code>)</strong>:
+Cứu cánh khi board treo ở Boot ROM/SPL trước khi có UART: gắn JTAG đọc thanh ghi <code>PC</code>/<code>LR</code>, dump vùng nhớ log buffer của kernel (<code>__log_buf</code>) để xem kernel chết tại dòng nào dù màn hình UART trắng tinh.</li>
+<li><strong>Chẩn đoán DMA &amp; Cache Coherency</strong>:
+CPU dùng cache (L1/L2) còn DMA đọc/ghi thẳng DRAM. Nếu driver quên đồng bộ cache:
+<ul>
+<li>Dùng <strong>Coherent DMA</strong> (<code>dma_alloc_coherent()</code>): vùng nhớ non-cacheable/hardware-coherent, tiện cho ring descriptor nhỏ.</li>
+<li>Dùng <strong>Streaming DMA</strong> (<code>dma_map_single()</code> / <code>dma_sync_single_for_cpu/device()</code>): hiệu năng cao cho buffer lớn (packet/video).</li>
+<li><em>Triệu chứng lỗi kinh điển</em>: Dữ liệu DMA đọc về thỉnh thoảng lẫn byte cũ (stale cache) hoặc sửa 1 biến bên cạnh làm hỏng buffer DMA (thiếu căn lề theo <code>ARCH_DMA_MINALIGN</code> — thường 64 byte!).</li>
+</ul>
+</li>
+<li><strong>Secure Boot &amp; Cơ chế Rollback (A/B Update)</strong>:
+<ul>
+<li><strong>Chain of Trust</strong>: Boot ROM xác thực chữ ký số (RSA/ECDSA dùng public key hash đốt cứng trong eFUSE/OTP) của SPL/U-Boot → U-Boot xác thực <strong>FIT Image</strong> (Kernel + DTB + Initramfs) → Kernel xác thực RootFS chỉ đọc bằng <strong><code>dm-verity</code></strong>.</li>
+<li><strong>A/B Rollback an toàn</strong>: OTA ghi firmware mới vào phân vùng thụ động (Slot B), đặt <code>bootlimit=3</code> và <code>upgrade_available=1</code> trong U-Boot env, kích hoạt <strong>Hardware Watchdog</strong>. Nếu Slot B boot lỗi/panic trước khi ứng dụng đánh dấu &quot;healthy&quot;, Watchdog reset máy; quá <code>bootlimit</code>, U-Boot tự động quay về Slot A đang hoạt động ổn định.</li>
+</ul>
+</li>
+</ol>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li>Trong Linux driver, vì sao không nên dùng con trỏ <code>volatile uint32_t *</code> truy cập thanh ghi MMIO mà phải dùng <code>ioremap()</code> kèm <code>readl()</code>/<code>writel()</code>?</li>
+<li>Board của bạn dừng ở dòng <code>Starting kernel ...</code> trên UART console và im bặt. Nêu 3 nguyên nhân phổ biến nhất và 2 tham số <code>bootargs</code> bạn thêm vào để nhìn thấy log sớm hơn.</li>
+<li>Khi driver Ethernet đã nhận PHY qua MDIO và <code>ethtool eth0</code> báo <code>Link detected: yes (1000Mb/s)</code>, nhưng truyền gói tin bị lỗi <code>rx_crc_errors</code> tăng vọt — bạn kiểm tra thông số nào đầu tiên trong Device Tree?</li>
+<li>Làm sao phân biệt một thiết bị chưa chạy được là do <em>chưa khớp <code>compatible</code></em> hay do <em>đang bị kẹt <code>-EPROBE_DEFER</code></em> trên board đang chạy?</li>
+<li>Trong kế hoạch first-boot 10 mốc trên board phần cứng mới (Rev A), bước nào phải làm <strong>trước khi</strong> bật nguồn cấp cho mạch lần đầu tiên, và vì sao cần chạy cold-boot stress test hàng trăm chu kỳ?</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Embedded Linux và BSP</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../03-embedded-linux/README.html">← 06.03</a> · <a href="../../ROADMAP.html">Chọn phần tiếp theo</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

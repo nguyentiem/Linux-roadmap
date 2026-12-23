@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03.02 · System call và vòng đời chương trình</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>03.02 · System call và vòng đời chương trình</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../01-compilation-execution/README.html">← 03.01</a> · <a href="../03-process-management/README.html">03.03 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L16</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Một printf có luôn tạo một write?</h2>
+<p><img src="diagrams/16.drawio.svg" alt="Gọi printf nhiều lần → Thư viện gom byte → Ghi một lần" /></p>
+<p><strong>Cơ chế.</strong> Thư viện C có thể đệm dữ liệu ở không gian người dùng. Khi stdout trỏ tới tệp, nhiều lần in nhỏ thường được gom cho đến khi đầy bộ đệm hoặc chương trình thoát bình thường.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Dùng <code>strace -e write ./demo &gt;/dev/null</code> với demo in hai chuỗi ngắn. Thêm fflush(stdout) giữa hai lần in rồi so số lời gọi write.</p>
+<p><a href="diagrams/16.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../02-linux-fundamentals/05-file-va-luong-du-lieu/README.html">Liên hệ bài 08 — Thao tác file, pipe và redirect</a></p>
+<h2>Mục tiêu: từ một dòng C đến việc Linux thực sự làm</h2>
+<p>Giả sử bạn viết chương trình đọc <code>sample.txt</code> rồi in nội dung ra màn hình. Tại sao chương trình cần nhờ Linux mở file? <strong>Trace — bản ghi theo dõi hoạt động</strong> giúp xem các bước chương trình đã thực hiện; bài này ghi các yêu cầu gửi kernel. Vì sao trace có hàng chục dòng trước lần đọc đầu tiên? Nếu mở file thất bại, làm sao phân biệt tên sai với thiếu quyền?</p>
+<p>Sau bài này, bạn cần tự giải thích đường đi của yêu cầu đọc file; phân biệt hàm thư viện với system call; hiểu việc nạp chương trình, bảng file descriptor và mã lỗi; đọc trace của chương trình nhỏ; viết vòng lặp nhập/xuất đúng khi số byte xử lý ít hơn yêu cầu.</p>
+<p>Nên đã học bài 03, 11–12 và biết C cơ bản: hàm, mảng, con trỏ, vòng lặp. Các thuật ngữ Linux vẫn được nhắc lại tại chỗ. <strong>Terminal — cửa sổ giao tiếp văn bản</strong> cho phép bạn gõ lệnh và đọc đầu ra; bên trong thường chạy shell như Bash. Lab dùng Linux với Bash, GCC và <code>strace</code>; không cần quyền quản trị, chỉ tạo file trong thư mục lab riêng. Trên embedded Linux dùng BusyBox hoặc musl, tên/lựa chọn lệnh và trace khởi động có thể khác hệ glibc phổ biến trên desktop.</p>
+<h2>1. Vì sao chương trình không tự ra lệnh cho ổ đĩa?</h2>
+<p><strong>Process — tiến trình</strong> là một lần chương trình đang chạy, có bộ nhớ và tài nguyên Linux quản lý. Chạy <code>./read-one</code> hai lần tạo hai lần thực thi riêng, dù cùng dùng một file chương trình. <strong>PID</strong> là số nhận dạng process; dùng <code>ps -p PID -o pid,comm,args</code> để xem một PID cụ thể, thay <code>PID</code> bằng số thật.</p>
+<p><strong>Kernel — nhân hệ điều hành</strong> là phần lõi quản lý CPU, bộ nhớ và thiết bị, đồng thời kiểm tra ai được truy cập tài nguyên nào. <strong>User space — không gian ứng dụng</strong> là nơi chương trình như trình soạn thảo hoặc chương trình C của bạn chạy với quyền hạn được giới hạn. Sự tách biệt giúp một chương trình lỗi không được tùy ý sửa bộ nhớ của chương trình khác hay điều khiển ổ đĩa trực tiếp.</p>
+<p><strong>System call — lời gọi hệ thống</strong>, thường viết ngắn là <strong>syscall</strong>, là điểm vào có kiểm soát để ứng dụng nhờ kernel làm việc. Ví dụ yêu cầu đọc 128 byte từ file đã mở. Kernel kiểm tra đối tượng và quyền, thực hiện hoặc báo lỗi, rồi trả kết quả. Không phải mọi hàm C đều đi qua ranh giới này: phép cộng hai số thường chỉ cần CPU thực hiện trong ứng dụng.</p>
+<p><strong>API — giao diện lập trình</strong> là tập hàm/quy tắc mà người viết chương trình sử dụng. <strong>Thư viện</strong> là mã dùng lại cung cấp các hàm đó; <strong>libc</strong> là thư viện C cung cấp những hàm quen thuộc như <code>printf</code>, <code>malloc</code>, <code>open</code>. <strong>Wrapper — hàm bao</strong> là hàm thư viện đứng giữa code của bạn và syscall: nó chuẩn bị tham số, gọi kernel rồi trình bày kết quả theo quy ước C. Vì vậy hàm API và syscall có liên quan nhưng không đồng nhất.</p>
+<p>Trong tình huống xuyên suốt, code gọi <code>read(fd, buf, 128)</code>:</p>
+<pre><code class="language-text">Chương trình C ở user space
+    | gọi API read(fd, buf, 128)
+    v
+Hàm bao read trong libc
+    | yêu cầu syscall theo quy ước của CPU/kiến trúc
+    v
+Kernel: kiểm tra FD, địa chỉ buffer và thao tác đọc
+    | lấy dữ liệu nếu có, chờ nếu cần, hoặc trả lỗi
+    v
+libc -&gt; chương trình: số byte đọc hoặc -1 cùng errno
+</code></pre>
+<p>Đọc từ trên xuống. Mũi tên xuống là yêu cầu; dòng cuối là kết quả quay về. <strong>Buffer — bộ đệm</strong> ở đây là mảng <code>buf</code> giữ byte vừa đọc để chương trình dùng sau đó. <strong>Byte</strong> là đơn vị 8 bit trên môi trường Linux của lab; ký tự ASCII như <code>A</code> dùng một byte, chữ tiếng Việt mã hóa UTF-8 thường dùng nhiều byte. Số byte đọc không phải số ký tự nhìn thấy.</p>
+<p>Đường đi vật lý còn phụ thuộc dữ liệu đã ở RAM hay phải lấy từ thiết bị; syscall <code>read</code> không tự chứng minh có một lần đọc ổ đĩa. Cách tự kiểm chứng trong bài là <code>strace</code>: công cụ ghi lại các syscall mà process thực hiện. Nó thấy ranh giới ứng dụng–kernel, không thấy mọi hàm C hay mọi lệnh CPU. Xem <a href="https://strace.io/">dự án strace</a> và <a href="https://man7.org/linux/man-pages/man1/strace.1.html">manual strace</a>.</p>
+<h2>2. Gõ một lệnh thì chuyện gì diễn ra trước <code>main</code>?</h2>
+<p><strong>Shell — trình thông dịch lệnh</strong>, ví dụ Bash, đọc <code>./read-one sample.txt</code>, tách tên chương trình và đối số rồi tổ chức việc chạy. <code>./</code> nghĩa là thư mục hiện tại, tránh phụ thuộc danh sách thư mục tìm lệnh. <strong>Executable — file chương trình có thể chạy</strong> chứa mã máy hoặc là script có trình thông dịch phù hợp. Có file chưa đủ: cần <strong>quyền thực thi — cho phép yêu cầu chạy file như chương trình</strong> và định dạng mà hệ thống hiểu. Xem <code>ls -l ./read-one</code>: ký tự <code>x</code> trong nhóm quyền biểu thị quyền thực thi cho nhóm người dùng tương ứng; còn cần quyền đi qua các thư mục trên đường dẫn.</p>
+<p>Trường hợp thông thường, shell tạo process con rồi con nạp chương trình cần chạy; shell có thể chọn cơ chế khác tùy lệnh và tối ưu. <strong><code>fork</code></strong> tạo process con; <strong><code>execve</code></strong> thay chương trình đang chạy trong một process bằng chương trình khác. <code>execve</code> thành công không quay về code cũ và không tạo PID mới. Tách hai việc này giúp hiểu vì sao một process con ban đầu thuộc shell có thể trở thành chương trình C. Xem <a href="https://man7.org/linux/man-pages/man2/fork.2.html">fork(2)</a> và <a href="https://man7.org/linux/man-pages/man2/execve.2.html">execve(2)</a>.</p>
+<p><strong>ELF</strong> là định dạng file chứa mã và thông tin cần nạp của nhiều chương trình Linux. <strong>Liên kết động</strong> nghĩa là executable dùng thêm thư viện dùng chung lúc chạy, thay vì chứa toàn bộ mã thư viện trong chính nó. <strong>Dynamic loader — bộ nạp liên kết động</strong> tìm, nạp và nối các thư viện đó với chương trình. <strong>Mapping — vùng ánh xạ bộ nhớ</strong> là quan hệ giữa một khoảng địa chỉ mà process nhìn thấy và dữ liệu/bộ nhớ phục vụ khoảng đó. <strong>Runtime — mã hỗ trợ lúc chạy</strong> thiết lập điều kiện ban đầu rồi gọi hàm <code>main</code> của bạn.</p>
+<pre><code class="language-text">Shell: nhận ./read-one sample.txt
+    |
+Process được chọn để chạy lệnh -&gt; execve(&quot;./read-one&quot;, ...)
+    |
+Kernel: kiểm tra executable, thiết lập bộ nhớ ban đầu
+    |
+Nếu ELF liên kết động: loader nạp thư viện cần thiết
+    |
+Runtime khởi tạo -&gt; main(argc, argv)
+    |
+main đọc/in dữ liệu -&gt; kết thúc -&gt; shell nhận trạng thái
+</code></pre>
+<p>Các bước đọc từ trên xuống biểu diễn thứ tự khái niệm; không phải cam kết syscall giống nhau trên mọi shell. Trong <code>main</code>, <code>argc</code> là số đối số, <code>argv</code> là mảng chuỗi đối số; với lệnh trên, <code>argv[1]</code> là <code>sample.txt</code>. Bộ nạp động có thể mở thư viện, đọc thông tin cấu hình và tạo mapping trước <code>main</code>. Bởi vậy trace nhiều dòng không chứng minh code đọc file của bạn đã chạy nhiều lần. Bản liên kết tĩnh, libc khác hoặc kiến trúc CPU khác có trace khác. Xem <a href="https://man7.org/linux/man-pages/man8/ld.so.8.html">ld.so(8)</a>.</p>
+<p>Tự kiểm tra bằng <code>file ./read-one</code>; nếu có <code>readelf</code>, chạy <code>readelf -l ./read-one</code> và tìm phần <code>INTERP</code> cùng đường dẫn interpreter. <code>file</code> nhận dạng định dạng, không chứng minh chương trình chạy thành công. <strong>Metadata — thông tin mô tả</strong> của ELF cho biết cách file được tổ chức/nạp, khác với việc thực thi mã trong file; <code>readelf</code> đọc thông tin ấy, không chạy executable.</p>
+<h2>3. Vì sao mở bằng tên nhưng đọc bằng một số nguyên?</h2>
+<p><strong>Đường dẫn</strong> như <code>./sample.txt</code> là cách tìm file từ một vị trí trong cây thư mục. <strong>Filesystem — hệ thống tệp</strong> là cách tổ chức tên, thư mục và dữ liệu để Linux có thể tìm và lưu chúng. Ví dụ file <code>sample.txt</code> có thể nằm trên ext4, nhưng API đọc file không yêu cầu bạn tự biết vị trí sector trên ổ đĩa.</p>
+<p><strong>File descriptor — số mô tả tệp</strong>, viết <strong>FD</strong>, là số nguyên làm chỉ mục trong bảng tài nguyên mở của process. Sau <code>open</code> thành công, chương trình giữ FD để thao tác, thay vì tìm lại đường dẫn cho từng lần đọc. Các FD thường có sẵn là <code>0</code> cho <strong>stdin — đầu vào chuẩn</strong>, <code>1</code> cho <strong>stdout — đầu ra chuẩn</strong>, <code>2</code> cho <strong>stderr — đầu ra báo lỗi</strong>. Chúng có thể trỏ tới terminal, file hoặc đường ống; không luôn là bàn phím/màn hình.</p>
+<p><strong>Open file description — trạng thái một lần mở ở kernel</strong> giữ các thông tin như <strong>offset — vị trí byte sẽ đọc/ghi tiếp</strong>. Đừng nhầm trạng thái này với số FD trong process. Ví dụ minh họa:</p>
+<pre><code class="language-text">Process A: FD 3 ----+
+                   +--&gt; một trạng thái mở: offset = 15 --&gt; dữ liệu file
+Process A: FD 4 ----+
+
+Một open độc lập: FD 5 --&gt; trạng thái mở khác: offset = 0 --&gt; cùng file
+</code></pre>
+<p>Hai mũi tên cùng đến một trạng thái nghĩa là chia sẻ offset. <code>dup</code> là thao tác nhân bản FD; FD sau <code>dup</code>, hoặc FD được thừa kế qua <code>fork</code>, có thể tham chiếu cùng trạng thái mở. Hai lần <code>open</code> độc lập thông thường có offset riêng. Số <code>3</code>, <code>4</code>, <code>5</code> chỉ minh họa, không bảo đảm trên máy thật. Xem <a href="https://man7.org/linux/man-pages/man2/open.2.html">open(2)</a>.</p>
+<p>Nếu đổi tên file sau khi đã mở, FD vẫn tham chiếu đối tượng mở. <strong><code>unlink</code> — bỏ một tên file khỏi thư mục</strong> cũng không tự làm một FD đang mở mất hiệu lực; dữ liệu còn được giữ khi còn tham chiếu thích hợp. Bài lab phụ sẽ kiểm chứng điều này. <code>close(fd)</code> giải phóng FD của process; kernel thu hồi trạng thái bên dưới khi không còn ai tham chiếu. Số FD được tái sử dụng nên lưu một số cũ rồi dùng sau <code>close</code> có thể thao tác nhầm tài nguyên mới.</p>
+<h2>4. Trả về <code>-1</code>, <code>0</code>, hoặc <code>15</code> thì hiểu thế nào?</h2>
+<p><strong>Return value — giá trị trả về</strong> của hàm là kênh báo kết quả trước tiên. Với các API dùng trong lab, lỗi thường là <code>-1</code>. <strong><code>errno</code> — mã nguyên nhân lỗi</strong> là nơi libc cung cấp chi tiết cho luồng thực thi hiện tại khi API quy định có đặt nó. Đọc <code>errno</code> chỉ sau khi đã xác nhận thất bại; thành công không bắt buộc xóa mã lỗi cũ. <code>perror(&quot;open&quot;)</code> in nhãn <code>open</code> kèm thông điệp theo <code>errno</code>; thông điệp có thể đổi theo ngôn ngữ môi trường.</p>
+<p>Ví dụ mở <code>no-such-file</code> có thể trả <code>-1</code>, mã <strong><code>ENOENT</code></strong> nghĩa là không tìm thấy file hoặc thành phần đường dẫn cần thiết. <strong><code>EACCES</code></strong> là truy cập bị từ chối: có thể thiếu quyền đọc file hoặc quyền đi qua một thư mục trên đường dẫn. <strong>Permission — quyền truy cập</strong> là quy tắc ai được đọc, ghi, thực thi hoặc đi qua thư mục; xem <code>ls -l sample.txt</code> và dùng <code>namei -l ./sample.txt</code> nếu công cụ có sẵn để xem từng thành phần. Không dùng <code>sudo</code> như cách sửa mặc định cho cả hai lỗi: tên sai không được sửa bằng quyền cao hơn. Xem <a href="https://man7.org/linux/man-pages/man3/errno.3.html">errno(3)</a>.</p>
+<p>Với một file thông thường, cách đọc kết quả <code>read(fd, buf, 128)</code> là:</p>
+<table>
+<thead>
+<tr>
+<th>Kết quả</th>
+<th>Ý nghĩa</th>
+<th>Việc chương trình cần làm</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>15</code></td>
+<td>Đã đưa 15 byte vào buffer</td>
+<td>Chỉ dùng 15 byte đó, không toàn bộ mảng 128 byte</td>
+</tr>
+<tr>
+<td><code>0</code></td>
+<td>Đã đến cuối file, gọi là EOF</td>
+<td>Dừng vòng lặp đọc file</td>
+</tr>
+<tr>
+<td><code>-1</code></td>
+<td>Thất bại</td>
+<td>Đọc <code>errno</code>, quyết định báo lỗi hoặc thử lại</td>
+</tr>
+</tbody>
+</table>
+<p><strong>EOF — end of file</strong> là tình trạng không còn dữ liệu để đọc từ vị trí hiện tại, không phải một byte đặc biệt nằm trong file. Bảng giả định yêu cầu đọc có kích thước khác 0. Kết quả <code>0</code> của yêu cầu đọc 0 byte không chứng minh EOF. Với thiết bị hoặc giao tiếp mạng, cần xem quy tắc riêng của đối tượng đó. Xem <a href="https://man7.org/linux/man-pages/man2/read.2.html">read(2)</a>.</p>
+<h3>Vì sao chưa đọc/ghi đủ mà hàm vẫn thành công?</h3>
+<p><strong>I/O — nhập/xuất dữ liệu</strong> là việc nhận dữ liệu vào hoặc đưa dữ liệu ra ngoài chương trình. <code>read</code> và <code>write</code> trả số byte thực tế đã xử lý; số này có thể ít hơn số yêu cầu. Nếu yêu cầu ghi 100 byte nhưng trả <code>40</code>, lần sau phải ghi từ byte thứ 40, còn 60 byte; ghi lại từ đầu sẽ lặp dữ liệu.</p>
+<p><strong>Signal — tín hiệu</strong> là thông báo bất đồng bộ gửi đến process/luồng, chẳng hạn báo cần dừng. Một thao tác đang chờ có thể bị ngắt và báo <strong><code>EINTR</code></strong>. Với lab này, nếu chưa xử lý byte nào và API trả <code>-1/EINTR</code>, thử lại thao tác là phù hợp. Nếu đã trả số byte dương, phải giữ tiến độ đó. Không phải mọi syscall đều có thể thử lại theo cùng quy tắc; đặc biệt không tự lặp <code>close</code> trên Linux, vì FD có thể đã được giải phóng dù có lỗi. Xem <a href="https://man7.org/linux/man-pages/man2/write.2.html">write(2)</a> và <a href="https://man7.org/linux/man-pages/man2/close.2.html">close(2)</a>.</p>
+<p>Một <code>write</code> thành công không luôn bảo đảm dữ liệu đã bền vững trên thiết bị lưu trữ. Bài này kiểm tra luồng byte và kết quả syscall; tính bền vững của lưu trữ là câu hỏi khác.</p>
+<h2>5. Nếu dùng <code>printf</code> hoặc <code>mmap</code>, trace có giống thế không?</h2>
+<p><code>printf</code> là hàm định dạng của thư viện: nó biến số/chuỗi thành văn bản rồi thường giữ trong buffer trước khi ghi. Nhiều lần <code>printf</code> có thể dẫn đến ít lần <code>write</code>, hoặc dữ liệu chỉ xuất hiện khi buffer được đẩy ra. Không thấy một <code>write</code> cho từng <code>printf</code> không có nghĩa chương trình chưa chạy hàm đó. Lab dùng <code>write</code> trực tiếp để việc đối chiếu byte dễ hơn.</p>
+<p><strong><code>mmap</code> — ánh xạ bộ nhớ</strong> tạo vùng địa chỉ để chương trình truy cập bằng thao tác đọc/ghi bộ nhớ. Ví dụ file được ánh xạ rồi truy cập <code>area[0]</code>: lần truy cập có thể gây <strong>page fault — sự kiện CPU cần kernel xử lý ánh xạ một trang bộ nhớ</strong>, thay vì chương trình gọi <code>read</code> tại mỗi byte. Trang là khối quản lý bộ nhớ, sẽ học đầy đủ ở bài 17. Vì vậy trace syscall không phải bản ghi mọi lần đọc dữ liệu: nó có thể chỉ thấy <code>mmap</code> ban đầu, không thấy các page fault như một syscall riêng. Xem <a href="https://man7.org/linux/man-pages/man2/mmap.2.html">mmap(2)</a>.</p>
+<h2>6. Lab chính: đọc một khối và đối chiếu trace</h2>
+<h3>6.1. Chuẩn bị một nơi thử riêng</h3>
+<p>Mở terminal thường, không dùng <code>sudo</code>:</p>
+<pre><code class="language-bash">command -v gcc
+command -v strace
+mkdir -p ~/linux-lab/syscalls
+cd ~/linux-lab/syscalls
+</code></pre>
+<p><code>command -v</code> tìm công cụ trong <strong>PATH — danh sách thư mục shell tìm lệnh</strong>. Có đường dẫn không chứng minh tracing được cho phép; container hoặc chính sách bảo vệ có thể chặn. Nếu thiếu công cụ, cài bằng hướng dẫn của distro đang dùng trước khi tiếp tục. <code>mkdir -p</code> tạo thư mục nếu chưa có. Dùng tên file dưới đây chỉ khi chưa chứa bài làm cần giữ.</p>
+<p>Lưu mã sau thành <code>read-one.c</code> bằng trình soạn thảo:</p>
+<pre><code class="language-c">#include &lt;errno.h&gt;
+#include &lt;fcntl.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;unistd.h&gt;
+
+int main(int argc, char **argv) {
+    if (argc != 2) {
+        fprintf(stderr, &quot;Usage: %s FILE\n&quot;, argv[0]);
+        return 2;
+    }
+    int fd = open(argv[1], O_RDONLY);
+    if (fd == -1) { perror(&quot;open&quot;); return 1; }
+
+    char buf[128];
+    ssize_t n;
+    do { n = read(fd, buf, sizeof buf); }
+    while (n == -1 &amp;&amp; errno == EINTR);
+    if (n == -1) { perror(&quot;read&quot;); close(fd); return 1; }
+
+    ssize_t done = 0;
+    while (done &lt; n) {
+        ssize_t w = write(STDOUT_FILENO, buf + done, (size_t)(n - done));
+        if (w == -1 &amp;&amp; errno == EINTR) continue;
+        if (w == -1) { perror(&quot;write&quot;); close(fd); return 1; }
+        if (w == 0) {
+            fprintf(stderr, &quot;write: no progress\n&quot;);
+            close(fd);
+            return 1;
+        }
+        done += w;
+    }
+    if (close(fd) == -1) { perror(&quot;close&quot;); return 1; }
+    return 0;
+}
+</code></pre>
+<p><code>O_RDONLY</code> yêu cầu chỉ đọc. <code>ssize_t</code> là kiểu số nguyên có dấu phù hợp kết quả byte của <code>read</code>/<code>write</code>, chứa được cả số byte và <code>-1</code>. <code>size_t</code> là kiểu không dấu dùng cho kích thước. <code>STDOUT_FILENO</code> là tên hằng số của FD <code>1</code>. <code>buf + done</code> trỏ đến phần chưa ghi; <code>(n - done)</code> là số byte còn lại. Nhánh <code>w == 0</code> tránh lặp vô hạn nếu không tiến triển, không dùng <code>perror</code> vì chưa có mã lỗi mới được bảo đảm.</p>
+<p>Chương trình chỉ đọc <strong>tối đa một khối 128 byte</strong>. Vòng lặp ghi bảo đảm cố đưa hết khối đã đọc ra stdout; nó chưa biến chương trình thành bản thay thế <code>cat</code>, vì không lặp <code>read</code> đến EOF. Những nhánh xử lý <code>EINTR</code> và ghi ngắn là logic phòng trường hợp API cho phép; lab nhỏ không bảo đảm kích hoạt chúng.</p>
+<h3>6.2. Biên dịch và theo dõi lần thành công</h3>
+<pre><code class="language-bash">gcc -Wall -Wextra -O0 -g read-one.c -o read-one
+printf 'syscall example\n' &gt; sample.txt
+strace -o trace.log -e trace=execve,openat,open,read,write,close ./read-one sample.txt
+printf 'exit status: %s\n' &quot;$?&quot;
+cat trace.log
+</code></pre>
+<p>GCC biên dịch C thành executable; <code>-Wall -Wextra</code> bật nhóm cảnh báo, <code>-O0</code> tắt tối ưu thông thường, <code>-g</code> giữ thông tin hỗ trợ gỡ lỗi. Chỉ chạy bước sau khi biên dịch thành công. <code>&gt;</code> ghi đè file <code>sample.txt</code>. <code>strace -o</code> lưu trace riêng để dữ liệu chương trình vẫn in ra terminal. <code>-e trace=...</code> giới hạn syscall cần xem. <code>$?</code> là trạng thái lệnh vừa kết thúc: cần xem ngay, trước khi lệnh khác thay đổi nó.</p>
+<p>Ví dụ <strong>minh họa</strong>, đã lược dòng khởi động, FD thực tế có thể khác:</p>
+<pre><code class="language-text">openat(AT_FDCWD, &quot;sample.txt&quot;, O_RDONLY) = 3
+read(3, &quot;syscall example\n&quot;, 128) = 16
+write(1, &quot;syscall example\n&quot;, 16) = 16
+close(3) = 0
++++ exited with 0 +++
+</code></pre>
+<p><code>AT_FDCWD</code> nghĩa là đường dẫn tương đối tính từ thư mục hiện tại. Dòng đầu tìm <code>sample.txt</code> và trả FD <code>3</code>; dòng thứ hai dùng đúng FD đó; <code>128</code> là yêu cầu còn <code>16</code> là số byte thật; dòng thứ ba ghi ra FD <code>1</code>. <code>\n</code> trong trace là biểu diễn ký tự xuống dòng, không phải hai byte dấu gạch chéo và chữ n của dữ liệu gốc. <code>close</code> trả <code>0</code> nghĩa là thành công theo quy ước của nó, không phải EOF.</p>
+<p>Với đúng dữ liệu ASCII <code>syscall example</code> kèm xuống dòng, tổng là 16 byte: 15 byte trước xuống dòng và 1 byte xuống dòng. Không nhầm số ký tự hiển thị với số byte có trong file.</p>
+<p>Nếu source gọi <code>open</code> nhưng trace thấy <code>openat</code>, đó là cách libc triển khai API trên môi trường này, không phải lỗi. Trace khác có thể dùng <code>open</code>; tên syscall phụ thuộc libc/kiến trúc. Tìm dòng có chính <code>sample.txt</code>, không nhầm các lần đọc thư viện lúc khởi động.</p>
+<h3>6.3. So sánh file thiếu, file rỗng và file dài</h3>
+<pre><code class="language-bash">strace -o missing.log -e trace=openat,open,read,write,close ./read-one no-such-file
+printf 'exit status: %s\n' &quot;$?&quot;
+cat missing.log
+: &gt; empty.txt
+./read-one empty.txt &gt; empty.out
+wc -c empty.out
+python3 -c 'print(&quot;A&quot; * 200, end=&quot;&quot;)' &gt; long.txt
+./read-one long.txt &gt; long.out
+wc -c long.txt long.out
+</code></pre>
+<p><code>no-such-file</code> phải thực sự chưa tồn tại trong thư mục. Kỳ vọng <code>open... = -1 ENOENT</code>, không có lần đọc thành công từ file đó, lỗi in ra stderr và trạng thái chương trình <code>1</code>. Trace của việc nạp thư viện vẫn có thể có <code>read</code> khác.</p>
+<p><code>:</code> là lệnh shell không làm gì; đi với <code>&gt;</code> tạo/truncate file rỗng. <code>wc -c</code> đếm byte; <code>empty.out</code> kỳ vọng <code>0</code>, <code>long.txt</code> là <code>200</code>, <code>long.out</code> là <code>128</code> trên regular file trong lab thông thường. Chỉ số này xác nhận giới hạn một khối, không xác nhận chương trình sao chép toàn bộ file. Python chỉ tạo dữ liệu, không tham gia đọc file của executable C.</p>
+<p>Muốn quan sát <code>EACCES</code>, có thể tạo file lab riêng rồi bỏ quyền đọc bằng <code>chmod</code>, nhưng tài khoản root hoặc quyền bổ sung có thể vẫn đọc được. Vì vậy bài không dùng thử nghiệm này làm tiêu chí bắt buộc. Phân biệt lỗi dựa vào mã trả về và cấu trúc đường dẫn thực tế.</p>
+<h2>7. Lab phụ: tên biến mất nhưng FD còn đọc được</h2>
+<p>Cần Python 3. Đoạn này tạo file tạm riêng và xóa đúng file đó; không đụng file cá nhân:</p>
+<pre><code class="language-bash">python3 - &lt;&lt;'PY'
+import os
+import tempfile
+
+fd, path = tempfile.mkstemp(prefix=&quot;linux-fd-lab-&quot;)
+try:
+    os.write(fd, b&quot;FD still works\n&quot;)
+    os.lseek(fd, 0, os.SEEK_SET)
+    os.unlink(path)
+    print(&quot;Ten con ton tai:&quot;, os.path.exists(path))
+    print(&quot;Du lieu qua FD:&quot;, os.read(fd, 100).decode(), end=&quot;&quot;)
+finally:
+    os.close(fd)
+    if os.path.exists(path):
+        os.unlink(path)
+PY
+</code></pre>
+<p><code>mkstemp</code> tạo tên file và trả FD đã mở. <code>lseek</code> đặt offset về đầu, vì lần ghi trước đã đưa nó ra cuối. <code>unlink</code> bỏ tên; kỳ vọng <code>Ten con ton tai: False</code> nhưng vẫn đọc <code>FD still works</code>. Nếu bỏ <code>lseek</code>, bạn thường đọc được chuỗi rỗng vì đã ở EOF, không phải vì <code>unlink</code> làm FD hỏng. Kết thúc <code>finally</code> đóng FD để tài nguyên tạm được thu hồi. Đây là mô hình trên filesystem Linux thông thường, không phải thử nghiệm về mọi filesystem từ xa hoặc chương trình giữ file log.</p>
+<h2>8. Lỗi thường gặp khi diễn giải trace</h2>
+<ul>
+<li><strong>Có nhiều <code>read</code> nên cho rằng code đọc nhiều file:</strong> đối chiếu FD với lần <code>open</code> và đường dẫn trước đó; bộ nạp thư viện cũng đọc dữ liệu.</li>
+<li><strong>Dùng <code>errno</code> sau thành công:</strong> mã có thể còn từ lỗi trước. Kiểm tra giá trị trả về theo manual của từng hàm rồi mới đọc mã lỗi.</li>
+<li><strong>Đọc 128 byte rồi in cả 128 dù chỉ nhận 15:</strong> phần còn lại chưa có dữ liệu hợp lệ, có thể làm lộ nội dung bộ nhớ. Chỉ dùng <code>n</code> byte; dữ liệu <code>read</code> không tự có ký tự kết thúc chuỗi <code>\0</code>.</li>
+<li><strong>Thử lại mọi lỗi hoặc ghi lại từ đầu:</strong> chỉ thử lại khi quy tắc API cho phép; khi ghi ngắn phải tăng offset trong buffer.</li>
+<li><strong>Trace không có process con:</strong> <code>strace -f</code> theo cả process/luồng được tạo thêm. <strong>Attach — gắn công cụ vào process đang chạy</strong> bằng <code>strace -p PID</code> có thể bị quyền hoặc <strong>ptrace policy — chính sách cho phép theo dõi process</strong> chặn. Ưu tiên khởi chạy chính chương trình lab dưới <code>strace</code>.</li>
+<li><strong>Syscall mất nhiều thời gian nên kết luận kernel dùng nhiều CPU:</strong> thời gian chờ có thể do dữ liệu chưa đến hoặc process chưa được cấp CPU. <strong>Deschedule — tạm ngừng được chạy trên CPU</strong> là trạng thái scheduler chọn công việc khác; thời gian trôi qua khác thời gian CPU thực thi.</li>
+<li><strong>Trace là toàn bộ hành vi chương trình:</strong> thao tác trong user space, buffer thư viện và page fault không hiện thành từng syscall. Tracing cũng làm thay đổi thời gian chạy, nên không dùng nó làm phép đo hiệu năng không có điều kiện.</li>
+</ul>
+<p>Trace có thể chứa đường dẫn, dữ liệu đọc/ghi hoặc thông tin nhạy cảm. Trong bài chỉ trace file lab; trước khi chia sẻ trace thật, đọc lại phần dữ liệu và giới hạn nội dung ghi bằng tùy chọn của công cụ.</p>
+<h2>9. Tự kiểm tra: giải thích bằng bằng chứng</h2>
+<ol>
+<li>Trace có <code>openat(..., &quot;sample.txt&quot;, ...) = 4</code> và <code>read(4, ..., 128) = 16</code>. Bạn được kết luận gì? <strong>Đối chiếu:</strong> đã mở file thành công và đọc 16 byte từ FD đó; chưa được kết luận đọc ổ đĩa vật lý hay đọc hết một file bất kỳ.</li>
+<li><code>errno</code> đang là <code>ENOENT</code>, nhưng <code>read</code> trả <code>15</code>. Có báo lỗi không? <strong>Đối chiếu:</strong> không; kết quả là 15 byte thành công, <code>errno</code> không phải kênh lỗi độc lập.</li>
+<li><code>write</code> trả <code>40</code> khi yêu cầu <code>100</code>. Lần tiếp theo cần tham số nào? <strong>Đối chiếu:</strong> buffer tiến thêm 40 byte, độ dài còn 60; chỉ tính lại nếu chưa có thay đổi khác.</li>
+<li>Thêm vòng lặp <code>read</code> đến EOF để biến lab thành chương trình sao chép. <strong>Đạt khi:</strong> mỗi khối có vòng lặp ghi riêng, xử lý <code>-1/EINTR</code>, dừng khi <code>read</code> trả <code>0</code>, báo lỗi khác và đóng FD; thử file rỗng, 200 byte và file nhiều khối, so sánh bằng <code>cmp</code>.</li>
+<li>Xóa tên sau khi mở rồi đọc bằng FD có được không? <strong>Đối chiếu:</strong> với file lab thông thường có; giải thích thêm offset và thời điểm đóng tham chiếu cuối.</li>
+<li>Tại sao trace trước <code>main</code> có <code>mmap</code> và mở thư viện? <strong>Đối chiếu:</strong> liên kết động cần bộ nạp và runtime; source không liệt kê toàn bộ hoạt động khởi động.</li>
+</ol>
+<p><strong>Ghi nhớ:</strong> code gọi API; libc có thể chuyển API thành syscall; kernel xử lý tài nguyên và trả kết quả; FD tham chiếu trạng thái mở, không phải tên file; số byte thực tế quyết định tiến độ. Trace là bằng chứng ở ranh giới syscall. Bài 17 mở rộng phần bộ nhớ: vì sao có vùng địa chỉ nhưng chưa có toàn bộ RAM, và vì sao chạm bộ nhớ có thể gây page fault.</p>
+<h2>Nguồn và cách tra cứu tiếp</h2>
+<p>Các liên kết đặt cạnh nội dung ở trên là tài liệu dự án hoặc Linux man-pages, đã đối chiếu khi biên soạn. Trên máy, số mục manual giúp phân biệt lớp: <code>man 2 read</code> cho giao diện syscall, <code>man 3 errno</code> cho quy ước thư viện, <code>man 1 strace</code> cho công cụ. Dùng thêm <code>man 2 open</code>, <code>man 2 write</code>, <code>man 2 close</code>, <code>man 2 mmap</code>, <code>man 2 execve</code>, <code>man 8 ld.so</code>. Tên syscall và chính sách tracing phải đối chiếu theo libc, kernel, CPU và môi trường thật của bạn.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../01-compilation-execution/README.html">← 03.01</a> · <a href="../03-process-management/README.html">03.03 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

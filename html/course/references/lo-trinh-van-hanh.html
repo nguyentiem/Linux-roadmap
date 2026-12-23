@@ -1,0 +1,788 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Giáo trình Linux: Cơ bản</title><link rel="stylesheet" href="../../assets/course.css">
+</head><body><nav><a href="../../index.html">Trang chính</a> <a href="../ROADMAP.html">59 bài học</a> <a href="../GLOSSARY.html">Thuật ngữ</a> <a href="../DOI-CHIEU.html">Mã cũ</a> <a href="../../interactive.html">Bản tương tác cũ</a></nav><main><h1>Giáo trình Linux: Cơ bản</h1>
+<p><a href="../DOI-CHIEU.html">Đối chiếu hai lộ trình và cách sửa sơ đồ draw.io</a></p>
+<p>Giáo trình gồm <strong>40 bài, chia thành 8 chặng</strong>, theo trình tự:</p>
+<p><strong>Kiến trúc → sử dụng hệ thống → quản trị → cơ chế kernel → mạng và lưu trữ → bảo mật → hiệu năng → thiết kế và xử lý sự cố.</strong></p>
+<p>Định hướng chính là <strong>Linux System Engineer/SRE</strong>, đồng thời xây dựng nền tảng để đi tiếp sang embedded Linux hoặc kernel development.
+Mỗi bài có <strong>file Markdown riêng</strong> với giải thích cơ chế, ví dụ, lab, kết quả cần kiểm chứng, lỗi thường gặp và câu hỏi tự kiểm tra. Một bài chuyên sâu có thể cần nhiều buổi.</p>
+<p><strong>Môi trường thực hành mặc định:</strong> VM Debian/Ubuntu, Bash, systemd; các nhánh phụ thuộc distro hoặc kernel được ghi trong từng bài. Lệnh có <code>sudo</code> chỉ chạy trong VM lab đã chuẩn bị. Các placeholder như <code>PID</code>, <code>DEVICE</code>, <code>IP_SERVER</code> phải được thay bằng giá trị đã xác minh.</p>
+<p>Các đoạn mã là hướng dẫn thực hành cho người học; lab yêu cầu quyền quản trị, nhiều VM hoặc build kernel cần được kiểm chứng trên môi trường tương ứng, không được hiểu là đã chạy sẵn trên máy của bạn.</p>
+<h2>Mục lục</h2>
+<ul>
+<li><a href="#bai-chi-tiet">Danh sách 40 bài chi tiết</a></li>
+<li><a href="#cach-hoc">Cách sử dụng giáo trình</a></li>
+<li><a href="#chang-1">Chặng 1 — Kiến trúc và môi trường</a></li>
+<li><a href="#chang-2">Chặng 2 — Sử dụng Linux và quản lý dữ liệu</a></li>
+<li><a href="#chang-3">Chặng 3 — Quản trị, boot và cứu hộ</a></li>
+<li><a href="#chang-4">Chặng 4 — Kernel, bộ nhớ và lập lịch</a></li>
+<li><a href="#chang-5">Chặng 5 — Lưu trữ, thiết bị và mạng</a></li>
+<li><a href="#chang-6">Chặng 6 — Bảo mật và vận hành tin cậy</a></li>
+<li><a href="#chang-7">Chặng 7 — Hiệu năng và cơ chế nâng cao</a></li>
+<li><a href="#chang-8">Chặng 8 — Năng lực senior và chuyên môn hóa</a></li>
+<li><a href="#danh-gia">Các mốc đánh giá</a></li>
+<li><a href="#tai-lieu">Tài liệu tham khảo</a></li>
+</ul>
+<p><a id="bai-chi-tiet"></a></p>
+<h2>Danh sách 40 bài chi tiết</h2>
+<table>
+<thead>
+<tr>
+<th>Bài</th>
+<th>Nội dung</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>01</td>
+<td><a href="../01-computer-os-fundamentals/01-nen-tang-may-tinh/README.html">Nền tảng máy tính và hệ điều hành</a></td>
+</tr>
+<tr>
+<td>02</td>
+<td><a href="../01-computer-os-fundamentals/04-linux-va-distro/README.html">Linux, GNU/Linux và bản phân phối</a></td>
+</tr>
+<tr>
+<td>03</td>
+<td><a href="../01-computer-os-fundamentals/03-kien-truc-linux/README.html">Kiến trúc Linux và vai trò các thành phần</a></td>
+</tr>
+<tr>
+<td>04</td>
+<td><a href="../01-computer-os-fundamentals/02-linux-va-rtos/README.html">Linux và RTOS: đúng kết quả, đúng thời điểm</a></td>
+</tr>
+<tr>
+<td>05</td>
+<td><a href="../02-linux-fundamentals/01-cai-dat-va-lab/README.html">Yêu cầu phần cứng, cài đặt và môi trường lab</a></td>
+</tr>
+<tr>
+<td>06</td>
+<td><a href="../02-linux-fundamentals/03-terminal-va-shell/README.html">Terminal, shell và cách tự tra cứu</a></td>
+</tr>
+<tr>
+<td>07</td>
+<td><a href="../02-linux-fundamentals/04-thu-muc-va-file/README.html">Cây thư mục và các loại file</a></td>
+</tr>
+<tr>
+<td>08</td>
+<td><a href="../02-linux-fundamentals/05-file-va-luong-du-lieu/README.html">Thao tác file, pipe và redirect</a></td>
+</tr>
+<tr>
+<td>09</td>
+<td><a href="../02-linux-fundamentals/06-xu-ly-van-ban/README.html">Tìm kiếm, regex và xử lý văn bản</a></td>
+</tr>
+<tr>
+<td>10</td>
+<td><a href="../02-linux-fundamentals/07-user-va-phan-quyen/README.html">User, group và quyền truy cập</a></td>
+</tr>
+<tr>
+<td>11</td>
+<td><a href="../02-linux-fundamentals/08-package-va-thu-vien/README.html">Package, repository và thư viện</a></td>
+</tr>
+<tr>
+<td>12</td>
+<td><a href="../02-linux-fundamentals/10-process-thread-signal/README.html">Tiến trình, thread và signal</a></td>
+</tr>
+<tr>
+<td>13</td>
+<td><a href="../02-linux-fundamentals/09-shell-scripting/README.html">Shell scripting có kiểm soát lỗi</a></td>
+</tr>
+<tr>
+<td>14</td>
+<td><a href="../02-linux-fundamentals/11-boot-va-shutdown/README.html">Toàn bộ quá trình boot và shutdown</a></td>
+</tr>
+<tr>
+<td>15</td>
+<td><a href="../02-linux-fundamentals/12-systemd-va-cuu-ho/README.html">systemd, log và cứu hộ dịch vụ</a></td>
+</tr>
+<tr>
+<td>16</td>
+<td><a href="../03-system-programming/02-system-call/README.html">System call và vòng đời chương trình</a></td>
+</tr>
+<tr>
+<td>17</td>
+<td><a href="../04-kernel-internals/02-quan-ly-bo-nho/README.html">Quản lý bộ nhớ và page fault</a></td>
+</tr>
+<tr>
+<td>18</td>
+<td><a href="../04-kernel-internals/03-ly-thuyet-lap-lich/README.html">Thuật toán lập lịch CPU</a></td>
+</tr>
+<tr>
+<td>19</td>
+<td><a href="../04-kernel-internals/04-scheduler-linux/README.html">Scheduler thực tế trong Linux</a></td>
+</tr>
+<tr>
+<td>20</td>
+<td><a href="../04-kernel-internals/05-real-time-linux/README.html">Real-time scheduling và PREEMPT_RT</a></td>
+</tr>
+<tr>
+<td>21</td>
+<td><a href="../08-system-administration/01-storage-filesystem/README.html">Storage stack và filesystem</a></td>
+</tr>
+<tr>
+<td>22</td>
+<td><a href="../08-system-administration/02-lvm-raid-backup/README.html">LVM, RAID, mã hóa và bảo vệ dữ liệu</a></td>
+</tr>
+<tr>
+<td>23</td>
+<td><a href="../04-kernel-internals/08-driver-va-io/README.html">Driver, module và đường đi I/O</a></td>
+</tr>
+<tr>
+<td>24</td>
+<td><a href="../07-linux-networking/01-mang-linux/README.html">Nền tảng mạng Linux</a></td>
+</tr>
+<tr>
+<td>25</td>
+<td><a href="../07-linux-networking/03-service-firewall/README.html">Dịch vụ mạng, reverse proxy và firewall</a></td>
+</tr>
+<tr>
+<td>26</td>
+<td><a href="../08-system-administration/03-xac-thuc-va-mac/README.html">Xác thực, capabilities và MAC</a></td>
+</tr>
+<tr>
+<td>27</td>
+<td><a href="../08-system-administration/05-hardening-va-ban-va/README.html">Hardening và quản lý bản vá</a></td>
+</tr>
+<tr>
+<td>28</td>
+<td><a href="../08-system-administration/06-ansible/README.html">Tự động hóa cấu hình với Ansible</a></td>
+</tr>
+<tr>
+<td>29</td>
+<td><a href="../08-system-administration/07-observability/README.html">Quan sát và vận hành dịch vụ</a></td>
+</tr>
+<tr>
+<td>30</td>
+<td><a href="../08-system-administration/08-backup-recovery/README.html">Backup, recovery và quản lý thay đổi</a></td>
+</tr>
+<tr>
+<td>31</td>
+<td><a href="../05-debugging-performance/01-phuong-phap-hieu-nang/README.html">Phương pháp tìm bottleneck</a></td>
+</tr>
+<tr>
+<td>32</td>
+<td><a href="../05-debugging-performance/03-cpu-memory-performance/README.html">Phân tích CPU và bộ nhớ chuyên sâu</a></td>
+</tr>
+<tr>
+<td>33</td>
+<td><a href="../05-debugging-performance/04-io-network-performance/README.html">Phân tích hiệu năng I/O và mạng</a></td>
+</tr>
+<tr>
+<td>34</td>
+<td><a href="../05-debugging-performance/05-debug-tracing-crash/README.html">Debugging, tracing và crash analysis</a></td>
+</tr>
+<tr>
+<td>35</td>
+<td><a href="../04-kernel-internals/07-dong-thoi-va-khoa/README.html">Đồng thời, khóa và xử lý bất đồng bộ</a></td>
+</tr>
+<tr>
+<td>36</td>
+<td><a href="../08-system-administration/09-container-cgroups/README.html">Container, namespace và cgroups v2</a></td>
+</tr>
+<tr>
+<td>37</td>
+<td><a href="../08-system-administration/10-virtualization/README.html">Virtualization và thiết kế tài nguyên</a></td>
+</tr>
+<tr>
+<td>38</td>
+<td><a href="../06-embedded-linux/01-build-kernel/README.html">Build kernel và Linux tối giản trong QEMU</a></td>
+</tr>
+<tr>
+<td>39</td>
+<td><a href="../10-case-studies/01-senior-troubleshooting/README.html">Thiết kế và xử lý sự cố ở mức senior</a></td>
+</tr>
+<tr>
+<td>40</td>
+<td><a href="../09-projects/02-do-an-tong-hop/README.html">Đồ án tổng hợp và bảo vệ quyết định kỹ thuật</a></td>
+</tr>
+</tbody>
+</table>
+<p><a id="cach-hoc"></a></p>
+<h2>Cách sử dụng giáo trình</h2>
+<p>Học theo thứ tự để kiến thức mới có nền tảng từ các bài trước. Các bài kernel chuyên sâu cần bổ sung C cơ bản: con trỏ, quản lý bộ nhớ, biên dịch, liên kết và chương trình đa luồng.</p>
+<p>Dùng <strong>một ứng dụng nhỏ xuyên suốt giáo trình</strong>: chạy bằng shell → quản lý bằng systemd → phục vụ qua mạng → chạy với user riêng → thêm backup và monitoring → giới hạn tài nguyên → chạy trong container → tạo tải và phân tích.</p>
+<p>Mỗi bài lưu lại bốn đầu ra:</p>
+<ol>
+<li>Sơ đồ hoặc lời giải thích cơ chế bằng ngôn ngữ của mình.</li>
+<li>Lệnh và cấu hình có thể tái tạo kết quả.</li>
+<li>Một lỗi chủ động tạo trong lab và cách tìm nguyên nhân.</li>
+<li>Bằng chứng kiểm tra sau khi sửa.</li>
+</ol>
+<p>Thực hành boot, phân vùng, filesystem, kernel và chính sách real-time trong VM có snapshot. Ghi lại distro, phiên bản kernel và cấu hình liên quan vì hành vi có thể khác giữa các hệ thống.</p>
+<p><a id="chang-1"></a></p>
+<h2>Chặng 1 — Hiểu Linux và chuẩn bị môi trường</h2>
+<p><strong>Mục tiêu:</strong> Hiểu hệ điều hành đứng ở đâu trong máy tính, vai trò từng thành phần và sự khác biệt với RTOS.</p>
+<h3>Bài 1. Nền tảng máy tính và hệ điều hành</h3>
+<p><a href="../01-computer-os-fundamentals/01-nen-tang-may-tinh/README.html">Đọc bài 01 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> CPU, core, hardware thread, register, cache, RAM, storage và bus; mã máy được thực thi ra sao; interrupt, timer, DMA; vai trò hệ điều hành trong quản lý và chia sẻ tài nguyên.</li>
+<li><strong>Thực hành:</strong> Xem cấu hình bằng <code>lscpu</code>, <code>free -h</code>, <code>lsblk</code>, <code>lspci</code>; vẽ sơ đồ CPU–RAM–thiết bị của máy đang dùng.</li>
+<li><strong>Lưu ý:</strong> Phân biệt core với thread, RAM với storage, latency với throughput. Đây là nền tảng cho lập lịch và hiệu năng.</li>
+</ul>
+<h3>Bài 2. Linux, GNU/Linux và bản phân phối</h3>
+<p><a href="../01-computer-os-fundamentals/04-linux-va-distro/README.html">Đọc bài 02 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Kernel, user space, distribution; distro đóng gói kernel, thư viện và công cụ như thế nào; package manager, repository, release và vòng đời hỗ trợ.</li>
+<li><strong>Thực hành:</strong> Đọc <code>/etc/os-release</code>, chạy <code>uname -r</code>; phân biệt phiên bản distro với kernel.</li>
+<li><strong>Lưu ý:</strong> Hai máy Linux có thể khác init system, network manager, package manager và cấu hình kernel. Không mặc định hướng dẫn áp dụng giống nhau.</li>
+</ul>
+<h3>Bài 3. Tổng quan kiến trúc và vai trò thành phần</h3>
+<p><a href="../01-computer-os-fundamentals/03-kien-truc-linux/README.html">Đọc bài 03 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Ranh giới user space/kernel space; system call; Linux là kernel nguyên khối có hỗ trợ module; đường đi từ ứng dụng đến phần cứng.</li>
+<li><strong>Thực hành:</strong> Giải thích khi chạy <code>cat file.txt</code>: shell tạo tiến trình, chương trình mở và đọc file, kernel xử lý, dữ liệu được ghi ra terminal.</li>
+<li><strong>Lưu ý:</strong> Thư viện có thể bọc system call, nhưng không phải mọi hàm thư viện đều gọi kernel.</li>
+</ul>
+<pre><code class="language-text">User space
+  Ứng dụng / shell / dịch vụ / giao diện đồ họa
+                   ↓
+         Thư viện và runtime
+                   ↓
+           System call interface
+─────────────────────────────────────────────
+Kernel space
+  Scheduler | Memory manager | VFS/filesystem
+  Network stack | IPC | Security | Drivers
+                   ↓
+          CPU / RAM / thiết bị
+</code></pre>
+<p>Sơ đồ trên là mô hình khái niệm; các subsystem trong kernel tương tác với nhau, không phải một chuỗi gọi tuyến tính duy nhất.</p>
+<table>
+<thead>
+<tr>
+<th>Thành phần</th>
+<th>Vai trò chính</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Firmware: BIOS/UEFI</td>
+<td>Khởi tạo nền tảng phần cứng và bắt đầu chuỗi boot</td>
+</tr>
+<tr>
+<td>Bootloader</td>
+<td>Chọn, nạp kernel, truyền tham số; có thể nạp initramfs</td>
+</tr>
+<tr>
+<td>Kernel</td>
+<td>Quản lý CPU, bộ nhớ, thiết bị, filesystem, mạng và bảo vệ</td>
+</tr>
+<tr>
+<td>Scheduler</td>
+<td>Chọn task nào chạy trên CPU nào, vào thời điểm nào</td>
+</tr>
+<tr>
+<td>Memory manager</td>
+<td>Quản lý bộ nhớ ảo, trang nhớ, cấp phát, reclaim và swap</td>
+</tr>
+<tr>
+<td>VFS và filesystem</td>
+<td>Cung cấp giao diện file thống nhất và tổ chức dữ liệu</td>
+</tr>
+<tr>
+<td>Driver</td>
+<td>Điều khiển thiết bị, kết nối chúng với subsystem của kernel</td>
+</tr>
+<tr>
+<td>Network stack</td>
+<td>Xử lý socket, giao thức, routing và gói tin</td>
+</tr>
+<tr>
+<td>IPC</td>
+<td>Cung cấp cơ chế giao tiếp và phối hợp giữa tiến trình</td>
+</tr>
+<tr>
+<td>System call interface</td>
+<td>Điểm vào được kiểm soát để user space yêu cầu kernel làm việc</td>
+</tr>
+<tr>
+<td>glibc, musl và thư viện khác</td>
+<td>Cung cấp API, thường bao gồm wrapper cho system call</td>
+</tr>
+<tr>
+<td>Init/PID 1</td>
+<td>Khởi tạo user space, quản lý dịch vụ, tham gia shutdown</td>
+</tr>
+<tr>
+<td>Daemon/service</td>
+<td>Cung cấp chức năng nền như SSH, logging, đồng bộ thời gian</td>
+</tr>
+<tr>
+<td>Shell và CLI utilities</td>
+<td>Điều khiển và tự động hóa bằng lệnh</td>
+</tr>
+<tr>
+<td>Display server/compositor, desktop</td>
+<td>Cung cấp giao diện đồ họa; không bắt buộc với server</td>
+</tr>
+<tr>
+<td>Package manager</td>
+<td>Cài đặt, cập nhật và quản lý dependency của phần mềm</td>
+</tr>
+</tbody>
+</table>
+<h3>Bài 4. Linux khác RTOS như thế nào?</h3>
+<p><a href="../01-computer-os-fundamentals/02-linux-va-rtos/README.html">Đọc bài 04 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> General-purpose OS; hard, firm, soft real-time; deadline, jitter, worst-case execution time; tính dự đoán được của thời gian đáp ứng.</li>
+<li><strong>Thực hành:</strong> So sánh web server, thiết bị phát âm thanh và bộ điều khiển động cơ; giải thích yêu cầu thời gian của từng hệ thống.</li>
+<li><strong>Lưu ý:</strong> Real-time không đồng nghĩa với chạy nhanh. Đáp ứng trung bình nhanh vẫn có thể vi phạm deadline.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Tiêu chí</th>
+<th>Linux thông thường</th>
+<th>RTOS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Mục tiêu phổ biến</td>
+<td>Cân bằng throughput, công bằng, khả năng tương tác</td>
+<td>Đáp ứng yêu cầu thời gian xác định</td>
+</tr>
+<tr>
+<td>Môi trường điển hình</td>
+<td>Server, desktop, thiết bị nhúng đủ tài nguyên</td>
+<td>Điều khiển, vi điều khiển, thiết bị nhúng</td>
+</tr>
+<tr>
+<td>Tài nguyên</td>
+<td>Thường có bộ nhớ và dịch vụ phong phú</td>
+<td>Có thể hoạt động với tài nguyên hạn chế</td>
+</tr>
+<tr>
+<td>Lập lịch</td>
+<td>Nhiều policy/class cho nhiều workload</td>
+<td>Thường nhấn mạnh ưu tiên và tính dự đoán được</td>
+</tr>
+<tr>
+<td>Bộ nhớ</td>
+<td>Thường sử dụng virtual memory và MMU</td>
+<td>Có thể dùng MPU, MMU hoặc không có chúng</td>
+</tr>
+<tr>
+<td>Đảm bảo deadline</td>
+<td>Không tự động có trên hệ thống mặc định</td>
+<td>Vẫn phụ thuộc ứng dụng, cấu hình và phần cứng</td>
+</tr>
+</tbody>
+</table>
+<p>Linux có cơ chế real-time và cấu hình PREEMPT_RT, nhưng deadline phải được đánh giá trên <strong>toàn hệ thống</strong>. RTOS cũng không dùng chung một thuật toán lập lịch; ví dụ <a href="https://docs.zephyrproject.org/latest/kernel/services/scheduling/index.html">Zephyr có các quy tắc và lựa chọn riêng</a>.</p>
+<h3>Bài 5. Yêu cầu phần cứng, cài đặt và thiết kế lab</h3>
+<p><a href="../02-linux-fundamentals/01-cai-dat-va-lab/README.html">Đọc bài 05 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Kiến trúc CPU được hỗ trợ; yêu cầu kernel khác yêu cầu distro và ứng dụng; RAM, storage, firmware, driver; bare metal, VM và container.</li>
+<li><strong>Thực hành:</strong> Cài một VM Linux, tạo snapshot, cấu hình NAT và mạng lab; ghi lại thông số hệ thống.</li>
+<li><strong>Lưu ý:</strong> Không có cấu hình tối thiểu chung cho mọi Linux. Đối chiếu distro, phiên bản và kiểu cài đặt trong tài liệu của nhà phân phối, chẳng hạn <a href="https://www.debian.org/releases/stable/amd64/index">hướng dẫn Debian</a>.</li>
+</ul>
+<p>Cấu hình dưới đây là <strong>gợi ý phục vụ học tập</strong>, không phải yêu cầu tối thiểu:</p>
+<table>
+<thead>
+<tr>
+<th>Môi trường</th>
+<th>Cấu hình gợi ý</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Một VM học CLI</td>
+<td>2 vCPU, RAM 2–4 GB, ổ đĩa 25–40 GB</td>
+</tr>
+<tr>
+<td>Máy host chạy lab nhỏ</td>
+<td>CPU hỗ trợ ảo hóa, RAM 16 GB, SSD trống khoảng 100 GB</td>
+</tr>
+<tr>
+<td>Nhiều VM, tracing, build kernel</td>
+<td>RAM 32 GB, SSD trống từ 150 GB sẽ thuận tiện hơn</td>
+</tr>
+</tbody>
+</table>
+<p>Dùng một distro chính trước. Sau khi nắm quản trị cơ bản, bổ sung distro thuộc họ khác để học cách phân biệt kiến thức Linux chung với công cụ riêng của distro.</p>
+<p><a id="chang-2"></a></p>
+<h2>Chặng 2 — Sử dụng Linux và quản lý dữ liệu</h2>
+<p><strong>Mục tiêu:</strong> Làm việc thành thạo với shell, file, luồng dữ liệu và quyền truy cập.</p>
+<h3>Bài 6. Terminal, shell và tự tra cứu</h3>
+<p><a href="../02-linux-fundamentals/03-terminal-va-shell/README.html">Đọc bài 06 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Terminal khác shell; cấu trúc lệnh, option, argument; <code>PATH</code>, biến môi trường; quoting và wildcard.</li>
+<li><strong>Thực hành:</strong> Dùng <code>man</code>, <code>help</code>, <code>type</code>, <code>command -v</code>; thao tác với tên file chứa khoảng trắng.</li>
+<li><strong>Mẹo:</strong> Tra đúng manual section: section 1 cho lệnh, 2 cho system call, 3 cho hàm thư viện.</li>
+</ul>
+<h3>Bài 7. Cây thư mục và các loại file</h3>
+<p><a href="../02-linux-fundamentals/04-thu-muc-va-file/README.html">Đọc bài 07 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> <code>/</code>, <code>/etc</code>, <code>/var</code>, <code>/usr</code>, <code>/home</code>, <code>/run</code>, <code>/tmp</code>, <code>/dev</code>, <code>/proc</code>, <code>/sys</code>; đường dẫn tuyệt đối/tương đối; regular file, directory, symlink, device, socket, FIFO.</li>
+<li><strong>Thực hành:</strong> Dùng <code>ls</code>, <code>stat</code>, <code>file</code>, <code>readlink</code>, <code>find</code>; khảo sát <code>/proc</code> và <code>/sys</code>.</li>
+<li><strong>Lưu ý:</strong> <code>/proc</code> và <code>/sys</code> là giao diện đến trạng thái kernel, không phải dữ liệu thông thường trên ổ đĩa.</li>
+</ul>
+<h3>Bài 8. Thao tác file và luồng dữ liệu</h3>
+<p><a href="../02-linux-fundamentals/05-file-va-luong-du-lieu/README.html">Đọc bài 08 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> <code>cp</code>, <code>mv</code>, <code>rm</code>, <code>mkdir</code>; stdin/stdout/stderr; pipe, redirect, append và exit status.</li>
+<li><strong>Thực hành:</strong> Tạo pipeline lọc log, tách kết quả khỏi lỗi; dùng <code>tee</code>, <code>head</code>, <code>tail</code>, <code>wc</code>.</li>
+<li><strong>Lưu ý:</strong> <code>&gt;</code> có thể làm rỗng file trước khi lệnh đọc nó. Không đọc rồi redirect trực tiếp về cùng file.</li>
+</ul>
+<h3>Bài 9. Tìm kiếm và xử lý văn bản</h3>
+<p><a href="../02-linux-fundamentals/06-xu-ly-van-ban/README.html">Đọc bài 09 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> <code>grep</code>/<code>rg</code>, <code>sort</code>, <code>uniq</code>, <code>cut</code>, <code>tr</code>, <code>sed</code>, <code>awk</code>; regex; dữ liệu dòng và dữ liệu có cấu trúc.</li>
+<li><strong>Thực hành:</strong> Thống kê mã HTTP, IP, endpoint từ access log; dùng <code>jq</code> với JSON.</li>
+<li><strong>Mẹo:</strong> Dùng parser đúng định dạng cho JSON, YAML, CSV; tránh cố giải quyết mọi thứ bằng regex.</li>
+</ul>
+<h3>Bài 10. User, group và phân quyền</h3>
+<p><a href="../02-linux-fundamentals/07-user-va-phan-quyen/README.html">Đọc bài 10 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> UID/GID; owner/group/other; <code>rwx</code>; quyền thư mục; <code>umask</code>; setuid, setgid, sticky bit; ACL; <code>sudo</code>.</li>
+<li><strong>Thực hành:</strong> Tạo thư mục dùng chung cho nhóm; chẩn đoán quyền bằng <code>id</code>, <code>namei -l</code>, <code>getfacl</code>.</li>
+<li><strong>Lưu ý:</strong> Quyền xóa file chủ yếu phụ thuộc thư mục chứa nó. <code>chmod 777</code> không phải cách sửa lỗi quyền mặc định.</li>
+</ul>
+<p><a id="chang-3"></a></p>
+<h2>Chặng 3 — Quản trị, boot và cứu hộ</h2>
+<p><strong>Mục tiêu:</strong> Quản lý phần mềm, tiến trình, dịch vụ; hiểu và khôi phục chuỗi khởi động.</p>
+<h3>Bài 11. Quản lý phần mềm và thư viện</h3>
+<p><a href="../02-linux-fundamentals/08-package-va-thu-vien/README.html">Đọc bài 11 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Package, repository, dependency, chữ ký; cài/cập nhật/gỡ; executable, shared library, dynamic linker; nguồn hệ thống và nguồn bên ngoài.</li>
+<li><strong>Thực hành:</strong> Tìm package sở hữu file, xem dependency, cài phiên bản cần thiết từ nguồn phù hợp.</li>
+<li><strong>Lưu ý:</strong> Tránh để package manager hệ thống, trình quản lý ngôn ngữ và cài thủ công ghi đè cùng khu vực.</li>
+</ul>
+<h3>Bài 12. Tiến trình, thread và signal</h3>
+<p><a href="../02-linux-fundamentals/10-process-thread-signal/README.html">Đọc bài 12 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> PID/PPID, process/thread; <code>fork</code>–<code>exec</code>–<code>wait</code>; trạng thái running, sleeping, stopped, zombie; foreground/background; signal.</li>
+<li><strong>Thực hành:</strong> Dùng <code>ps</code>, <code>pstree</code>, <code>top</code>, <code>jobs</code>, <code>fg</code>, <code>bg</code>, <code>kill</code>; quan sát xử lý <code>SIGTERM</code>.</li>
+<li><strong>Lưu ý:</strong> <code>SIGKILL</code> không cho ứng dụng dọn dẹp. Zombie đã kết thúc thực thi và cần cha thu hồi trạng thái.</li>
+</ul>
+<h3>Bài 13. Shell scripting và tự động hóa cơ bản</h3>
+<p><a href="../02-linux-fundamentals/09-shell-scripting/README.html">Đọc bài 13 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Biến, điều kiện, vòng lặp, function, argument, exit code, <code>trap</code>, file tạm, khóa chống chạy trùng.</li>
+<li><strong>Thực hành:</strong> Viết script backup có kiểm tra đầu vào, log, xử lý lỗi; kiểm tra bằng ShellCheck.</li>
+<li><strong>Lưu ý:</strong> Quote biến chứa đường dẫn; hiểu ngữ cảnh của <code>set -e</code> và <code>pipefail</code>. Chạy thành công một lần chưa đủ để coi script là tin cậy.</li>
+</ul>
+<h3>Bài 14. Toàn bộ quá trình boot và shutdown</h3>
+<p><a href="../02-linux-fundamentals/11-boot-va-shutdown/README.html">Đọc bài 14 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Firmware, cơ chế nạp kernel, kernel initialization, early user space, root filesystem, PID 1, dịch vụ và login; kernel command line; initramfs; shutdown và unmount.</li>
+<li><strong>Thực hành:</strong> Liên hệ từng giai đoạn với <code>/proc/cmdline</code>, <code>/boot</code>, <code>dmesg</code>, <code>journalctl -b</code>, <code>systemd-analyze</code>.</li>
+<li><strong>Lưu ý:</strong> Luồng dưới đây là điển hình. UEFI có thể nạp kernel qua EFI stub; một số hệ thống không cần initramfs. Dịch vụ khởi động theo dependency, không nhất thiết tuần tự.</li>
+</ul>
+<pre><code class="language-text">Bật nguồn / reset
+    ↓
+Firmware BIOS hoặc UEFI
+    ↓
+Bootloader hoặc cơ chế nạp EFI phù hợp
+    ↓
+Kernel + tham số boot + initramfs nếu có
+    ↓
+Kernel khởi tạo CPU, bộ nhớ, driver và subsystem
+    ↓
+Early user space: tìm/mở khóa/chuẩn bị root filesystem nếu cần
+    ↓
+Chuyển sang root filesystem thực
+    ↓
+Init/PID 1
+    ↓
+Mount, dịch vụ, mạng theo dependency
+    ↓
+Login / ứng dụng
+</code></pre>
+<h3>Bài 15. systemd, log và cứu hộ</h3>
+<p><a href="../02-linux-fundamentals/12-systemd-va-cuu-ho/README.html">Đọc bài 15 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Service, socket, timer, target, mount unit; dependency và ordering; journal, log rotation; rescue/emergency mode.</li>
+<li><strong>Thực hành:</strong> Viết service có user riêng, restart policy, giới hạn tài nguyên; tạo lỗi service hoặc <code>fstab</code> trong VM rồi khôi phục.</li>
+<li><strong>Lưu ý:</strong> <code>After=</code> quy định thứ tự, không tự kéo unit kia lên. Phân biệt <code>enable</code> với <code>start</code>; đọc ngữ cảnh log thay vì chỉ dòng lỗi cuối.</li>
+</ul>
+<p><a id="chang-4"></a></p>
+<h2>Chặng 4 — Kernel, bộ nhớ và lập lịch</h2>
+<p><strong>Mục tiêu:</strong> Giải thích chương trình tương tác với kernel ra sao và tài nguyên được phân phối thế nào.</p>
+<h3>Bài 16. System call và vòng đời chương trình</h3>
+<p><a href="../03-system-programming/02-system-call/README.html">Đọc bài 16 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> User/kernel mode; ELF, loader, file descriptor; <code>open</code>, <code>read</code>, <code>write</code>, <code>mmap</code>, <code>execve</code>; errno.</li>
+<li><strong>Thực hành:</strong> Dùng <code>strace</code> quan sát đọc file và kết nối mạng; viết chương trình C nhỏ để kiểm chứng.</li>
+<li><strong>Lưu ý:</strong> <code>strace</code> quan sát system call và signal, không thể hiện mọi hoạt động trong chương trình; tracing có thể thay đổi timing.</li>
+</ul>
+<h3>Bài 17. Quản lý bộ nhớ</h3>
+<p><a href="../04-kernel-internals/02-quan-ly-bo-nho/README.html">Đọc bài 17 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Virtual/physical memory; page table, MMU, TLB; stack/heap; demand paging, page fault, copy-on-write; page cache, reclaim, swap, OOM; NUMA nhập môn.</li>
+<li><strong>Thực hành:</strong> Đọc <code>/proc/&lt;pid&gt;/maps</code>, <code>smaps</code>; dùng <code>free</code>, <code>vmstat</code>; quan sát RSS, bộ nhớ dùng chung và cache.</li>
+<li><strong>Lưu ý:</strong> RAM free thấp không tự động nghĩa là thiếu RAM. Phân biệt bộ nhớ được cấp phát, đã được chạm đến và thực sự resident.</li>
+</ul>
+<h3>Bài 18. Lý thuyết thuật toán lập lịch CPU</h3>
+<p><a href="../04-kernel-internals/03-ly-thuyet-lap-lich/README.html">Đọc bài 18 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Preemptive/non-preemptive; FCFS, SJF, SRTF, Round Robin, priority scheduling, multilevel feedback queue; starvation, aging; turnaround, waiting, response time.</li>
+<li><strong>Thực hành:</strong> Vẽ Gantt chart cho cùng tập tiến trình dưới các thuật toán; tính thời gian chờ/đáp ứng; thay đổi quantum để so sánh.</li>
+<li><strong>Lưu ý:</strong> Đây là mô hình để hiểu trade-off, không phải danh sách policy Linux triển khai nguyên dạng.</li>
+</ul>
+<h3>Bài 19. Scheduler thực tế trong Linux</h3>
+<p><a href="../04-kernel-internals/04-scheduler-linux/README.html">Đọc bài 19 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Scheduling class/policy; per-CPU run queue, preemption, affinity, load balancing; nice/weight; CFS và <code>vruntime</code>; EEVDF và virtual deadline; <code>SCHED_OTHER</code>, <code>SCHED_BATCH</code>, <code>SCHED_IDLE</code>.</li>
+<li><strong>Thực hành:</strong> So sánh workload CPU-bound với <code>nice</code>, <code>taskset</code>; quan sát context switch và migration.</li>
+<li><strong>Lưu ý:</strong> Không mô tả mọi kernel bằng câu “Linux dùng CFS”. Linux bắt đầu chuyển phần lập lịch công bằng sang EEVDF từ kernel 6.6; kiểm tra kernel và backport của distro. Xem <a href="https://kernel.org/doc/html/latest/scheduler/sched-eevdf.html">tài liệu EEVDF</a>.</li>
+</ul>
+<h3>Bài 20. Lập lịch real-time và PREEMPT_RT</h3>
+<p><a href="../04-kernel-internals/05-real-time-linux/README.html">Đọc bài 20 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> <code>SCHED_FIFO</code>, <code>SCHED_RR</code>, <code>SCHED_DEADLINE</code>; Rate Monotonic, EDF; runtime/period/deadline; admission control; priority inversion/inheritance; interrupt latency, scheduling latency; PREEMPT_RT.</li>
+<li><strong>Thực hành:</strong> Đo phân bố latency dưới tải trong lab; so sánh policy; giải thích vì sao trung bình tốt nhưng có spike.</li>
+<li><strong>Lưu ý:</strong> Task real-time sai thiết kế có thể khiến task khác thiếu CPU. EDF của <code>SCHED_DEADLINE</code> khác virtual deadline của EEVDF. Linux kết hợp EDF với CBS trong policy deadline; xem <a href="https://kernel.org/doc/html/latest/scheduler/sched-deadline.html">tài liệu SCHED_DEADLINE</a>.</li>
+</ul>
+<p><a id="chang-5"></a></p>
+<h2>Chặng 5 — Lưu trữ, thiết bị và mạng</h2>
+<p><strong>Mục tiêu:</strong> Theo được đường đi của dữ liệu từ ứng dụng đến ổ đĩa hoặc qua mạng.</p>
+<h3>Bài 21. Storage stack và filesystem</h3>
+<p><a href="../08-system-administration/01-storage-filesystem/README.html">Đọc bài 21 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Block device → partition → lớp ánh xạ tùy chọn → filesystem → VFS → ứng dụng; GPT/MBR; inode, dentry, hard link, symlink; mount, UUID; khái niệm ext4/XFS/Btrfs.</li>
+<li><strong>Thực hành:</strong> Gắn ổ ảo, phân vùng, tạo filesystem, mount bằng UUID; kiểm chứng hard link/symlink.</li>
+<li><strong>Lưu ý:</strong> Đầy dung lượng khác hết inode. Xác định đúng thiết bị bằng nhiều dấu hiệu trước khi format.</li>
+</ul>
+<h3>Bài 22. LVM, RAID và bảo vệ dữ liệu</h3>
+<p><a href="../08-system-administration/02-lvm-raid-backup/README.html">Đọc bài 22 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> PV/VG/LV; RAID và dạng hỏng; snapshot; mã hóa ổ đĩa; backup full/incremental; RPO/RTO; restore.</li>
+<li><strong>Thực hành:</strong> Mở rộng logical volume và filesystem trong lab; backup rồi khôi phục sang máy khác.</li>
+<li><strong>Lưu ý:</strong> RAID và snapshot không thay thế backup độc lập. Không phải filesystem nào cũng hỗ trợ thu nhỏ.</li>
+</ul>
+<h3>Bài 23. Driver, module và I/O</h3>
+<p><a href="../04-kernel-internals/08-driver-va-io/README.html">Đọc bài 23 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Built-in driver/module; device model, sysfs, udev; block/character device; interrupt, DMA; buffered/direct I/O; writeback, <code>fsync</code>; I/O scheduler.</li>
+<li><strong>Thực hành:</strong> Dùng <code>lsmod</code>, <code>modinfo</code>, <code>udevadm</code>; truy vết thiết bị, driver và node trong <code>/dev</code>.</li>
+<li><strong>Lưu ý:</strong> Driver khác firmware thiết bị. CPU scheduler và I/O scheduler giải quyết hai bài toán khác nhau.</li>
+</ul>
+<h3>Bài 24. Nền tảng mạng trên Linux</h3>
+<p><a href="../07-linux-networking/01-mang-linux/README.html">Đọc bài 24 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Ethernet, MAC, ARP/NDP; IPv4/IPv6, subnet; routing, default gateway; TCP/UDP, DNS, DHCP; loopback, socket.</li>
+<li><strong>Thực hành:</strong> Kết nối hai VM; dùng <code>ip addr</code>, <code>ip route</code>, <code>ip neigh</code>, <code>ss</code>, <code>dig</code>, <code>curl</code>, <code>tcpdump</code>.</li>
+<li><strong>Lưu ý:</strong> Ping thành công không chứng minh ứng dụng hoạt động. Kiểm tra lần lượt link, IP, route, DNS, transport, ứng dụng.</li>
+</ul>
+<h3>Bài 25. Dịch vụ mạng, firewall và luồng gói tin</h3>
+<p><a href="../07-linux-networking/03-service-firewall/README.html">Đọc bài 25 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> SSH, HTTP/TLS, reverse proxy; bind address/listen port; connection tracking, stateful firewall, NAT; input/output/forward; bridge, network namespace nhập môn.</li>
+<li><strong>Thực hành:</strong> Dựng web service sau reverse proxy, giới hạn truy cập; dùng packet capture tìm lỗi kết nối.</li>
+<li><strong>Lưu ý:</strong> Listen trên <code>127.0.0.1</code> khác <code>0.0.0.0</code>. Khi sửa firewall từ xa, chuẩn bị cách phục hồi kết nối.</li>
+</ul>
+<p><a id="chang-6"></a></p>
+<h2>Chặng 6 — Bảo mật và vận hành tin cậy</h2>
+<p><strong>Mục tiêu:</strong> Biến một máy chạy được thành hệ thống có thể quản lý, bảo vệ và khôi phục.</p>
+<h3>Bài 26. Xác thực và kiểm soát truy cập nâng cao</h3>
+<p><a href="../08-system-administration/03-xac-thuc-va-mac/README.html">Đọc bài 26 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> PAM, NSS; authentication/authorization; capabilities; SELinux/AppArmor; DAC/MAC; tài khoản service, least privilege.</li>
+<li><strong>Thực hành:</strong> Chạy service bằng user riêng; xác định lỗi do quyền file, capability hay chính sách MAC.</li>
+<li><strong>Lưu ý:</strong> Không tắt SELinux/AppArmor chỉ vì thấy permission denied; xác định rule hoặc nhãn gây lỗi.</li>
+</ul>
+<h3>Bài 27. Hardening và quản lý bản vá</h3>
+<p><a href="../08-system-administration/05-hardening-va-ban-va/README.html">Đọc bài 27 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Attack surface; SSH key, <code>sudo</code>, secret; repository tin cậy; cập nhật bảo mật; audit và đồng bộ thời gian.</li>
+<li><strong>Thực hành:</strong> Tạo baseline bảo mật, kiểm kê cổng/dịch vụ; diễn tập cập nhật có rollback.</li>
+<li><strong>Lưu ý:</strong> Không đưa secret vào Git, command history hoặc log. Đánh giá bản vá theo cấu hình và thông tin của distro.</li>
+</ul>
+<h3>Bài 28. Tự động hóa cấu hình</h3>
+<p><a href="../08-system-administration/06-ansible/README.html">Đọc bài 28 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Desired state, idempotency, inventory, template, handler; Git; provisioning khác configuration management.</li>
+<li><strong>Thực hành:</strong> Dùng Ansible dựng lại user, package, firewall và service trên máy sạch.</li>
+<li><strong>Lưu ý:</strong> Automation cần chạy lại an toàn và kiểm chứng được. Lần chạy thứ hai không phát sinh thay đổi vô nghĩa là tiêu chí tốt.</li>
+</ul>
+<h3>Bài 29. Vận hành dịch vụ và quan sát hệ thống</h3>
+<p><a href="../08-system-administration/07-observability/README.html">Đọc bài 29 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Log, metric, trace; health/readiness; SLI/SLO, alert; resource limit; graceful shutdown; thời gian, timezone, clock.</li>
+<li><strong>Thực hành:</strong> Thu thập metric máy và ứng dụng; tạo cảnh báo có hướng xử lý; phân biệt active với thực sự phục vụ được yêu cầu.</li>
+<li><strong>Lưu ý:</strong> Cảnh báo cần thể hiện ảnh hưởng hoặc nguy cơ cụ thể; tránh áp dụng một ngưỡng CPU cho mọi workload.</li>
+</ul>
+<h3>Bài 30. Backup, recovery và quản lý thay đổi</h3>
+<p><a href="../08-system-administration/08-backup-recovery/README.html">Đọc bài 30 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Application-consistent backup; restore drill; maintenance window; canary, rollback, runbook; disaster recovery.</li>
+<li><strong>Thực hành:</strong> Khôi phục dịch vụ và dữ liệu trên VM mới; đo mất dữ liệu và thời gian phục hồi.</li>
+<li><strong>Lưu ý:</strong> Backup báo thành công chưa chứng minh restore được. Sao chép trực tiếp file database đang chạy có thể không nhất quán.</li>
+</ul>
+<p><a id="chang-7"></a></p>
+<h2>Chặng 7 — Hiệu năng và cơ chế nâng cao</h2>
+<p><strong>Mục tiêu:</strong> Chẩn đoán bằng giả thuyết và số liệu, hiểu giới hạn của công cụ đo.</p>
+<h3>Bài 31. Phương pháp tìm bottleneck</h3>
+<p><a href="../05-debugging-performance/01-phuong-phap-hieu-nang/README.html">Đọc bài 31 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Utilization, saturation, errors; baseline; throughput, latency, percentile; queueing; CPU/memory/I/O-bound; thiết kế phép đo.</li>
+<li><strong>Thực hành:</strong> Lập và kiểm chứng giả thuyết cho ứng dụng chậm bằng <code>vmstat</code>, <code>iostat</code>, <code>pidstat</code>, <code>ss</code>, <code>sar</code>, metric ứng dụng.</li>
+<li><strong>Lưu ý:</strong> Load average không phải phần trăm CPU. Tương quan chưa chứng minh quan hệ nhân quả.</li>
+</ul>
+<h3>Bài 32. Phân tích CPU và bộ nhớ chuyên sâu</h3>
+<p><a href="../05-debugging-performance/03-cpu-memory-performance/README.html">Đọc bài 32 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> User/system CPU time; run queue, context switch, cache miss; NUMA locality; reclaim, major page fault, memory pressure, PSI; OOM trong cgroup.</li>
+<li><strong>Thực hành:</strong> Tạo tải có kiểm soát; phân biệt thiếu CPU, chờ khóa, thiếu RAM và giới hạn tài nguyên.</li>
+<li><strong>Lưu ý:</strong> Thêm thread có thể chậm hơn do contention. Không xóa cache như cách tối ưu RAM mặc định.</li>
+</ul>
+<h3>Bài 33. Phân tích I/O và mạng</h3>
+<p><a href="../05-debugging-performance/04-io-network-performance/README.html">Đọc bài 33 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> IOPS, bandwidth, latency, queue depth; buffered/direct I/O; TCP retransmission, backlog, socket buffer, MTU; kết nối ngắn/dài.</li>
+<li><strong>Thực hành:</strong> Dùng <code>fio</code> trên file lab, <code>iperf3</code>, <code>tcpdump</code>; đo ở client, server và hệ điều hành.</li>
+<li><strong>Lưu ý:</strong> Benchmark cần gần workload thực; không suy ra hiệu năng production từ một lần chạy hoặc chỉ throughput.</li>
+</ul>
+<h3>Bài 34. Debugging, tracing và crash analysis</h3>
+<p><a href="../05-debugging-performance/05-debug-tracing-crash/README.html">Đọc bài 34 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> <code>strace</code>, <code>perf</code>, ftrace, eBPF ở mức ứng dụng; stack trace, symbol; core dump, GDB; kernel oops/panic, kdump nhập môn.</li>
+<li><strong>Thực hành:</strong> Tìm hot path, phân tích crash, thu thập bằng chứng cho lỗi treo.</li>
+<li><strong>Lưu ý:</strong> Tracing có chi phí, phụ thuộc quyền và kernel/configuration. Core dump có thể chứa dữ liệu nhạy cảm.</li>
+</ul>
+<h3>Bài 35. Đồng thời, khóa và xử lý bất đồng bộ</h3>
+<p><a href="../04-kernel-internals/07-dong-thoi-va-khoa/README.html">Đọc bài 35 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Race condition, deadlock, livelock; atomic, mutex, spinlock, semaphore, futex; memory ordering nhập môn; RCU; interrupt context, softirq, workqueue.</li>
+<li><strong>Thực hành:</strong> Viết chương trình đa luồng có race rồi sửa; tái tạo deadlock và đọc stack thread.</li>
+<li><strong>Lưu ý:</strong> <code>volatile</code> không thay cơ chế đồng bộ. Quy tắc ngủ/chờ trong kernel phụ thuộc context và loại khóa, đặc biệt khi dùng PREEMPT_RT.</li>
+</ul>
+<p><a id="chang-8"></a></p>
+<h2>Chặng 8 — Năng lực senior và chuyên môn hóa</h2>
+<p><strong>Mục tiêu:</strong> Kết hợp cơ chế hệ điều hành với thiết kế, vận hành và xử lý sự cố toàn hệ thống.</p>
+<h3>Bài 36. Container và cgroups</h3>
+<p><a href="../08-system-administration/09-container-cgroups/README.html">Đọc bài 36 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Namespace, cgroups v2; capability, seccomp; root filesystem, overlay filesystem; runtime; CPU/memory/PID limit.</li>
+<li><strong>Thực hành:</strong> Tạo namespace đơn giản, giới hạn tài nguyên; tìm nguyên nhân OOM hoặc CPU throttling.</li>
+<li><strong>Lưu ý:</strong> Container dùng chung kernel host. CPU quota không đồng nghĩa với dành riêng core; container không phải VM thu nhỏ.</li>
+</ul>
+<h3>Bài 37. Virtualization và thiết kế tài nguyên</h3>
+<p><a href="../08-system-administration/10-virtualization/README.html">Đọc bài 37 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Hypervisor, KVM/QEMU; vCPU, overcommit, steal time; virtio, bridge/NAT; tài nguyên guest/host.</li>
+<li><strong>Thực hành:</strong> So sánh workload trong guest với số liệu host; dựng lab nhiều máy mô phỏng hệ thống dịch vụ.</li>
+<li><strong>Lưu ý:</strong> Guest chậm có thể do tranh chấp tài nguyên host; chỉ nhìn guest sẽ thiếu bằng chứng.</li>
+</ul>
+<h3>Bài 38. Build kernel và Linux tối giản</h3>
+<p><a href="../06-embedded-linux/01-build-kernel/README.html">Đọc bài 38 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Source tree, Kconfig, built-in/module; toolchain, cross-compilation; kernel image, module, initramfs, rootfs; BusyBox; Device Tree trên nền tảng phù hợp.</li>
+<li><strong>Thực hành:</strong> Build và boot kernel trong QEMU; tạo rootfs tối giản có shell và init.</li>
+<li><strong>Lưu ý:</strong> Giữ kernel hoạt động tốt để fallback. Build thành công chưa chứng minh boot được hoặc đủ driver tìm root filesystem.</li>
+</ul>
+<h3>Bài 39. Thiết kế và xử lý sự cố mức senior</h3>
+<p><a href="../10-case-studies/01-senior-troubleshooting/README.html">Đọc bài 39 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Capacity planning; dependency, failure domain; single point of failure; HA, consistency; rủi ro thay đổi; incident response, RCA, postmortem.</li>
+<li><strong>Thực hành:</strong> Xử lý tình huống nhiều triệu chứng: latency tăng, đầy đĩa, DNS lỗi, restart liên tục; lập timeline và chứng minh nguyên nhân.</li>
+<li><strong>Lưu ý:</strong> Tách giảm ảnh hưởng trước mắt khỏi sửa nguyên nhân gốc. Phân biệt điều đã chứng minh, giả thuyết và phần chưa biết.</li>
+</ul>
+<h3>Bài 40. Đồ án tổng hợp và bảo vệ quyết định kỹ thuật</h3>
+<p><a href="../09-projects/02-do-an-tong-hop/README.html">Đọc bài 40 chi tiết</a></p>
+<ul>
+<li><strong>Cần nắm:</strong> Kết hợp kiến trúc, vận hành, bảo mật, hiệu năng, phục hồi thành hệ thống tái tạo được.</li>
+<li><strong>Thực hành:</strong> Dựng reverse proxy, ứng dụng, database trên nhiều VM; tự động hóa; thêm monitoring, backup, giới hạn tài nguyên và chính sách truy cập.</li>
+<li><strong>Đầu ra:</strong> Sơ đồ kiến trúc, cấu hình trong Git, runbook, báo cáo benchmark, bằng chứng restore, postmortem từ sự cố chủ động tạo trong lab.</li>
+<li><strong>Lưu ý:</strong> Bảo vệ lựa chọn bằng yêu cầu và kết quả đo, đồng thời trình bày trade-off, giới hạn và phương án rollback.</li>
+</ul>
+<p>Các tình huống bắt buộc của đồ án:</p>
+<table>
+<thead>
+<tr>
+<th>Tình huống</th>
+<th>Năng lực cần thể hiện</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Máy không boot sau thay đổi mount</td>
+<td>Xác định giai đoạn lỗi và phục hồi</td>
+</tr>
+<tr>
+<td>Service không start</td>
+<td>Phân tích dependency, quyền, môi trường và log</td>
+</tr>
+<tr>
+<td>CPU cao hoặc ứng dụng chậm dù CPU thấp</td>
+<td>Phân biệt thực thi, hàng đợi, chờ I/O và chờ khóa</td>
+</tr>
+<tr>
+<td>RAM tăng, tiến trình bị kill</td>
+<td>Phân tích bộ nhớ, giới hạn cgroup và OOM</td>
+</tr>
+<tr>
+<td>Đĩa đầy nhưng <code>du</code> không giải thích được</td>
+<td>Kiểm tra mount, inode, file đã xóa còn mở</td>
+</tr>
+<tr>
+<td>Client không kết nối được</td>
+<td>Theo DNS → route → transport → TLS → ứng dụng</td>
+</tr>
+<tr>
+<td>Máy hoặc dữ liệu bị mất</td>
+<td>Restore trên máy mới, đối chiếu RPO/RTO</td>
+</tr>
+</tbody>
+</table>
+<p><a id="danh-gia"></a></p>
+<h2>Các mốc đánh giá</h2>
+<table>
+<thead>
+<tr>
+<th>Mốc</th>
+<th>Đầu ra kỳ vọng</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sau bài 5</td>
+<td>Giải thích kiến trúc, Linux/RTOS và dựng môi trường học</td>
+</tr>
+<tr>
+<td>Sau bài 15</td>
+<td>Tự quản trị máy Linux cơ bản, service và lỗi boot thường gặp</td>
+</tr>
+<tr>
+<td>Sau bài 25</td>
+<td>Giải thích quan hệ giữa tiến trình, kernel, mạng và storage</td>
+</tr>
+<tr>
+<td>Sau bài 30</td>
+<td>Tự động hóa, bảo vệ, quan sát và khôi phục dịch vụ</td>
+</tr>
+<tr>
+<td>Sau bài 35</td>
+<td>Tìm bottleneck, phân tích sự cố bằng số liệu và tracing</td>
+</tr>
+<tr>
+<td>Sau bài 40</td>
+<td>Thiết kế, vận hành, phục hồi và bảo vệ quyết định kỹ thuật</td>
+</tr>
+</tbody>
+</table>
+<p>Checklist hoàn thành một bài:</p>
+<ul>
+<li>[ ] Giải thích được cơ chế mà không chỉ đọc lại câu lệnh.</li>
+<li>[ ] Tái tạo được bài lab từ ghi chép.</li>
+<li>[ ] Tìm được nguyên nhân của ít nhất một lỗi liên quan.</li>
+<li>[ ] Kiểm chứng kết quả sau khi sửa.</li>
+<li>[ ] Nêu được giới hạn, rủi ro và cách phục hồi của thao tác.</li>
+</ul>
+<p>Hoàn thành giáo trình là nền tảng phát triển năng lực senior. Kinh nghiệm vận hành thực tế, chất lượng quyết định và khả năng xử lý tình huống mới vẫn là tiêu chí đánh giá quan trọng.</p>
+<p><a id="tai-lieu"></a></p>
+<h2>Tài liệu tham khảo</h2>
+<ul>
+<li><a href="https://docs.kernel.org/">Linux Kernel Documentation</a>: tài liệu subsystem, quản trị và phát triển kernel.</li>
+<li><a href="https://www.kernel.org/doc/html/latest/scheduler/">Linux scheduler documentation</a>: CFS, EEVDF và các cơ chế lập lịch.</li>
+<li><a href="https://kernel.org/doc/html/latest/scheduler/sched-eevdf.html">EEVDF Scheduler</a>: cơ chế lập lịch công bằng EEVDF.</li>
+<li><a href="https://kernel.org/doc/html/latest/scheduler/sched-deadline.html">Deadline Task Scheduling</a>: EDF, CBS và SCHED_DEADLINE.</li>
+<li><a href="https://docs.zephyrproject.org/latest/kernel/services/scheduling/index.html">Zephyr Scheduling</a>: một ví dụ cụ thể về lập lịch RTOS.</li>
+<li><a href="https://www.debian.org/releases/stable/amd64/index">Debian Installation Guide</a>: yêu cầu phần cứng và cài đặt Debian amd64.</li>
+<li>Manual cục bộ: <code>man</code>, <code>help</code>, tài liệu package và release notes của distro đang dùng.</li>
+</ul>
+<p>Ưu tiên tài liệu khớp phiên bản đang chạy; các đường dẫn <code>latest</code> và <code>stable</code> có thể thay đổi theo thời gian.</p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

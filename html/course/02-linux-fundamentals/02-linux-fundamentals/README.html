@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02.02 · Linux Fundamentals</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>02.02 · Linux Fundamentals</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../01-cai-dat-va-lab/README.html">← 02.01</a> · <a href="../03-terminal-va-shell/README.html">02.03 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B01</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · User/kernel, shell, quyền và gói (bài <a href="../../01-computer-os-fundamentals/03-kien-truc-linux/README.html">03</a>, <a href="../03-terminal-va-shell/README.html">06</a>, <a href="../04-thu-muc-va-file/README.html">07</a>, <a href="../05-file-va-luong-du-lieu/README.html">08</a>, <a href="../07-user-va-phan-quyen/README.html">10</a>, <a href="../08-package-va-thu-vien/README.html">11</a>). <strong>Trọng tâm thực hành</strong> · Chọn phần cứng và truy vết syscall.</p>
+<h2>Vì sao đọc đồng hồ có thể không thấy syscall?</h2>
+<p>Nhân có thể cung cấp mã vDSO và trang dữ liệu thời gian cho ứng dụng. Với đồng hồ được hỗ trợ, thư viện đọc ngay trong user space. Vì vậy khi trace chương trình gọi clock_gettime, thiếu dòng tương ứng chưa chứng minh hàm không chạy.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Nắm vững điều kiện phần cứng tối thiểu để chạy được hệ điều hành Linux, kiến trúc phân tầng User/Kernel Space, cách giao tiếp qua Shell, FHS, phân quyền, dòng I/O và quản lý gói phần mềm.
+<strong>Liên hệ MCU/FreeRTOS</strong> · Trên MCU không có MMU, các task thường chia sẻ không gian địa chỉ. Bài này xét Linux có MMU, nơi nhân thiết lập ánh xạ và quyền truy cập cho từng tiến trình. Ứng dụng thường dùng driver qua lời gọi hệ thống. Một số driver cũng cho phép ánh xạ vùng thiết bị vào tiến trình bằng mmap.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Kiến trúc Linux phân tầng &amp; Cấu hình phần cứng tham khảo</h2>
+<p><img src="diagrams/01-linux-architecture-hw.drawio.svg" alt="Kiến trúc Linux phân tầng &amp; Cấu hình phần cứng tham khảo" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/01-linux-architecture-hw.drawio.svg"><code>diagrams/01-linux-architecture-hw.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Nhìn từ dưới lên (Hardware → Kernel → User)</strong>: 6 khối màu vàng minh họa một bo mạch điển hình. MMU dịch địa chỉ và kiểm tra quyền theo bảng trang do nhân thiết lập.</li>
+<li><strong>Đường đi System Call (mũi tên đỏ)</strong>: Ứng dụng C/C++ hoặc Shell không chạm thẳng driver mà đi qua wrapper của <code>glibc</code>/<code>musl</code> → nạp syscall number → lệnh trap (<code>SVC #0</code> / <code>SYSCALL</code>) vào đúng subsystem trong Kernel.</li>
+<li><strong>Đường tắt vDSO (mũi tên tím đứt nét)</strong>: Các hàm gọi cực dày như <code>clock_gettime()</code> đọc thẳng trang nhớ Read-Only do Kernel ánh xạ sẵn vào User Space để tránh tốn hàng trăm nanosecond chuyển mức đặc quyền.</li>
+</ul>
+<hr />
+<p><a id="phan-cung"></a></p>
+<h2>0. Cấu hình phần cứng tham khảo để chạy Linux</h2>
+<h3>Chọn bo mạch cho bài thực hành</h3>
+<p>Không phải vi điều khiển (MCU) nào cũng chạy được Linux. Để chạy <strong>Linux tiêu chuẩn (có MMU)</strong>, phần cứng (thường gọi là <strong>MPU / Application SoC</strong>) cần được đánh giá theo sáu mục dưới đây. Các dung lượng chỉ là ví dụ. Hãy đo kích thước ảnh và lượng RAM cao nhất khi chạy tải thực tế, kể cả lúc cập nhật.</p>
+<table>
+<thead>
+<tr>
+<th>Thành phần phần cứng</th>
+<th>Cấu hình minh họa</th>
+<th>Lý do kỹ thuật trong Linux</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>1. Kiến trúc CPU (ISA) &amp; Privilege Modes</strong></td>
+<td>CPU <strong>32-bit hoặc 64-bit</strong> thuộc kiến trúc được kernel hỗ trợ (<code>ARM Cortex-A</code>, <code>ARM64</code>, <code>RISC-V</code>, <code>x86/x86_64</code>, <code>MIPS</code>...); có tối thiểu <strong>2 mức đặc quyền phần cứng</strong> (User/Kernel) và <strong>lệnh nguyên tử (Atomic instructions)</strong> (<code>LDREX/STREX</code>, <code>CAS</code>/<code>LSE</code>, <code>LR/SC</code>).</td>
+<td>Linux không hỗ trợ 8-bit/16-bit MCU (AVR, PIC, MSP430). Cần chế độ đặc quyền để ngăn User Space thực thi lệnh hệ thống/chạm phần cứng, và lệnh atomic để xây dựng spinlock/mutex trong kernel.</td>
+</tr>
+<tr>
+<td><strong>2. MMU (Memory Management Unit)</strong></td>
+<td><strong>Bắt buộc cho Linux tiêu chuẩn</strong> (phân biệt rõ nhất giữa MCU như Cortex-M và MPU như Cortex-A).</td>
+<td>Dịch địa chỉ ảo → vật lý (Paging), phân tách không gian bộ nhớ giữa các process, hỗ trợ <code>fork()</code> + Copy-on-Write, Demand Paging và nạp Shared Library (<code>.so</code>).</td>
+</tr>
+<tr>
+<td><strong>3. Bộ nhớ RAM (DRAM / SRAM ngoài)</strong></td>
+<td>Ví dụ <strong>~8–16 MB</strong> (kernel cắt gọn tối đa + BusyBox + <code>musl</code>); có thể dự trù <strong>64–128 MB</strong> (256–512 MB+ nếu có GUI/Qt/Container).</td>
+<td>Khác MCU chạy XIP trực tiếp từ Flash nhỏ, nhiều bo nạp kernel vào RAM và cần RAM cho Page Tables, Page Cache, Heap/Stack nhiều tiến trình.</td>
+</tr>
+<tr>
+<td><strong>4. Lưu trữ không bay hơi (Storage)</strong></td>
+<td>Ví dụ <strong>8–16 MB</strong> (SPI NOR Flash cho hệ siêu tối giản); thực tế sản phẩm có OTA A/B cần <strong>64–256 MB NAND</strong> hoặc <strong>≥ 4 GB eMMC / SD card</strong>.</td>
+<td>Chứa Bootloader (SPL + U-Boot), Kernel Image (<code>zImage</code>/<code>Image</code>), Device Tree (<code>.dtb</code>) và Root Filesystem (SquashFS/UBIFS/ext4).</td>
+</tr>
+<tr>
+<td><strong>5. Hardware Timer &amp; Interrupt Controller</strong></td>
+<td>Có <strong>System/High-Res Hardware Timer</strong> (vd ARM Generic Timer) và <strong>Interrupt Controller</strong> (vd ARM GIC, RISC-V PLIC/CLINT).</td>
+<td>Timer cung cấp nhịp cho preemptive scheduler (<code>tick</code>/<code>hrtimer</code>), đo thời gian; bộ điều khiển ngắt phân phối, ưu tiên và định tuyến IRQ đa nhân (SMP).</td>
+</tr>
+<tr>
+<td><strong>6. Cơ chế Boot &amp; Serial Console (UART)</strong></td>
+<td><strong>Boot ROM</strong> + <strong>SRAM nội</strong> (đủ nạp SPL để khởi tạo DDR controller); <strong>UART</strong> (tối thiểu 1 cổng TX/RX).</td>
+<td>DRAM ngoài không tự chạy khi vừa cấp nguồn — Boot ROM nạp SPL vào SRAM nội để cấu hình RAM rồi mới nạp U-Boot/Kernel. UART thường được dùng để xem boot log (<code>earlycon</code>), điều khiển U-Boot và bring-up.</td>
+</tr>
+</tbody>
+</table>
+<h3>So sánh nhanh: MCU (FreeRTOS) vs MPU/SoC (Embedded Linux)</h3>
+<table>
+<thead>
+<tr>
+<th>Tiêu chí</th>
+<th>MCU (STM32F4/H7, ESP32, nRF52)</th>
+<th>Embedded Linux SoC (i.MX6ULL, Allwinner V3s/T113, AM335x, RPi)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Lõi CPU điển hình</td>
+<td>ARM Cortex-M0/M3/M4/M7, Xtensa</td>
+<td>ARM Cortex-A7/A53/A55, RISC-V C906/U74</td>
+</tr>
+<tr>
+<td>Bảo vệ bộ nhớ</td>
+<td>Không có hoặc <strong>MPU</strong> (bảo vệ vùng phẳng)</td>
+<td><strong>MMU</strong> đầy đủ (Virtual Memory + Paging)</td>
+</tr>
+<tr>
+<td>RAM / Flash điển hình</td>
+<td>Vài chục KB – 1 MB SRAM / 128 KB – 2 MB Flash</td>
+<td>64 MB – 4 GB DDR / 16 MB Flash – 32 GB eMMC</td>
+</tr>
+<tr>
+<td>Thời gian khởi động</td>
+<td>Vài ms</td>
+<td>Vài trăm ms (tối ưu) đến vài giây – vài chục giây</td>
+</tr>
+<tr>
+<td>Ngữ cảnh mạnh nhất</td>
+<td>Real-time cứng, siêu tiết kiệm pin, BOM rẻ</td>
+<td>Networking phức tạp, TLS, đa tiến trình, GUI, AI/Camera, bảo mật cao</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ kiểm tra phần cứng trên hệ thống Linux đang chạy</h3>
+<pre><code class="language-bash">lscpu | grep -E &quot;Architecture|Model name|CPU\(s\)&quot;   # Kiến trúc CPU &amp; số nhân
+free -h                                              # Dung lượng RAM khả dụng
+lsblk                                                # Thiết bị lưu trữ (eMMC, SD, NVMe)
+cat /proc/interrupts | head -n 10                    # Interrupt controller (GIC/APIC) &amp; timer IRQ
+dmesg | grep -iE &quot;MMU|Memory:|uart|serial&quot; | head    # Log khởi tạo RAM, MMU, UART lúc boot
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Chọn chip cho sản phẩm mới</strong>: Khi yêu cầu có Ethernet/Wi-Fi + TLS/MQTT + OTA an toàn + web server/giao diện → chọn MPU chạy Linux (vd Allwinner T113/V3s có sẵn 64–128 MB DDR tích hợp bên trong chip dạng SIP giúp giảm độ phức tạp đi dây mạch PCB DDR). Ngược lại, cảm biến dùng pin chạy nhiều năm hoặc điều khiển động cơ chu kỳ µs → chọn MCU + FreeRTOS (hoặc kết hợp SoC dị thể kiểu <strong>i.MX8M / STM32MP1</strong>: Cortex-A chạy Linux + Cortex-M chạy FreeRTOS trên cùng 1 chip).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Ngoại lệ Linux không cần MMU (<code>CONFIG_MMU=n</code> / uClinux)</strong>: Một số nền tảng hỗ trợ Linux không MMU. Khi đó không thể dựa vào bảng trang để tách tiến trình hay dùng fork theo cơ chế copy-on-write. Cần kiểm tra hỗ trợ của kernel, thư viện và ứng dụng cho từng bo.</li>
+<li><strong>Đừng chỉ nhìn thông số phần cứng — hãy kiểm tra Mainline Linux &amp; BSP Support</strong>: Một SoC cấu hình mạnh nhưng SDK kernel cũ rích (vd kernel 4.9 đóng mã nguồn, thiếu driver mainline) sẽ khiến chi phí maintain, vá lỗi bảo mật và nâng cấp về sau tăng gấp nhiều lần.</li>
+</ul>
+<hr />
+<h2>1. Linux Architecture, Kernel Space vs User Space &amp; System Call</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Kiến trúc Linux chia làm 3 lớp chính, được bảo vệ bằng mức đặc quyền phần cứng (CPU Privilege Levels: ARM <code>EL0</code>/<code>EL1</code>, x86 <code>Ring 3</code>/<code>Ring 0</code>):</p>
+<pre><code>+-------------------------------------------------------------+
+| User Space (EL0 / Ring 3) — Không gian địa chỉ ảo riêng     |
+|  [Ứng dụng C/C++]  [Shell / Bash]  [Daemons]                |
+|        |                 |                                  |
+|  [Thư viện chuẩn: glibc / musl]  (wrapper: open, read...)   |
++========|=================|==================================+
+         | System Call (lệnh SVC trên ARM / SYSCALL trên x86)
++========v=================v==================================+
+| Kernel Space (EL1 / Ring 0) — Toàn quyền truy cập phần cứng |
+|  [Syscall Interface]                                        |
+|  [VFS] [Process Sched] [Memory Mgmt] [Network Stack]        |
+|  [Device Drivers: GPIO, I2C, SPI, Ethernet, DMA...]         |
++-------------------------------------------------------------+
+| Hardware: CPU, MMU, RAM, Flash, Peripherals                 |
++-------------------------------------------------------------+
+</code></pre>
+<ul>
+<li><strong>User Space</strong>: Nơi chạy ứng dụng, shell, thư viện (<code>glibc</code>/<code>musl</code>). Truy cập trang không hợp lệ có thể dẫn tới SIGSEGV. Nếu ghi vượt biên mảng nhưng vẫn nằm trong trang được phép ghi, MMU không phát hiện được lỗi logic đó.</li>
+<li><strong>Kernel Space</strong>: Chạy nhân Linux (monolithic kernel) và driver. Một lỗi truy cập con trỏ ở đây gây <strong>Kernel Panic</strong> (treo toàn hệ thống, tương đương HardFault trên MCU).</li>
+<li><strong>System Call (Syscall)</strong>: Cổng giao tiếp duy nhất và an toàn từ User Space vào Kernel Space. Ứng dụng thường gọi hàm wrapper trong C library (vd <code>write()</code>), thư viện nạp số hiệu syscall (syscall number) vào thanh ghi (ARM64: <code>x8</code>, x86-64: <code>rax</code>) và thực thi lệnh trap (<code>svc #0</code> / <code>syscall</code>) để CPU chuyển sang chế độ đặc quyền.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Đặc điểm</th>
+<th>Function Call thường</th>
+<th>System Call</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Chuyển mức đặc quyền CPU</td>
+<td>Không (vẫn ở EL0/Ring 3)</td>
+<td>Có (EL0 → EL1 → EL0)</td>
+</tr>
+<tr>
+<td>Chi phí (latency)</td>
+<td>Vài chu kỳ CPU (~ns)</td>
+<td>Hàng trăm ns đến µs (save context, flush pipeline/KPTI)</td>
+</tr>
+<tr>
+<td>Không gian bộ nhớ</td>
+<td>Chung stack/heap tiến trình</td>
+<td>Chuyển sang Kernel Stack, copy dữ liệu (<code>copy_from_user</code>)</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa</h3>
+<p>Gọi syscall trực tiếp không qua wrapper <code>write()</code>, và theo dõi syscall của một lệnh bằng <code>strace</code>:</p>
+<pre><code class="language-c">#define _GNU_SOURCE
+#include &lt;unistd.h&gt;
+#include &lt;sys/syscall.h&gt;
+
+int main(void) {
+    const char msg[] = &quot;Hello via raw syscall\n&quot;;
+    /* Tương đương write(1, msg, sizeof(msg) - 1) */
+    syscall(SYS_write, STDOUT_FILENO, msg, sizeof(msg) - 1);
+    return 0;
+}
+</code></pre>
+<pre><code class="language-bash"># Soi toàn bộ syscall khi thực thi chương trình (cực kỳ hữu ích khi debug)
+strace -e trace=openat,read,write ./a.out
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Khi chương trình trên board Embedded lỗi &quot;Permission denied&quot; hoặc &quot;No such file or directory&quot; mà không in rõ file nào, chạy <code>strace</code> giúp thấy ngay syscall <code>openat()</code> nào thất bại và mã <code>errno</code> trả về.</li>
+<li>Tối ưu hiệu năng I/O: gom nhiều lần ghi nhỏ thành 1 lần <code>write()</code> lớn (buffering) để giảm số lần chuyển đổi User ↔ Kernel.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Nhầm lẫn C library call và Syscall</strong>: <code>printf()</code>, <code>fopen()</code>, <code>malloc()</code> là hàm User Space (glibc); chúng <em>có thể</em> gọi syscall (<code>write</code>, <code>openat</code>, <code>brk</code>/<code>mmap</code>) bên dưới nhưng không phải gọi 1-1.</li>
+<li>Một số syscall thường xuyên như <code>gettimeofday()</code>, <code>clock_gettime()</code> được tối ưu qua <strong>vDSO</strong> (virtual Dynamic Shared Object) — kernel map sẵn trang nhớ đọc-only chứa thời gian vào User Space để tránh tốn chi phí trap.</li>
+</ul>
+<hr />
+<details>
+<summary>Ôn lại kiến thức nền nếu cần</summary>
+<h2>2. Shell, Bash, Linux Commands &amp; Shell Scripting</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Shell</strong>: Chương trình thông dịch lệnh (command interpreter) chạy ở User Space, nhận chuỗi lệnh từ người dùng/script, phân tích cú pháp, gọi <code>fork()</code> + <code>exec()</code> để chạy các binary tương ứng.</li>
+<li><strong>Bash (Bourne-Again SHell)</strong>: Shell phổ biến nhất trên desktop/server Linux (hỗ trợ array, <code>[[ ]]</code>, process substitution). Trên Embedded Linux siêu nhẹ (BusyBox), shell mặc định thường là <strong>ash</strong> hoặc <strong>dash</strong> (tuân chuẩn <strong>POSIX <code>/bin/sh</code></strong> — không có tính năng mở rộng của Bash).</li>
+<li><strong>Linux Commands</strong>: Gồm 2 loại:
+<ul>
+<li><em>Built-in</em> (<code>cd</code>, <code>export</code>, <code>echo</code>, <code>exit</code>): Chạy trực tiếp trong tiến trình shell (vì <code>cd</code> cần đổi thư mục làm việc của chính shell đó).</li>
+<li><em>External binary</em> (<code>/bin/ls</code>, <code>/usr/bin/grep</code>, hoặc symlink tới <code>/bin/busybox</code>). Kiểm tra bằng <code>type &lt;cmd&gt;</code>.</li>
+</ul>
+</li>
+<li><strong>Shell Scripting</strong>: Tự động hóa quy trình build, khởi động dịch vụ, kiểm tra phần cứng trên target.</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<p>Script kiểm tra sức khỏe dịch vụ Embedded (viết chuẩn POSIX <code>/bin/sh</code> hoặc Bash an toàn):</p>
+<pre><code class="language-bash">#!/usr/bin/env bash
+set -euo pipefail   # -e: dừng khi lỗi; -u: báo lỗi biến chưa khai báo; pipefail: bắt lỗi trong pipe
+
+readonly LOG_DIR=&quot;/var/log/sensor&quot;
+readonly TARGET_IFACE=&quot;${1:-eth0}&quot;   # Tham số $1, mặc định là eth0
+
+if [[ ! -d &quot;$LOG_DIR&quot; ]]; then
+    mkdir -p &quot;$LOG_DIR&quot;
+fi
+
+# Kiểm tra giao diện mạng có link UP hay không
+if ip link show &quot;$TARGET_IFACE&quot; 2&gt;/dev/null | grep -q &quot;state UP&quot;; then
+    printf '[OK] %s is UP\n' &quot;$TARGET_IFACE&quot;
+else
+    printf '[ERR] %s is DOWN\n' &quot;$TARGET_IFACE&quot; &gt;&amp;2
+    exit 1
+fi
+</code></pre>
+<p>Các nhóm lệnh cốt lõi kỹ sư Embedded dùng hàng ngày:</p>
+<ul>
+<li>Hệ thống &amp; phần cứng: <code>uname -a</code>, <code>dmesg -T</code>, <code>lscpu</code>, <code>free -h</code>, <code>df -h</code>, <code>lsblk</code>, <code>lsusb</code>, <code>lspci</code>.</li>
+<li>File &amp; tìm kiếm: <code>find /etc -name &quot;*.conf&quot;</code>, <code>grep -rn &quot;eth0&quot; /etc/</code>, <code>awk</code>, <code>sed</code>, <code>tar -czf</code>, <code>dd</code>, <code>hexdump -C</code>.</li>
+<li>Tiến trình &amp; mạng: <code>ps aux</code>, <code>top</code>/<code>htop</code>, <code>ss -tulpn</code>, <code>ip addr</code>, <code>ip route</code>, <code>ping</code>.</li>
+</ul>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Viết init script (<code>/etc/init.d/</code>), script OTA update, script test dây chuyền sản xuất (factory test: kiểm tra UART, GPIO, Wi-Fi, lưu log).</li>
+<li>Viết wrapper script trong CI/CD build Yocto/Buildroot.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bashism trên BusyBox</strong>: Viết <code>#!/bin/sh</code> nhưng dùng <code>[[ ]]</code> hoặc mảng <code>arr=(a b)</code> sẽ chạy được trên PC (nếu <code>/bin/sh</code> trỏ tới bash) nhưng <strong>chết ngay</strong> trên board nhúng chạy BusyBox <code>ash</code>. Luôn test với <code>shellcheck</code> hoặc viết thuần POSIX nếu target không cài Bash.</li>
+<li><strong>Quên ngoặc kép <code>&quot;$var&quot;</code></strong>: Khi biến chứa dấu cách hoặc rỗng, lệnh <code>rm -rf $DIR/*</code> có thể biến thành <code>rm -rf /*</code> (thảm họa). Luôn bao biến bằng <code>&quot;$var&quot;</code>.</li>
+</ul>
+<hr />
+<h2>3. Filesystem Hierarchy (FHS), Users, Groups &amp; Permissions</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Linux không có ổ <code>C:\</code>, <code>D:\</code>. Mọi phân vùng (Flash, SD card, RAM disk, NFS) đều được gắn (<strong>mount</strong>) vào một cây thư mục duy nhất gốc <code>/</code> theo chuẩn <strong>FHS (Filesystem Hierarchy Standard)</strong>:</p>
+<table>
+<thead>
+<tr>
+<th>Thư mục</th>
+<th>Vai trò cốt lõi</th>
+<th>Ghi chú Embedded</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/bin</code>, <code>/sbin</code></td>
+<td>Binary thiết yếu cho user / root (<code>sh</code>, <code>ls</code>, <code>mount</code>, <code>init</code>)</td>
+<td>Thường chứa symlink tới <code>busybox</code></td>
+</tr>
+<tr>
+<td><code>/usr</code></td>
+<td>Ứng dụng, thư viện (<code>/usr/bin</code>, <code>/usr/lib</code>, <code>/usr/include</code>)</td>
+<td>Có thể đặt trên phân vùng Read-Only (SquashFS)</td>
+</tr>
+<tr>
+<td><code>/etc</code></td>
+<td>File cấu hình hệ thống (<code>passwd</code>, <code>fstab</code>, <code>network/</code>)</td>
+<td>Cần writable hoặc overlayfs nếu lưu config</td>
+</tr>
+<tr>
+<td><code>/dev</code></td>
+<td>Device nodes đại diện phần cứng (<code>/dev/ttyS0</code>, <code>/dev/i2c-1</code>, <code>/dev/mtd0</code>)</td>
+<td>Quản lý bởi <code>devtmpfs</code> + <code>udev</code>/<code>mdev</code></td>
+</tr>
+<tr>
+<td><code>/proc</code></td>
+<td>Pseudo-FS (RAM) xuất thông tin Kernel &amp; Process (<code>/proc/cpuinfo</code>, <code>/proc/&lt;pid&gt;/maps</code>)</td>
+<td>Không tốn dung lượng Flash</td>
+</tr>
+<tr>
+<td><code>/sys</code></td>
+<td>Pseudo-FS (<code>sysfs</code>) xuất cây thiết bị, driver, GPIO, thermal, power</td>
+<td>Giao tiếp cấu hình driver từ user space</td>
+</tr>
+<tr>
+<td><code>/var</code>, <code>/tmp</code></td>
+<td>Dữ liệu thay đổi (log, spool) và file tạm</td>
+<td><code>/tmp</code> thường mount <code>tmpfs</code> (RAM) tránh mòn Flash</td>
+</tr>
+<tr>
+<td><code>/lib</code></td>
+<td>Shared libraries cốt lõi &amp; kernel modules (<code>/lib/modules/&lt;ver&gt;</code>)</td>
+<td>Nơi chứa <code>ld-linux*.so</code> và <code>libc.so</code></td>
+</tr>
+<tr>
+<td><code>/boot</code>, <code>/mnt</code>, <code>/opt</code></td>
+<td>Kernel image/DTB; điểm mount tạm; phần mềm hãng thứ 3</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Users &amp; Groups</strong>: Định danh bằng số nguyên <strong>UID</strong> và <strong>GID</strong> (lưu trong <code>/etc/passwd</code>, <code>/etc/group</code>, mật khẩu hash trong <code>/etc/shadow</code>). <code>UID 0</code> là <code>root</code> (toàn quyền). Mỗi tiến trình mang <em>Real UID</em>, <em>Effective UID (EUID)</em> (dùng để kernel kiểm tra quyền truy cập), và <em>Saved UID</em>.</li>
+<li><strong>Permissions (9 bit cơ bản + 3 bit đặc biệt)</strong>:
+<ul>
+<li>Cơ bản: <code>r</code> (4), <code>w</code> (2), <code>x</code> (1) chia cho 3 nhóm <strong>User (u) / Group (g) / Others (o)</strong>. Với <em>thư mục</em>, <code>r</code> là liệt kê tên file, <code>w</code> là tạo/xóa file trong đó, <code>x</code> là quyền đi qua (<code>cd</code>/truy cập inode bên trong).</li>
+<li><strong>SUID (<code>4000</code>, <code>rwsr-xr-x</code>)</strong>: Khi thực thi file có SUID, EUID của tiến trình đổi thành chủ sở hữu file (vd <code>/usr/bin/passwd</code> chạy với quyền <code>root</code> để sửa <code>/etc/shadow</code>).</li>
+<li><strong>SGID (<code>2000</code>, <code>rwxr-sr-x</code>)</strong>: Trên file thực thi → chạy với EGID của group file. Trên <em>thư mục</em> → file mới tạo bên trong tự thừa hưởng group của thư mục đó.</li>
+<li><strong>Sticky bit (<code>1000</code>, <code>rwxrwxrwt</code>)</strong>: Trên thư mục công cộng như <code>/tmp</code>, mọi user đều tạo được file nhưng <em>chỉ chủ sở hữu file (hoặc root)</em> mới xóa/đổi tên được file của mình.</li>
+<li><strong>umask</strong>: Mặt nạ trừ bit quyền mặc định khi tạo file mới. File mặc định bắt đầu từ <code>0666</code>, thư mục từ <code>0777</code>. Công thức: <code>mode = default &amp; ~umask</code>. Ví dụ <code>umask 0022</code> → file mới là <code>0644</code> (<code>rw-r--r--</code>), thư mục mới là <code>0755</code> (<code>rwxr-xr-x</code>).</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Cấp quyền đọc/ghi serial port cho user bình thường mà không cần sudo
+sudo usermod -aG dialout devuser
+
+# Tạo thư mục chia sẻ nhóm: mọi file tạo trong đó thuộc group &quot;embedded&quot;
+sudo mkdir -p /opt/shared
+sudo chgrp embedded /opt/shared
+sudo chmod 2775 /opt/shared      # 2 = SGID, 775 = rwxrwxr-x
+
+# Kiểm tra umask và quyền file thực tế
+umask                            # vd: 0022
+ls -ld /tmp /usr/bin/passwd
+# drwxrwxrwt ... /tmp            (t = Sticky bit + x)
+# -rwsr-xr-x ... /usr/bin/passwd (s = SUID + x)
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Nguyên tắc <strong>Least Privilege</strong> trên sản phẩm IoT/Gateway: không chạy daemon ứng dụng dưới quyền <code>root</code>; tạo user riêng (<code>appuser</code>), gán vào các group thiết bị cần thiết (<code>gpio</code>, <code>i2c</code>, <code>dialout</code>) thông qua <code>udev rules</code>.</li>
+<li>Trên Flash (eMMC/NAND), mount <code>/</code> dạng Read-Only (<code>ro</code>), chỉ mở <code>tmpfs</code> cho <code>/tmp</code>, <code>/run</code> và một phân vùng riêng cho <code>/data</code> để tránh hỏng filesystem khi mất điện đột ngột.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy <code>chmod 777</code></strong>: Giải quyết lỗi quyền bằng <code>chmod 777</code> mở toang lỗ hổng bảo mật; ngoài ra SSH sẽ <em>từ chối</em> dùng private key nếu quyền rộng hơn <code>600</code>.</li>
+<li><strong>SUID trên shell script</strong>: Linux Kernel <strong>bỏ qua bit SUID trên script</strong> (<code>#!/bin/sh</code>) để chống lỗ hổng race condition/injection; SUID chỉ có tác dụng trên binary ELF.</li>
+<li>Chữ <code>S</code>/<code>T</code> viết HOA trong <code>ls -l</code> (vd <code>rwSr-xr-x</code>) nghĩa là có bật SUID/Sticky nhưng <strong>thiếu bit <code>x</code></strong> ở bên dưới → thường là cấu hình sai.</li>
+</ul>
+<hr />
+<h2>4. Environment Variables, Standard Streams, Redirection &amp; Pipeline</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Environment Variables</strong>: Tập các cặp <code>KEY=VALUE</code> nằm ở đỉnh stack của tiến trình, truyền từ tiến trình cha sang con khi <code>fork()</code>/<code>exec()</code>. Ví dụ cốt lõi: <code>PATH</code> (thứ tự tìm binary), <code>LD_LIBRARY_PATH</code> (đường dẫn tìm <code>.so</code>), <code>HOME</code>, <code>ARCH</code>, <code>CROSS_COMPILE</code>.
+<ul>
+<li>Biến shell nội bộ (<code>FOO=1</code>) chỉ tồn tại trong shell hiện tại; dùng <code>export FOO=1</code> để đẩy vào môi trường truyền cho tiến trình con.</li>
+</ul>
+</li>
+<li><strong>Standard Streams (3 File Descriptor mở sẵn cho mọi tiến trình)</strong>:
+<ul>
+<li><code>stdin</code> (<strong>FD 0</strong>): Luồng nhập chuẩn (mặc định: bàn phím/terminal).</li>
+<li><code>stdout</code> (<strong>FD 1</strong>): Luồng xuất dữ liệu chuẩn (mặc định: terminal, <strong>line-buffered</strong> nếu nối terminal, <strong>fully-buffered</strong> nếu redirect ra file/pipe!).</li>
+<li><code>stderr</code> (<strong>FD 2</strong>): Luồng xuất lỗi (mặc định: <strong>unbuffered</strong> để lỗi hiển thị ngay cả khi chương trình crash).</li>
+</ul>
+</li>
+<li><strong>Redirection</strong>: Shell dùng syscall <code>open()</code> + <code>dup2()</code> để trỏ lại FD 0, 1, 2 sang file hoặc FD khác trước khi <code>exec()</code>.</li>
+<li><strong>Pipeline (<code>cmd1 | cmd2</code>)</strong>: Tạo một kernel buffer (anonymous pipe, mặc định 64 KB trên Linux) nối <code>stdout</code> của <code>cmd1</code> trực tiếp vào <code>stdin</code> của <code>cmd2</code>. Hai lệnh chạy <strong>đồng thời</strong>, tự động điều tiết tốc độ (backpressure: pipe đầy thì <code>cmd1</code> ngủ, pipe rỗng thì <code>cmd2</code> ngủ).</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># 1. Truyền biến môi trường chỉ cho 1 lệnh duy nhất (không làm bẩn shell hiện tại)
+ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- make -j$(nproc)
+
+# 2. Redirection chuẩn: tách stdout và stderr, hoặc gộp cả hai
+./sensor_app &gt; out.log 2&gt; err.log        # tách riêng
+./sensor_app &gt; all.log 2&gt;&amp;1              # ĐÚNG: trỏ FD 1 vào all.log trước, rồi FD 2 vào nơi FD 1 đang trỏ
+./sensor_app 2&gt;&amp;1 &gt; all.log              # SAI: FD 2 trỏ ra màn hình cũ, sau đó mới đổi FD 1!
+
+# 3. Đọc log kernel liên tục, lọc lỗi I2C, vừa in màn hình vừa ghi file
+dmesg -w | grep --line-buffered -i &quot;i2c&quot; | tee i2c_debug.log
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Chạy daemon dưới <code>systemd</code> hoặc container: ghi log ra <code>stdout</code>/<code>stderr</code> thay vì tự xoay file log, để hệ thống ngoài thu thập.</li>
+<li>Phân tích log hàng trăm MB trên board nhúng bằng chuỗi pipe (<code>zcat app.log.gz | awk '/ERR/ {print $4}' | sort | uniq -c | sort -nr | head</code>) mà không tốn RAM đọc hết file.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy buffering của <code>stdout</code> trong Pipe</strong>: Khi viết app C dùng <code>printf(&quot;temp=%d\n&quot;, t);</code> rồi pipe sang <code>grep</code> hoặc redirect vào file, <code>stdout</code> chuyển từ line-buffered sang fully-buffered (4 KB) → người dùng thấy log <strong>không in ra</strong> dù app vẫn đang chạy. Khắc phục: gọi <code>fflush(stdout)</code>, <code>setvbuf(stdout, NULL, _IOLBF, 0)</code>, hoặc chạy qua <code>stdbuf -oL</code>.</li>
+<li><strong>Thứ tự <code>&gt; file 2&gt;&amp;1</code></strong>: Shell xử lý redirection từ trái sang phải. Ghi ngược <code>2&gt;&amp;1 &gt; file</code> là lỗi kinh điển.</li>
+</ul>
+<hr />
+<h2>5. Package Management</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Package Manager giải quyết việc đóng gói binary + config + script cài đặt, quản lý <strong>dependency tree</strong>, chữ ký số xác thực và nâng cấp/gỡ bỏ sạch sẽ.</p>
+<table>
+<thead>
+<tr>
+<th>Hệ sinh thái</th>
+<th>Định dạng gói</th>
+<th>Low-level tool</th>
+<th>High-level tool (tự giải dependency)</th>
+<th>Ngữ cảnh phổ biến</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Debian / Ubuntu</strong></td>
+<td><code>.deb</code></td>
+<td><code>dpkg</code></td>
+<td><code>apt</code> / <code>apt-get</code></td>
+<td>Host dev PC, Raspberry Pi, Jetson</td>
+</tr>
+<tr>
+<td><strong>RHEL / Fedora</strong></td>
+<td><code>.rpm</code></td>
+<td><code>rpm</code></td>
+<td><code>dnf</code> (trước là <code>yum</code>)</td>
+<td>Enterprise Linux, một số hệ thống Yocto cấu hình <code>PACKAGE_CLASSES = &quot;package_rpm&quot;</code></td>
+</tr>
+<tr>
+<td><strong>Embedded Linux</strong></td>
+<td><code>.ipk</code> (cấu trúc giống <code>.deb</code>)</td>
+<td>—</td>
+<td><code>opkg</code></td>
+<td>OpenWrt, Yocto/OpenEmbedded tối giản</td>
+</tr>
+</tbody>
+</table>
+<p><em>Lưu ý</em>: Trên nhiều hệ thống Embedded Linux sản xuất (Buildroot, Yocto tối ưu dung lượng), <strong>không cài sẵn package manager</strong> trên target để tiết kiệm Flash và khóa chặt phiên bản firmware; cập nhật phần mềm dùng cơ chế <strong>A/B OTA image</strong> (RAUC, Mender, SWUpdate) thay vì <code>apt upgrade</code>.</p>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Debian/Ubuntu (Host dev)
+sudo apt update &amp;&amp; sudo apt install -y build-essential gdb-multiarch
+dpkg -L libssl-dev            # Xem gói này đã cài những file nào ở đâu
+dpkg -S /usr/include/stdio.h  # Tra ngược file này thuộc gói nào
+
+# OpenWrt / Yocto target dùng opkg
+opkg update
+opkg install tcpdump strace
+opkg files tcpdump
+
+# Fedora / RHEL
+sudo dnf install -y gcc-c++ strace
+rpm -qf /usr/bin/gcc          # Tra ngược file thuộc gói RPM nào
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Trên host Linux, dùng <code>dpkg -S</code> / <code>apt-file search</code> để tìm gói <code>-dev</code> chứa header bị thiếu khi biên dịch cross-toolchain hoặc kernel (<code>libncurses-dev</code>, <code>libssl-dev</code>, <code>bison</code>, <code>flex</code>).</li>
+<li>Trên router OpenWrt hay thiết bị phát triển nội bộ dùng Yocto, dựng local HTTP feed server và dùng <code>opkg</code> để đẩy nhanh gói ứng dụng <code>.ipk</code> lên board khi dev thay vì flash lại toàn bộ image.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Không dùng <code>apt</code>/<code>opkg</code> cập nhật từng gói lẻ ở môi trường production IoT</strong> nếu không có cơ chế rollback: mất điện giữa chừng khi đang giải nén <code>libc</code> có thể làm brick thiết bị (khác hoàn toàn A/B partition atomic update).</li>
+<li>Trên Debian/Ubuntu, gói thư viện runtime (<code>libfoo</code>) và gói header phát triển (<code>libfoo-dev</code>) tách riêng — thiếu header khi biên dịch là do chưa cài gói <code>-dev</code> (hoặc <code>-devel</code> trên RPM).</li>
+</ul>
+<hr />
+</details>
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ul>
+<li><strong>Chi phí thực sự của Syscall &amp; Spectre/Meltdown (KPTI)</strong>: Trên CPU hiện đại, cơ chế bảo vệ Kernel Page Table Isolation (KPTI) khiến mỗi syscall phải đổi bảng trang nhớ và làm suy giảm TLB hit rate. Đây là lý do các ứng dụng hiệu năng cực cao sinh ra <code>io_uring</code>, <code>vDSO</code>, và <code>eBPF</code> để giảm thiểu tần suất chuyển ngữ cảnh User ↔ Kernel.</li>
+<li><strong>Capabilities thay vì Root toàn phần</strong>: Linux chia nhỏ quyền <code>root</code> thành hàng chục <strong>Linux Capabilities</strong> (<code>CAP_NET_BIND_SERVICE</code> để mở port &lt; 1024, <code>CAP_SYS_NICE</code> để đặt độ ưu tiên RT, <code>CAP_NET_RAW</code> để mở raw socket). Thay vì bật SUID root cho binary, hãy gán đúng capability cần thiết bằng <code>setcap cap_net_raw+ep ./my_sniffer</code>.</li>
+<li><strong>Không nên nhầm <code>BusyBox</code> là một shell đơn thuần</strong>: BusyBox là một <strong>multi-call binary</strong> duy nhất (khoảng ~1 MB) gộp hơn 300 tiện ích (<code>sh</code>, <code>ls</code>, <code>mount</code>, <code>vi</code>, <code>udhcpc</code>...). Khi bạn gọi <code>/bin/ls</code> (là symlink tới <code>/bin/busybox</code>), BusyBox đọc <code>argv[0]</code> để quyết định chạy hàm <code>ls_main()</code>. Hiểu điều này giải thích vì sao các tùy chọn lệnh trên board nhúng bị cắt giảm so với GNU Coreutils trên Ubuntu.</li>
+</ul>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li>Tại sao một vi điều khiển ARM Cortex-M4 (512 KB Flash, 128 KB RAM) không chạy được Linux tiêu chuẩn? Nêu ít nhất 4 thành phần phần cứng điển hình của một SoC chạy Linux và giải thích vai trò của từng thành phần.</li>
+<li>Tại sao một lỗi dereference con trỏ <code>NULL</code> trong ứng dụng User Space chỉ làm crash riêng tiến trình đó, còn trong Kernel Module lại làm treo cả board? Cơ chế phần cứng nào đứng sau sự bảo vệ này?</li>
+<li>Giải thích sự khác biệt giữa <code>./app &gt; log.txt 2&gt;&amp;1</code> và <code>./app 2&gt;&amp;1 &gt; log.txt</code>, và tại sao <code>printf()</code> không thấy xuất hiện ngay lập tức khi redirect vào file hoặc pipe?</li>
+<li>Trên một thư mục có quyền <code>drwxrwxrwt</code> và một file thực thi có quyền <code>-rwsr-xr-x</code>, chữ <code>t</code> và <code>s</code> có ý nghĩa cụ thể gì? Tại sao Linux bỏ qua bit SUID trên Bash script?</li>
+<li>Một script viết bằng Bash chạy ngon trên PC Ubuntu nhưng báo lỗi cú pháp khi chạy trên board Embedded dùng BusyBox. Nguyên nhân thường gặp nhất là gì và phòng tránh ra sao?</li>
+<li>Khi nào nên dùng <code>opkg</code>/<code>apt</code> trên thiết bị Embedded và khi nào nên loại bỏ hoàn toàn package manager để dùng cập nhật image A/B?</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../01-cai-dat-va-lab/README.html">← 02.01</a> · <a href="../03-terminal-va-shell/README.html">02.03 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

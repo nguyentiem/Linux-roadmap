@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>08.07 · Quan sát và vận hành dịch vụ</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>08.07 · Quan sát và vận hành dịch vụ</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Quản trị hệ thống và SRE</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../06-ansible/README.html">← 08.06</a> · <a href="../08-backup-recovery/README.html">08.08 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L29</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Tỷ lệ lỗi thấp có che được sự cố không?</h2>
+<p><img src="diagrams/29.drawio.svg" alt="990 lần đọc tốt → 10 lần ghi lỗi → Ghi lỗi 100%" /></p>
+<p><strong>Cơ chế.</strong> Nếu chỉ có 10 yêu cầu ghi và tất cả đều lỗi thì tỷ lệ lỗi chung là 1%. Lưu lượng đọc lớn che khuất chức năng ghi đã ngừng hoạt động.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Tách số lỗi theo thao tác rồi chia cho tổng yêu cầu của chính thao tác đó trong cùng khoảng thời gian. Nếu số yêu cầu bằng 0, ghi là chưa có mẫu.</p>
+<p><a href="diagrams/29.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../05-debugging-performance/01-phuong-phap-hieu-nang/README.html">Liên hệ bài 31 — Phương pháp tìm bottleneck</a></p>
+<h2>Mục tiêu: làm sao biết người dùng đang được phục vụ tốt?</h2>
+<p>Một chương trình vẫn chạy nhưng trả lỗi cho mọi yêu cầu. CPU chỉ dùng 10% nhưng người dùng phải đợi nhiều giây vì cơ sở dữ liệu bị chậm. Nếu chỉ đếm tiến trình hoặc xem “active”, bạn có thể bỏ lỡ cả hai tình huống.</p>
+<p><strong>Observability — khả năng quan sát để suy ra trạng thái bên trong</strong> dùng dữ liệu hệ thống phát ra để tìm hiểu điều đang xảy ra. <strong>Monitoring — giám sát</strong> theo dõi tín hiệu đã chọn và phát hiện điều kiện cần xử lý. Hai cách nhìn bổ sung nhau: biết có lỗi là điểm đầu; hiểu lỗi ở đâu cần dữ liệu có ngữ cảnh.</p>
+<p>Sau bài này, bạn cần phân biệt log/metric/trace, định nghĩa SLI/SLO rõ mẫu số, kiểm tra dịch vụ từ bên ngoài, đọc phân bố thời gian và xây alert có hành động. Cần bài 15, 25, 28. Lab chính tạo dịch vụ HTTP giả trên loopback và file trong thư mục tạm; không dừng/restart dịch vụ của host, không gửi thông báo thật.</p>
+<h2>1. Từ yêu cầu của người dùng đến dữ liệu quan sát</h2>
+<p><strong>Service — dịch vụ</strong> là chức năng phục vụ người dùng/chương trình khác. <strong>Process — tiến trình</strong> là một lần chương trình đang hoạt động; có tiến trình không đồng nghĩa chức năng đúng. <strong>Request — yêu cầu</strong> là một lần người dùng/chương trình xin dịch vụ thực hiện việc; <strong>response — phản hồi</strong> là kết quả trả về. <strong>HTTP</strong> là giao thức yêu cầu/phản hồi web; mã trạng thái 200 thường chỉ thành công, 503 chỉ dịch vụ tạm không sẵn sàng; chúng mô tả loại kết quả nhưng nội dung nghiệp vụ cũng cần được xét.</p>
+<p><strong>Proxy — chương trình chuyển tiếp</strong> nhận request rồi gửi đến <strong>backend — thành phần xử lý phía sau</strong>. <strong>Instance — một bản dịch vụ đang hoạt động</strong> có thể là một trong nhiều bản phục vụ cùng chức năng. <strong>Traffic — lưu lượng yêu cầu</strong> là các request đi qua hệ thống. Tình huống xuyên suốt: proxy vẫn chạy trong khi backend không trả dữ liệu.</p>
+<pre><code class="language-text">Người dùng → Proxy → Backend → Nơi lưu dữ liệu
+     ↑          |       |           |
+     |          +───────+───────────+── dữ liệu quan sát
+     |                          |
+Kiểm tra từ ngoài               v
+                         Log / Metric / Trace
+                                |
+                                v
+                      Phân tích và cảnh báo
+</code></pre>
+<p>Mũi tên ngang mô tả đường request; mũi tên xuống là dữ liệu đo/phát ra. Kiểm tra từ ngoài giúp thấy kết quả mà người dùng nhận, còn dữ liệu từng thành phần giúp xác định đoạn hỏng. Nếu chỉ xem proxy active, bạn mới biết chương trình proxy còn hoạt động, chưa biết toàn tuyến phục vụ thành công.</p>
+<h2>2. Log, metric và trace trả lời ba câu hỏi nào?</h2>
+<h3>2.1. Log: sự kiện nào xảy ra, với ngữ cảnh gì?</h3>
+<p><strong>Log — nhật ký sự kiện</strong> ghi một sự việc với thời gian/ngữ cảnh, như “request r17 nhận 503 vì kết nối backend thất bại”. <strong>Timestamp — mốc ngày giờ sự kiện</strong> giúp dựng thứ tự, nhưng cần timezone và đồng hồ đúng. <strong>Request ID — số/chuỗi nhận diện một request</strong> nối các sự kiện của cùng lần việc; không nên dùng nó làm nhãn metric cho mọi request.</p>
+<p><strong>Structured log — nhật ký có cấu trúc</strong> giữ các trường dễ phân tích, chẳng hạn JSON. <strong>JSON</strong> là định dạng dữ liệu theo cặp tên/giá trị; ví dụ giả:</p>
+<pre><code class="language-json">{&quot;timestamp&quot;:&quot;2026-01-01T00:00:00Z&quot;,&quot;request_id&quot;:&quot;r17&quot;,&quot;component&quot;:&quot;proxy&quot;,&quot;status&quot;:503,&quot;duration_ms&quot;:120,&quot;reason&quot;:&quot;backend_unavailable&quot;}
+</code></pre>
+<p><code>Z</code> nghĩa UTC, mốc giờ chuẩn; <strong>ms — mili giây</strong> bằng 1/1.000 giây. Nhìn <code>request_id</code> để tìm sự kiện liên quan, <code>component</code> để biết nơi ghi, <code>reason</code> để định hướng. <code>reason</code> là lời giải thích của chương trình, vẫn cần kiểm chứng bằng nguồn khác. Không ghi mật khẩu/token hoặc dữ liệu người dùng nhạy cảm vào log; <strong>token</strong> là chuỗi chứng minh quyền truy cập.</p>
+<p>Log có thể bị thiếu, trùng hoặc đến muộn; không thấy dòng không tự chứng minh sự kiện chưa xảy ra. Giữ chính sách lưu và quyền đọc phù hợp, cùng khả năng tìm theo trường.</p>
+<h3>2.2. Metric: mức độ và xu hướng đang ra sao?</h3>
+<p><strong>Metric — số đo tổng hợp</strong> thể hiện một đại lượng, như tổng request hoặc bộ nhớ còn dùng được. <strong>Time series — chuỗi mẫu theo thời gian</strong> lưu giá trị của một metric với một tập nhãn. <strong>Label — nhãn phân loại</strong> như route hoặc phương thức; <strong>cardinality — số tổ hợp nhãn/chuỗi riêng</strong> ảnh hưởng tài nguyên lưu và truy vấn.</p>
+<p>Ví dụ <code>requests_total{route=&quot;/health&quot;,status=&quot;200&quot;}</code> là một chuỗi riêng. Nếu dùng <code>user_id</code> hoặc <code>request_id</code> với hàng triệu giá trị, số chuỗi có thể tăng rất lớn. Route nên được chuẩn hóa theo mẫu <code>/users/:id</code>, không lấy toàn URL chứa ID/query làm nhãn không giới hạn. <strong>Instrumentation — gắn điểm đo vào chương trình</strong> là cách tạo số liệu đúng chỗ, không chỉ cài máy chủ giám sát. <a href="https://prometheus.io/docs/practices/instrumentation/">Thực hành instrumentation Prometheus</a>.</p>
+<p>Ba kiểu phổ biến cần đọc đúng:</p>
+<table>
+<thead>
+<tr>
+<th>Kiểu</th>
+<th>Ý nghĩa</th>
+<th>Ví dụ và giới hạn</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Counter, bộ đếm tích lũy</td>
+<td>Tăng khi sự kiện xảy ra, có thể về đầu khi tiến trình restart</td>
+<td>Tổng request; không lấy giá trị hiện tại làm tốc độ</td>
+</tr>
+<tr>
+<td>Gauge, giá trị có thể tăng/giảm</td>
+<td>Đại lượng tại lúc đo</td>
+<td>Request đang xử lý, bộ nhớ available; mẫu không kể hết khoảng giữa hai lần đo</td>
+</tr>
+<tr>
+<td>Histogram, phân bố theo khoảng</td>
+<td>Đếm quan sát thuộc các khoảng và thường có sum/count</td>
+<td>Thời gian request; độ chính xác phụ thuộc cấu trúc khoảng</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Rate — tốc độ</strong> là mức tăng trong một khoảng thời gian, có đơn vị như request/giây. Với counter 100 rồi 160 sau 10 giây, không reset, tốc độ trung bình là 6 request/giây. Nếu restart giữa hai mốc, trừ trực tiếp có thể ra số âm; hàm phù hợp như <code>rate()</code> xử lý reset theo dữ liệu nhưng vẫn phụ thuộc cửa sổ/mẫu có sẵn. <a href="https://prometheus.io/docs/concepts/metric_types/">Kiểu metric Prometheus</a>.</p>
+<p><strong>Bucket — khoảng phân loại</strong> trong classic histogram của Prometheus dùng cận trên và số đếm tích lũy: bucket ≤0,1 s đã nằm trong bucket ≤0,5 s. Không cộng các bucket tích lũy như các nhóm độc lập. <strong>p99 — phân vị 99%</strong> là mốc mà khoảng 99% quan sát không lớn hơn, theo phương pháp tính đã chọn; không là cực đại.</p>
+<p>Không lấy trung bình p99 từng máy để có p99 toàn hệ thống. Hai máy có số lượng và phân bố mẫu khác nhau; cần gộp dữ liệu phân bố tương thích rồi tính phân vị theo trọng số mẫu. Classic histogram cho gộp bucket khi cùng ranh giới và nhãn phù hợp; native histogram có mô hình riêng. Summary có phân vị tính tại client nên không thể gộp tùy ý các giá trị phân vị. <a href="https://prometheus.io/docs/practices/histograms/">Histogram và summary</a>.</p>
+<h3>2.3. Trace: request tốn thời gian ở đoạn nào?</h3>
+<p><strong>Trace — dấu vết thực thi liên kết</strong> nối các bước của một request qua nhiều thành phần. <strong>Span — đoạn công việc trong trace</strong> có mốc bắt đầu/kết thúc, thuộc tính và quan hệ cha/con. <strong>Trace ID</strong> nhận diện đường xử lý; <strong>propagation — truyền ngữ cảnh</strong> chuyển ID/ngữ cảnh giữa proxy/backend để các span nối được.</p>
+<p>Ví dụ trace gồm proxy 800 ms, trong đó backend 750 ms và truy vấn dữ liệu 700 ms. Những span có thể lồng nhau; cộng 800+750+700 sẽ đếm trùng. Nhìn cấu trúc và đoạn chờ để tìm thời gian chi phối. <strong>Sampling — chọn mẫu trace</strong> giữ một phần request để hạn chế chi phí, nên không có trace không tự nghĩa request chưa diễn ra. <a href="https://opentelemetry.io/docs/concepts/signals/traces/">Traces của OpenTelemetry</a>.</p>
+<p>Ba nguồn phối hợp: metric báo lỗi tăng từ 10:05; trace chỉ đoạn dữ liệu chậm; log cung cấp lỗi cụ thể theo ID. Không công cụ nào tự thay đầy đủ hai nguồn còn lại. <a href="https://opentelemetry.io/docs/concepts/signals/">Các tín hiệu OpenTelemetry</a>.</p>
+<h2>3. Health check hỏi dịch vụ sống hay sẵn sàng phục vụ?</h2>
+<p><strong>Health check — phép kiểm tra tình trạng dịch vụ</strong> phải nói điều kiện đạt. <strong>Liveness — kiểm tra có cần khởi động lại bản dịch vụ</strong> thường nhắm tình trạng bản dịch vụ không tự phục hồi được. <strong>Readiness — kiểm tra có nên nhận request mới</strong> xét bản dịch vụ sẵn sàng phục vụ. <strong>Startup check — kiểm tra giai đoạn khởi động</strong> giúp tách khởi động lâu hợp lệ khỏi trạng thái hỏng.</p>
+<p>Các tên probe được Kubernetes dùng với hành động cụ thể, nhưng hệ ngoài Kubernetes phải tự thiết kế hành động phù hợp; chúng không là ba lệnh systemd tự có. <a href="https://kubernetes.io/docs/concepts/workloads/pods/probes/">Tài liệu probe Kubernetes</a>.</p>
+<p>Nếu liveness yêu cầu mọi dependency bên ngoài đều khỏe, một cơ sở dữ liệu chập chờn có thể làm hàng loạt app bị restart và tăng tải. Readiness có thể tạm ngừng chuyển request đến bản chưa phục vụ được mà không nhất thiết restart. <strong>Dependency — phụ thuộc</strong> là thành phần dịch vụ cần để thực hiện việc; cần xét chức năng nào thật sự cần nó, không gộp mọi thứ vào một kiểm tra.</p>
+<p>Một endpoint <code>/health</code> trả 200 chỉ chứng minh điều logic endpoint đó kiểm tra; nếu nó chỉ trả một chuỗi cố định, chưa chứng minh đường dữ liệu chính hoạt động. <strong>Endpoint — điểm gọi cụ thể của dịch vụ</strong>, thường là đường URL và phương thức. Cần thêm <strong>synthetic probe — yêu cầu thử chủ động</strong> mô phỏng thao tác quan trọng, với dữ liệu thử không gây tác động nghiệp vụ thật.</p>
+<h2>4. SLI, SLO và error budget phải cùng mẫu số</h2>
+<p><strong>SLI — Service Level Indicator</strong>, chỉ số đo mức phục vụ, có định nghĩa và cách đo cụ thể. Ví dụ: “tỷ lệ request đủ điều kiện trả kết quả hợp lệ trong 200 ms”. <strong>SLO — Service Level Objective</strong>, mục tiêu cho SLI trên cửa sổ thời gian, như “ít nhất 99,9% trong 30 ngày”. <strong>Error budget — ngân sách phần không đạt</strong> là phần được phép không đạt mục tiêu theo đúng định nghĩa ấy. <a href="https://sre.google/sre-book/service-level-objectives/">SLO của Google SRE</a>.</p>
+<p><strong>Denominator — mẫu số</strong> là tất cả sự kiện đủ điều kiện; <strong>numerator — tử số</strong> là số sự kiện đạt. Phải quyết định trước: request nào tính, retry tính ra sao, lỗi client loại nào loại trừ vì lý do gì, timeout được ghi ở đâu, mốc latency đo từ đâu. Không tùy ý bỏ request lỗi sau khi nhìn số để làm đẹp SLI.</p>
+<p>Ví dụ request-based tự đặt: 1.000.000 request đủ điều kiện trong 30 ngày, SLO 99,9% cho phép 0,1%×1.000.000=1.000 request không đạt. Có 800 không đạt thì đã dùng 80% ngân sách trong cửa sổ đó. Một triệu request không đồng nghĩa số phút cố định: đây là SLI theo request, không phải theo thời gian.</p>
+<p>Nếu có 20 mẫu probe, 15 mã 200 nhưng 5 trong số đó trễ ngưỡng, SLI kết hợp status/latency chỉ có 10/20=50%, không phải 75%. Mã 200 với nội dung sai nghiệp vụ cũng có thể không đạt theo định nghĩa thật. Probe nhỏ dưới đây chỉ dùng tiêu chí kỹ thuật đơn giản để học, không ước lượng SLO tháng đáng tin.</p>
+<h2>5. Lab: nhìn lỗi từ bên ngoài một HTTP service giả</h2>
+<h3>5.1. Tạo môi trường có phạm vi rõ</h3>
+<p>Điều kiện: Linux, Bash, Python 3 và curl. <strong>Loopback — đường mạng quay lại chính máy</strong> ở <code>127.0.0.1</code> giữ dịch vụ thử không nghe trên mạng ngoài. <strong>Port — số cổng nhận kết nối</strong> sẽ được hệ chọn còn trống. Python <code>http.server</code> dùng ở đây làm fixture học tập, không là server production. <a href="https://docs.python.org/3/library/http.server.html">Tài liệu Python http.server</a>.</p>
+<pre><code class="language-bash">lab_dir=$(mktemp -d)
+printf 'Lab directory: %s\n' &quot;$lab_dir&quot;
+cd &quot;$lab_dir&quot; || exit 1
+command -v python3 curl
+</code></pre>
+<p>Lưu <code>fixture.py</code>:</p>
+<pre><code class="language-python">import datetime
+import json
+import pathlib
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        start = time.monotonic()
+        status = 503 if self.path == '/error' else 200
+        if self.path == '/slow':
+            time.sleep(0.3)
+        body = b'lab response\n'
+        self.send_response(status)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        print(json.dumps({
+            'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            'path': self.path, 'status': status,
+            'duration_ms': round((time.monotonic() - start) * 1000, 3)
+        }), flush=True)
+    def log_message(self, format, *args):
+        pass
+
+server = HTTPServer(('127.0.0.1', 0), Handler)
+pathlib.Path('ready.json').write_text(json.dumps({'port': server.server_port}))
+server.serve_forever()
+</code></pre>
+<p>Server trả 503 cho <code>/error</code>, ngủ 0,3 giây rồi trả 200 cho <code>/slow</code>, còn đường khác trả 200 nhanh. <strong>Monotonic clock — đồng hồ đo khoảng tăng đơn điệu</strong> dùng đo duration; đồng hồ ngày giờ UTC dùng timestamp. Port 0 yêu cầu hệ chọn cổng rảnh, file <code>ready.json</code> báo cổng thực. Log server đo đoạn xử lý phía server, khác toàn thời gian curl nhìn thấy.</p>
+<h3>5.2. Khởi chạy fixture và thu probe, giữ cả exit status</h3>
+<pre><code class="language-bash">python3 fixture.py &gt; server.log 2&gt; server-errors.log &amp;
+fixture_pid=$!
+# Dọn đúng tiến trình của lab nếu shell thoát sớm.
+trap 'kill &quot;$fixture_pid&quot; 2&gt;/dev/null || true; wait &quot;$fixture_pid&quot; 2&gt;/dev/null || true' EXIT
+for _ in {1..50}; do
+    [[ -s ready.json ]] &amp;&amp; break
+    sleep 0.1
+done
+if [[ ! -s ready.json ]]; then
+    cat server-errors.log
+    exit 1
+fi
+lab_port=$(python3 -c 'import json; print(json.load(open(&quot;ready.json&quot;))[&quot;port&quot;])')
+printf 'timestamp\tpath\thttp_code\tseconds\tcurl_exit\n' &gt; probe.tsv
+for i in {1..20}; do
+    if (( i &lt;= 10 )); then route=/ok
+    elif (( i &lt;= 15 )); then route=/error
+    else route=/slow
+    fi
+    stamp=$(date -u +%FT%TZ)
+    if measured=$(curl --noproxy '*' --silent --show-error --max-time 2 --output /dev/null \
+        --write-out '%{http_code}\t%{time_total}' \
+        &quot;http://127.0.0.1:$lab_port$route&quot; 2&gt;&gt; probe-errors.log); then
+        curl_status=0
+    else
+        curl_status=$?
+    fi
+    printf '%s\t%s\t%s\t%s\n' &quot;$stamp&quot; &quot;$route&quot; &quot;$measured&quot; &quot;$curl_status&quot; &gt;&gt; probe.tsv
+done
+cat probe.tsv
+</code></pre>
+<p><strong>PID — số nhận diện tiến trình</strong> của fixture được lưu bằng <code>$!</code>; <code>kill</code> gửi tín hiệu đến đúng process của lab, không dùng <code>killall python3</code>. <strong>Trap — tác vụ shell chạy khi có sự kiện</strong> ở đây dọn fixture khi thoát. <code>--noproxy '*'</code> bỏ proxy từ môi trường cho yêu cầu loopback của lab; <code>curl --max-time 2</code> giới hạn một request; <code>%{time_total}</code> là giây theo góc nhìn client. <code>2&gt;&gt;</code> nối lỗi vào file riêng, không bỏ bằng chứng lỗi.</p>
+<p>Không dùng <code>--fail</code> trong phép đo này để phân biệt: HTTP 503 vẫn có thể có <code>curl_exit=0</code> vì trao đổi HTTP đã thành công về vận chuyển, còn ứng dụng trả lỗi. Lỗi kết nối có thể là code <code>000</code> và exit khác 0; <code>000</code> không là HTTP status thật. <a href="https://curl.se/docs/manpage.html">Manual curl</a>.</p>
+<p>Đây là 20 probe tuần tự, không là <strong>load benchmark — phép thử năng lực chịu tải</strong>. Không có nhiều client đồng thời, không đo giới hạn throughput; mỗi request mới chỉ gửi sau request trước hoàn tất.</p>
+<h3>5.3. Tính SLI từ định nghĩa, không chỉ đếm 200</h3>
+<p>Lưu <code>analyse.py</code>:</p>
+<pre><code class="language-python">import csv
+import math
+
+with open('probe.tsv') as source:
+    rows = list(csv.DictReader(source, delimiter='\t'))
+threshold_seconds = 0.2
+valid_transport = [r for r in rows if int(r['curl_exit']) == 0]
+good = [r for r in rows if int(r['curl_exit']) == 0
+        and r['http_code'] == '200'
+        and float(r['seconds']) &lt;= threshold_seconds]
+print('eligible:', len(rows), 'good:', len(good))
+if rows:
+    print('SLI:', f'{100 * len(good) / len(rows):.2f}%')
+values = sorted(float(r['seconds']) for r in valid_transport)
+if values:
+    p99 = values[math.ceil(0.99 * len(values)) - 1]
+    print('transport-completed duration_seconds p99:', p99, 'max:', values[-1])
+else:
+    print('No transport-completed samples')
+print('http_503:', sum(r['http_code'] == '503' for r in rows))
+print('transport_failed:', sum(int(r['curl_exit']) != 0 for r in rows))
+</code></pre>
+<pre><code class="language-bash">python3 analyse.py
+cat server.log
+cat probe-errors.log
+</code></pre>
+<p>Định nghĩa mẫu: mọi lượt probe là đủ điều kiện, kể cả lỗi; tốt khi vận chuyển thành công, code 200 và duration≤0,2 giây. Bình thường bộ dữ liệu tạo ra 10 tốt/20=50%, 5 code 503, 5 code 200 chậm. Nếu <code>/ok</code> cũng chậm do tải máy, số tốt có thể ít hơn 10; đọc dòng thật thay vì ép bằng kỳ vọng.</p>
+<p>Phân vị trong mã chỉ tính duration các lượt vận chuyển hoàn tất, gồm cả HTTP 503. Nó không là phân vị “request thành công”, cũng không đại diện thời gian của các lượt không có kết quả đầy đủ. <strong>Nearest-rank — cách chọn hạng làm tròn lên</strong> lấy mẫu thứ ceil(0,99×N) sau sắp tăng; với N=20, p99 chính là max. Mẫu nhỏ như vậy không đủ phân tích đuôi hiếm.</p>
+<h3>5.4. Dừng đúng fixture rồi nhìn lỗi kết nối</h3>
+<pre><code class="language-bash">kill &quot;$fixture_pid&quot;
+wait &quot;$fixture_pid&quot; || true
+trap - EXIT
+if curl --noproxy '*' --silent --show-error --max-time 2 --output /dev/null \
+    --write-out 'after_stop code=%{http_code} seconds=%{time_total}\n' \
+    &quot;http://127.0.0.1:$lab_port/ok&quot;; then
+    printf 'Unexpected success: inspect what now listens on the port.\n'
+else
+    printf 'curl exit after stop=%s\n' &quot;$?&quot;
+fi
+</code></pre>
+<p>Kỳ vọng kết nối bị từ chối với code 000 và exit thường là 7. Nếu khác, đọc stderr: timeout, mạng hoặc cổng đã được tiến trình khác dùng có thể đổi kết quả. <code>wait</code> có mã khác 0 khi process bị tín hiệu kết thúc, nên dùng nhánh <code>|| true</code> cho bước dọn. Không ghi request sau stop vào mẫu 20 để giữ cửa sổ/định nghĩa phân tích rõ.</p>
+<p>Lab cho thấy thành công HTTP, thành công vận chuyển và process sống là các chuyện khác nhau. Nó chưa tạo proxy, chưa đo người dùng ngoài máy và chưa mô phỏng database thật.</p>
+<h2>6. Nối với dịch vụ systemd và proxy của bài trước</h2>
+<p><strong>Systemd</strong> là bộ quản lý dịch vụ thường dùng; <strong>unit — đơn vị quản lý</strong> có thể mô tả service. <strong>Journal — nhật ký do systemd-journald thu</strong> có thể chứa dữ liệu dịch vụ nếu cấu hình cho phép. Các lệnh chỉ đọc, cần thay tên unit đúng bài 15:</p>
+<pre><code class="language-bash">journalctl -u linux-lab-http --since '-10 minutes' --no-pager
+systemctl show linux-lab-http -p MainPID -p NRestarts -p ActiveState
+</code></pre>
+<p><code>-u</code> chọn unit, <code>--since</code> giới hạn thời gian; không có dòng có thể do sai unit, quyền, retention hoặc chương trình không ghi vào journal. <code>MainPID</code> là tiến trình chính manager biết, <code>NRestarts</code> phản ánh restart tự động theo semantics của systemd, không là tổng mọi sự cố hay mọi lần bạn start thủ công. <code>ActiveState=active</code> vẫn không chứng minh backend trả đúng. <a href="https://www.freedesktop.org/software/systemd/man/latest/journalctl.html">Manual journalctl</a>, <a href="https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html">systemd service</a>. Nếu trang dự án không truy cập được, đối chiếu bản manual đóng gói của Debian: <a href="https://manpages.debian.org/testing/systemd/journalctl.1.en.html">journalctl</a>, <a href="https://manpages.debian.org/testing/systemd/systemd.service.5.en.html">systemd.service</a>; vẫn cần dùng manual đúng phiên bản trên máy.</p>
+<p>Nhánh VM clone đã có proxy/backend: đo trước, chủ động dừng backend thử, tiếp tục probe qua proxy, xem log hai bên, phục hồi backend và đo lại. Ghi timeline và kế hoạch phục hồi trước khi dừng. Không thực hiện trên dịch vụ host đang cần dùng. Proxy có thể vẫn active trong cả ba giai đoạn nhưng status/latency đổi; đây là điều cần chứng minh, không áp mã lỗi cụ thể cho mọi proxy.</p>
+<h2>7. Thu metric host cần chọn tín hiệu theo câu hỏi</h2>
+<p><strong>Prometheus</strong> là hệ thu/lưu/truy vấn số đo theo thời gian. <strong>Exporter — chương trình chuyển số liệu thành endpoint metric</strong> giúp hệ thu đọc được. <strong>Node exporter</strong> cung cấp số liệu host; <strong>scrape — lần đọc số liệu từ endpoint</strong> chỉ có thể thành công khi đường mạng/công cụ hoạt động. Thu thành công không tự chứng minh ứng dụng phục vụ tốt. <a href="https://prometheus.io/docs/guides/node-exporter/">Hướng dẫn node exporter chính thức</a>.</p>
+<p>Không cần cài để hoàn thành lab. Khi triển khai, chỉ mở endpoint trên đường mạng giám sát phù hợp, kiểm tra nguồn gói/bản công cụ và quyền theo môi trường. Chọn tín hiệu trước:</p>
+<table>
+<thead>
+<tr>
+<th>Câu hỏi</th>
+<th>Tín hiệu phù hợp</th>
+<th>Giới hạn cần nhớ</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CPU có bị tranh/thiếu thời gian không?</td>
+<td>Thời gian CPU theo trạng thái, tải và giới hạn nhóm</td>
+<td>CPU cao có thể là công việc tính toán hợp lệ</td>
+</tr>
+<tr>
+<td>Bộ nhớ có áp lực không?</td>
+<td>Memory available, swap và hoạt động thu hồi phù hợp</td>
+<td>Free thấp do cache không tự nghĩa thiếu RAM</td>
+</tr>
+<tr>
+<td>Chỗ lưu sắp hết không?</td>
+<td>Dung lượng khả dụng, tốc độ tăng, inode còn</td>
+<td>Không chỉ nhìn phần trăm của một loại tài nguyên</td>
+</tr>
+<tr>
+<td>Mạng có lỗi không?</td>
+<td>Lỗi/drop, lưu lượng và độ trễ theo phạm vi</td>
+<td>Counter reset và phần nằm ngoài host vẫn ảnh hưởng</td>
+</tr>
+<tr>
+<td>Người dùng được phục vụ không?</td>
+<td>Request đủ điều kiện/tốt, error, duration</td>
+<td>Cần điểm đo sát trải nghiệm người dùng</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Filesystem — hệ tổ chức tệp</strong> quản lý tên, dữ liệu và thông tin file; <strong>inode — bản ghi thông tin một đối tượng tệp</strong> trên nhiều loại filesystem có thể là tài nguyên hữu hạn. Còn byte trống nhưng hết inode vẫn có thể không tạo file mới. <code>df -h</code> xem dung lượng; <code>df -i</code> xem inode nếu filesystem hỗ trợ ý nghĩa đó. Kết quả của vùng lưu host không tự phản ánh quota của container/ứng dụng.</p>
+<h2>8. Alert tốt cần khiến người trực làm gì?</h2>
+<p><strong>Alert — cảnh báo theo điều kiện đo</strong> báo vấn đề cần xử lý. <strong>Dashboard — bảng xem số liệu</strong> giúp quan sát; <strong>runbook — hướng dẫn xử lý tình huống</strong> đưa các bước kiểm tra và phục hồi. <strong>Symptom — biểu hiện người dùng thấy</strong> khác <strong>cause — nguyên nhân</strong>: lỗi tăng là biểu hiện, CPU cao có thể là một nguyên nhân hoặc hoạt động bình thường.</p>
+<p>Một mẫu cảnh báo bằng văn bản, không gửi thông báo thật:</p>
+<pre><code class="language-text">Tên: Request hợp lệ không đạt tăng cao
+Phạm vi: dịch vụ lab, đường /api đã chuẩn hóa
+Điều kiện: tỷ lệ không đạt vượt ngưỡng đã chọn, đủ lượng mẫu,
+           kéo dài qua cửa sổ theo thiết kế
+Bằng chứng: dashboard SLI/error/duration và link truy vấn log
+Bước đầu: xác nhận probe → xem thay đổi gần nhất → kiểm tra dependency
+Phục hồi: theo runbook đã thử, xác minh bằng probe sau thao tác
+Người chịu trách nhiệm: vai trò trực được chỉ định
+</code></pre>
+<p>Ngưỡng và cửa sổ phải dựa vào SLO/tải, không chép CPU 80% cho mọi hệ. <strong>Burn rate — tốc độ tiêu ngân sách lỗi</strong> so tỷ lệ lỗi hiện tại với phần lỗi SLO cho phép; ví dụ SLO 99,9%, phần lỗi 0,1%, cửa sổ gần đây có 1% không đạt thì burn rate=10 theo cùng định nghĩa. Kết hợp nhiều cửa sổ giúp phát hiện nhanh và bền mà hạn chế nhiễu. <a href="https://sre.google/workbook/alerting-on-slos/">Google SRE về cảnh báo SLO</a>.</p>
+<p>Với disk, ngoài dung lượng cần tốc độ tăng và thời gian can thiệp. Ví dụ minh họa còn 10 GiB và tăng đều 2 GiB/giờ thì mô hình tuyến tính cho 5 giờ đến hết; <strong>GiB</strong> là đơn vị 2^30 byte. Tốc độ có thể đổi, xóa/rotation có thể xảy ra nên đây là dự báo có giả định, không lịch hết đĩa chắc chắn.</p>
+<p>Một rule tồn tại chưa chứng minh người trực nhận được. Cần diễn tập trên môi trường thử, theo dõi đường đánh giá rule→bộ phân phối→kênh thông báo→người nhận và xác nhận nhận; không gửi cảnh báo tới người thật khi chưa được phép. Bài này chỉ yêu cầu soạn mẫu và kế hoạch diễn tập.</p>
+<h2>9. Đồng hồ và graceful shutdown ảnh hưởng số đo ra sao?</h2>
+<p><strong>Wall clock — đồng hồ ngày giờ</strong> dùng timestamp liên hệ sự kiện giữa máy. <strong>Monotonic clock — đồng hồ tăng đơn điệu</strong> dùng đo duration trong cùng phạm vi clock để tránh nhảy do chỉnh giờ. Không trừ hai giá trị monotonic của hai host tùy ý để tính latency mạng; chúng không có chung mốc bảo đảm. <strong>NTP — giao thức đồng bộ thời gian</strong> và timezone rõ giúp đối chiếu log; bật NTP chưa chắc đã sync.</p>
+<p><strong>Graceful shutdown — dừng có phối hợp</strong> thường cần ngừng nhận việc mới, hoàn tất hoặc chuyển giao việc đang chạy trong hạn cho phép, rồi giải phóng tài nguyên. <strong>Timeout — thời hạn chờ</strong> giới hạn bước dừng; hết hạn có thể cần dừng cưỡng bức theo manager. Đánh dấu không ready và thật sự rút khỏi đường nhận traffic có độ trễ riêng; phải xét request đang chạy, kết nối giữ lâu và tác vụ nền.</p>
+<p>Nếu server bị dừng giữa request, client có thể nhận lỗi dù log process exit “bình thường”. Vì vậy đo trước/trong/sau shutdown, kiểm tra tỷ lệ lỗi và công việc còn dang dở. Fixture lab bị tín hiệu kết thúc chỉ là thử vận chuyển sau stop, không là mẫu graceful shutdown production hoàn chỉnh.</p>
+<h2>10. Lỗi thường gặp và tự kiểm tra</h2>
+<table>
+<thead>
+<tr>
+<th>Nhầm lẫn</th>
+<th>Điều cần kiểm tra</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Process count đúng nên dịch vụ khỏe</td>
+<td>Probe chức năng, status, nội dung và thời gian</td>
+</tr>
+<tr>
+<td>Curl exit 0 nghĩa nghiệp vụ thành công</td>
+<td>Đọc HTTP code và nội dung; 503 vẫn có thể exit 0 khi không dùng fail</td>
+</tr>
+<tr>
+<td>p99 trung bình các máy là p99 toàn hệ</td>
+<td>Gộp phân bố tương thích/quan sát với số mẫu đúng</td>
+</tr>
+<tr>
+<td>Không có trace nghĩa không có request</td>
+<td>Xem sampling và truyền ngữ cảnh</td>
+</tr>
+<tr>
+<td>CPU thấp nghĩa không có sự cố</td>
+<td>Có thể chờ khóa, thiết bị hoặc dependency</td>
+</tr>
+<tr>
+<td>Mọi request ID làm label để dễ tìm</td>
+<td>Log/trace cho ID; metric cần giới hạn cardinality</td>
+</tr>
+<tr>
+<td>SLO 99,9% theo request bằng uptime 99,9%</td>
+<td>Hai mẫu số/định nghĩa khác nhau</td>
+</tr>
+<tr>
+<td>Rule có rồi nên đường báo chắc tốt</td>
+<td>Cần diễn tập nhận thông báo theo phạm vi đã cho phép</td>
+</tr>
+</tbody>
+</table>
+<ol>
+<li>Một proxy active, backend mất kết nối: tín hiệu nào phát hiện sát người dùng? <strong>Đối chiếu:</strong> probe qua proxy hoặc SLI request, sau đó log/trace giúp tìm backend.</li>
+<li>Counter từ 1000 xuống 20 sau restart: có −980 request không? <strong>Đối chiếu:</strong> không; đó là reset, không trừ hai mốc như gauge.</li>
+<li>20 probe gồm 10 phản hồi 200 nhanh, 5 phản hồi 200 chậm, 5 phản hồi 503 nhanh với tiêu chí 200 và thời gian ≤0,2 giây. SLI là bao nhiêu? <strong>Đối chiếu:</strong> 10/20=50%.</li>
+<li>SLO 99,9% trên 1.000.000 request, có 1.200 không đạt: còn budget không? <strong>Đối chiếu:</strong> cho phép 1.000, đã vượt 200 theo định nghĩa này.</li>
+<li>Một file log không có timezone: dựng timeline nhiều máy có khó gì? <strong>Đối chiếu:</strong> không biết mốc có cùng thang giờ, cần timezone và độ lệch đồng hồ.</li>
+<li>Liveness phụ thuộc toàn bộ database ngoài: nguy cơ gì? <strong>Đối chiếu:</strong> sự cố phụ thuộc có thể gây restart hàng loạt không chữa nguyên nhân.</li>
+</ol>
+<p>Nộp định nghĩa SLI có tử/mẫu số và cửa sổ, bảng probe thật hoặc ghi rõ chưa chạy, phân tích status/latency/exit, log tương ứng, mẫu alert với runbook và timeline stop fixture. Với nhánh proxy clone, thêm giai đoạn backend dừng/phục hồi. Không coi 20 mẫu là báo cáo đạt SLO dài hạn.</p>
+<p><strong>Tự nhắc lại:</strong> quan sát từ người dùng trước rồi đi vào thành phần. Log kể sự kiện, metric chỉ mức độ/xu hướng, trace nối đường xử lý. SLI có định nghĩa, SLO có cửa sổ, alert cần hành động và đường nhận được thử. Bài 30 bổ sung phục hồi khi phát hiện vấn đề.</p>
+<h2>Nguồn đối chiếu</h2>
+<ul>
+<li><a href="https://opentelemetry.io/docs/concepts/signals/">OpenTelemetry signals</a>, <a href="https://opentelemetry.io/docs/concepts/signals/traces/">traces</a>.</li>
+<li><a href="https://prometheus.io/docs/concepts/metric_types/">Prometheus metric types</a>, <a href="https://prometheus.io/docs/practices/histograms/">histograms</a>, <a href="https://prometheus.io/docs/practices/instrumentation/">instrumentation</a>, <a href="https://prometheus.io/docs/guides/node-exporter/">node exporter</a>.</li>
+<li><a href="https://sre.google/sre-book/service-level-objectives/">Google SRE SLO</a>, <a href="https://sre.google/workbook/alerting-on-slos/">alerting</a>, <a href="https://kubernetes.io/docs/concepts/workloads/pods/probes/">Kubernetes probes</a>.</li>
+<li><a href="https://curl.se/docs/manpage.html">curl manual</a>, <a href="https://docs.python.org/3/library/http.server.html">Python http.server</a>, <a href="https://www.freedesktop.org/software/systemd/man/latest/journalctl.html">journalctl</a>, <a href="https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html">systemd service</a>. Nếu trang dự án không truy cập được, đối chiếu bản manual đóng gói của Debian: <a href="https://manpages.debian.org/testing/systemd/journalctl.1.en.html">journalctl</a>, <a href="https://manpages.debian.org/testing/systemd/systemd.service.5.en.html">systemd.service</a>; vẫn cần dùng manual đúng phiên bản trên máy.</li>
+</ul>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Quản trị hệ thống và SRE</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../06-ansible/README.html">← 08.06</a> · <a href="../08-backup-recovery/README.html">08.08 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

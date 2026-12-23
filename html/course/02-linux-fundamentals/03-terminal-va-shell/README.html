@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02.03 · Terminal, shell và cách tự tra cứu</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>02.03 · Terminal, shell và cách tự tra cứu</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-linux-fundamentals/README.html">← 02.02</a> · <a href="../04-thu-muc-va-file/README.html">02.04 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L06</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Vì sao một tên tệp lại thành hai đối số?</h2>
+<p><img src="diagrams/06.drawio.svg" alt="Biến chứa a b → Shell tách từ → Nhận hai đối số" /></p>
+<p><strong>Cơ chế.</strong> Bash mở rộng biến trước khi chạy lệnh. Với IFS mặc định, dấu cách trong giá trị không được trích dẫn tạo ranh giới giữa các từ.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Chạy <code>x='a b'; printf '&lt;%s&gt;\n' $x</code> rồi <code>printf '&lt;%s&gt;\n' &quot;$x&quot;</code>. Lần đầu in hai dòng, lần sau chỉ một. Dấu nháy giữ nguyên ranh giới đối số.</p>
+<p><a href="diagrams/06.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../09-shell-scripting/README.html">Liên hệ bài 13 — Shell scripting có kiểm soát lỗi</a></p>
+<h2>Mục tiêu</h2>
+<p>Sau bài này, bạn có thể phân biệt terminal, shell và chương trình được chạy; giải thích vì sao cùng một dòng lệnh có thể tạo số argument khác nhau; xác định một tên lệnh là alias, function, builtin hay file thực thi; và tự tìm đúng tài liệu trước khi dùng lệnh lạ. Lab dùng VM Linux từ bài 05, một terminal tương tác và <strong>Bash</strong>. Các quy tắc expansion bên dưới mô tả Bash; <code>sh</code>, Zsh, Fish hoặc shell rút gọn trên thiết bị nhúng có thể khác.</p>
+<h2>1. Khi gõ lệnh, ai làm việc gì?</h2>
+<p><strong>Terminal</strong> là chương trình hoặc cửa sổ giúp bạn nhập ký tự và xem đầu ra. <strong>Shell</strong> là chương trình đọc dòng lệnh, diễn giải cú pháp rồi chạy việc cần làm. <strong>Lệnh</strong> có thể là chức năng nằm sẵn trong shell (<em>builtin</em>) hoặc một chương trình riêng (<em>executable</em>). <strong>Argument</strong> là từng giá trị shell chuyển cho lệnh; <strong>option</strong> thường là argument bắt đầu bằng <code>-</code> mà chính lệnh quyết định cách hiểu. <strong>Prompt</strong> là dấu nhắc chờ nhập; không gõ ký hiệu prompt khi chép ví dụ.</p>
+<p>Giả sử bạn muốn xem thư mục <code>/etc</code>:</p>
+<pre><code class="language-text">Bàn phím → terminal/TTY → Bash → phân tích `ls -l /etc`
+                                  ↓
+                           chạy chương trình ls
+                                  ↓
+                    ls yêu cầu kernel đọc thư mục
+                                  ↓
+                         kết quả → terminal
+</code></pre>
+<p>Đọc sơ đồ từ trái sang phải rồi theo mũi tên xuống: terminal chuyển ký tự, Bash tách và xử lý dòng lệnh, <code>ls</code> hiểu <code>-l</code> và <code>/etc</code>, kernel cung cấp quyền truy cập file, terminal hiển thị kết quả. Terminal không quyết định ý nghĩa <code>-l</code>; Bash cũng không biết mọi option của <code>ls</code>. Trong ví dụ này, <code>ls</code> là tên lệnh, <code>-l</code> là option của <code>ls</code>, <code>/etc</code> là đối số đường dẫn. Lệnh khác có thể dùng cùng <code>-l</code> với nghĩa khác. Đây là mô hình khái niệm; quá trình thật còn gồm terminal giả lập, thư viện và system call. Xem <a href="https://www.gnu.org/software/bash/manual/html_node/Simple-Commands.html">Bash: Simple Commands</a> và <a href="https://www.gnu.org/software/bash/manual/html_node/Command-Search-and-Execution.html">Command Search and Execution</a>.</p>
+<p>Nếu dùng SSH tương tác, terminal vẫn nằm trên máy bạn, còn shell và lệnh thường chạy trên máy từ xa. SSH có thể cấp một pseudo-terminal ở đầu xa. Nếu chỉ gửi một lệnh qua SSH thì phiên có thể không có terminal tương tác. Vì thế phải xác định mình đang ở máy nào trước khi sửa file; có thể xem <code>hostname</code> và <code>pwd</code>. Xem <a href="https://man7.org/linux/man-pages/man1/ssh.1.html">OpenSSH ssh(1)</a>.</p>
+<h2>2. Bash biến dòng nhập thành lệnh như thế nào?</h2>
+<p>Bash trước hết nhận diện từ, toán tử và dấu quote. Sau đó nó thực hiện các phép <strong>expansion</strong> (thay thế/mở rộng), như thay <code>$name</code> bằng giá trị biến và mở rộng <code>*</code> thành tên file. Một kết quả không được quote có thể tiếp tục bị <strong>word splitting</strong> (tách thành nhiều từ) và <strong>filename expansion</strong> (khớp tên file). Cuối cùng Bash bỏ dấu quote dùng để điều khiển cú pháp, xác định tên lệnh, argument và chuyển hướng đầu vào/đầu ra trước khi thực thi. Thứ tự chi tiết có ngoại lệ theo cấu trúc cú pháp; xem <a href="https://www.gnu.org/software/bash/manual/html_node/Shell-Expansions.html">Bash: Shell Expansions</a> và <a href="https://www.gnu.org/software/bash/manual/html_node/Simple-Command-Expansion.html">Simple Command Expansion</a>.</p>
+<p><strong>Quoting</strong> là cách giữ ký tự hoặc nhóm từ theo ý định:</p>
+<table>
+<thead>
+<tr>
+<th>Cách viết trong Bash</th>
+<th>Điều gì xảy ra?</th>
+<th>Khi nào dùng?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>'...'</code></td>
+<td>Giữ nguyên nội dung bên trong; <code>$name</code> không được thay.</td>
+<td>Muốn ký tự đúng như đã gõ.</td>
+</tr>
+<tr>
+<td><code>&quot;...&quot;</code></td>
+<td>Vẫn thay biến và <code>$(lệnh)</code>, nhưng kết quả biến thường không bị tách từ hoặc khớp <code>*</code>.</td>
+<td>Đưa giá trị biến thành một argument.</td>
+</tr>
+<tr>
+<td><code>\</code> trước ký tự</td>
+<td>Bỏ ý nghĩa đặc biệt của ký tự kế tiếp trong ngữ cảnh phù hợp.</td>
+<td>Viết nhanh một dấu cách hoặc ký tự đặc biệt literal.</td>
+</tr>
+</tbody>
+</table>
+<p>Bảng này nói về các trường hợp thông thường, không thay thế toàn bộ quy tắc Bash: trong double quote, <code>$</code>, dấu backtick, <code>\</code> và <code>!</code> ở shell tương tác vẫn có quy tắc riêng. Xem <a href="https://www.gnu.org/software/bash/manual/html_node/Quoting.html">Bash: Quoting</a>.</p>
+<p>Dùng <code>printf</code> để nhìn rõ ranh giới từng argument; <code>%s</code> nhận một giá trị và cặp <code>&lt;...&gt;</code> chỉ là dấu mốc hiển thị:</p>
+<pre><code class="language-bash">name='Linux roadmap'
+printf '&lt;%s&gt;\n' &quot;$name&quot;
+printf '&lt;%s&gt;\n' $name
+printf '%s\n' '$name' &quot;$name&quot;
+</code></pre>
+<p><strong>Đầu ra minh họa trong Bash mặc định</strong> của hai dòng <code>printf</code> đầu:</p>
+<pre><code class="language-text">&lt;Linux roadmap&gt;
+&lt;Linux&gt;
+&lt;roadmap&gt;
+</code></pre>
+<p>Dòng đầu truyền một argument dữ liệu; dòng sau truyền hai vì kết quả <code>$name</code> không quote bị tách tại dấu cách. Dòng cuối in hai dòng: <code>$name</code> literal rồi <code>Linux roadmap</code>. Bạn có thể chạy nguyên khối để kiểm chứng. Nếu biến rỗng, có wildcard hoặc <code>IFS</code> đã đổi, kết quả không quote còn có thể khác. Quy tắc thực hành là dùng <code>&quot;$name&quot;</code> khi muốn giữ nguyên một giá trị làm một argument.</p>
+<p>Dấu <code>*</code> cũng được Bash xử lý trước khi lệnh nhận argument. Trong thư mục có <code>a.txt</code> và <code>b.txt</code>, <code>printf '&lt;%s&gt;\n' *.txt</code> có thể in hai tên; <code>printf '&lt;%s&gt;\n' '*.txt'</code> in đúng chuỗi <code>*.txt</code>. Nếu không có file khớp, Bash mặc định giữ nguyên mẫu; tùy chọn shell như <code>nullglob</code> hoặc <code>failglob</code> thay đổi hành vi này. Đừng suy từ ví dụ rằng <code>*</code> luôn mở rộng thành file. Xem <a href="https://www.gnu.org/software/bash/manual/html_node/Filename-Expansion.html">Filename Expansion</a>.</p>
+<p>Một đường dẫn bắt đầu bằng <code>-</code> có thể bị chương trình hiểu là option. Nhiều tiện ích chấp nhận <code>--</code> để báo hết option, ví dụ <code>ls -- -report</code>, nhưng phải kiểm tra tài liệu của <strong>từng lệnh</strong>; <code>--</code> không phải phép biến đổi do Bash áp dụng cho mọi chương trình.</p>
+<h2>3. Bash tìm lệnh ở đâu, và vì sao <code>cd</code> là builtin?</h2>
+<p><strong>Alias</strong> là tên thay thế do shell mở rộng khi đọc lệnh; <strong>function</strong> là nhóm lệnh do shell định nghĩa; <strong>builtin</strong> chạy trong shell; <strong>executable</strong> là file chương trình riêng. <code>type -a ten</code> cho biết Bash nhận diện tên đó theo những cách nào, theo thứ tự tìm kiếm có liên quan. Thử:</p>
+<pre><code class="language-bash">type -a cd printf ls
+command -v bash
+</code></pre>
+<p>Đầu ra tùy máy. <code>cd</code> thường hiện là shell builtin; <code>printf</code> có thể có cả builtin lẫn file <code>/usr/bin/printf</code>; <code>ls</code> thường là file và có thể có alias. <code>command -v bash</code> cho biết Bash sẽ tìm thấy gì theo cơ chế tra cứu hiện tại, <strong>không</strong> chứng minh rằng shell đang chạy là Bash. Muốn xác nhận lab đang ở Bash, kiểm tra <code>printf '%s\n' &quot;$BASH_VERSION&quot;</code> trong phiên hiện tại; giá trị rỗng hoặc báo chưa định nghĩa là dấu hiệu cần xem lại shell. <code>type</code> và <code>command -v</code> có hành vi gắn với shell hiện hành. Xem <a href="https://www.gnu.org/software/bash/manual/html_node/Bash-Builtins.html">Bash Builtins</a>.</p>
+<p><code>cd</code> đổi <strong>working directory</strong> (thư mục làm việc hiện tại) của chính shell. Nếu nó chỉ chạy như chương trình con rồi thoát, shell cha vẫn ở thư mục cũ; <code>pwd</code> sau đó sẽ không đổi. Đây là lý do <code>cd</code> phải tác động trong shell hiện tại. Có thể kiểm chứng bằng <code>pwd</code>, <code>cd /tmp</code>, <code>pwd</code>, rồi <code>cd -</code> để quay lại. Thư mục <code>/tmp</code> có thể không phù hợp trong môi trường đặc biệt; dùng một thư mục chắc chắn tồn tại trên máy của bạn nếu cần.</p>
+<p><strong>PATH</strong> là biến chứa danh sách thư mục, ngăn cách bởi dấu <code>:</code>. Khi tên lệnh không chứa <code>/</code> và Bash không chọn function/builtin, Bash tìm file thực thi trong các thư mục đó theo thứ tự; Bash còn có bộ nhớ tra cứu (<em>hash</em>) nên không nhất thiết quét lại mỗi lần. Ví dụ nếu <code>/usr/bin</code> có trước <code>/opt/tools/bin</code>, file cùng tên trong <code>/usr/bin</code> thường được chọn trước. Kiểm tra bằng <code>printf '%s\n' &quot;$PATH&quot;</code> và <code>type -a ten-lenh</code>. Một file vừa tạo trong thư mục hiện tại thường cần gọi bằng <code>./ten-file</code>, vì thư mục hiện tại thường không nằm trong PATH. <code>./</code> là chỉ dẫn đường dẫn tương đối, không phải tên lệnh đặc biệt. Việc thêm <code>.</code> vào PATH có hệ quả an toàn: file cùng tên trong thư mục lạ có thể được chạy ngoài ý muốn. Xem <a href="https://www.gnu.org/software/bash/manual/html_node/Command-Search-and-Execution.html">Bash: Command Search and Execution</a>.</p>
+<h2>4. Biến shell, môi trường và tiến trình con liên hệ ra sao?</h2>
+<p><strong>Biến shell</strong> là tên gắn với giá trị trong phiên shell. <strong>Environment</strong> là tập biến được truyền cho chương trình con khi nó bắt đầu. <code>export</code> đánh dấu biến shell để truyền đi; chương trình con nhận một bản giá trị tại thời điểm được tạo. Thay đổi trong con không tự sửa biến của cha.</p>
+<pre><code class="language-bash">course=linux
+bash -c 'printf &quot;con chua export: &lt;%s&gt;\n&quot; &quot;$course&quot;'
+export course
+bash -c 'printf &quot;con da export: &lt;%s&gt;\n&quot; &quot;$course&quot;'
+bash -c 'course=changed; printf &quot;trong con: &lt;%s&gt;\n&quot; &quot;$course&quot;'
+printf 'trong cha: &lt;%s&gt;\n' &quot;$course&quot;
+</code></pre>
+<p><strong>Đầu ra minh họa</strong> nếu <code>course</code> trước đó chưa được export: dòng thứ nhất có <code>&lt;&gt;</code>, dòng thứ hai <code>&lt;linux&gt;</code>, dòng thứ ba <code>&lt;changed&gt;</code>, dòng cuối <code>&lt;linux&gt;</code>. Nếu phiên shell đã có <code>course</code> được export, gán lại vẫn giữ thuộc tính export, nên dòng đầu có thể là <code>&lt;linux&gt;</code>. Dùng tên biến khác hoặc <code>export -n course</code> trong lab nếu cần kiểm tra lại. Dấu quote đơn quanh chương trình <code>bash -c</code> ngăn shell cha thay <code>$course</code>; shell con sẽ thay nó. Không dùng thí nghiệm này để suy ra biến nào tồn tại trong mọi tiến trình đang chạy. Xem <a href="https://www.gnu.org/software/bash/manual/html_node/Environment.html">Bash: Environment</a> và <a href="https://www.gnu.org/software/bash/manual/html_node/Bourne-Shell-Builtins.html">export builtin</a>.</p>
+<h2>5. Tự tra cứu đúng tài liệu bằng cách nào?</h2>
+<p>Bắt đầu bằng câu hỏi “tên này thực sự là gì?” rồi chọn nguồn tương ứng:</p>
+<table>
+<thead>
+<tr>
+<th>Điều cần biết</th>
+<th>Lệnh tra cứu</th>
+<th>Cách đọc</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Bash đang dùng alias, function, builtin hay file?</td>
+<td><code>type -a cd ls printf</code></td>
+<td>Xem từng dòng mô tả và đường dẫn; kết quả phụ thuộc phiên shell.</td>
+</tr>
+<tr>
+<td>Cú pháp builtin Bash</td>
+<td><code>help cd</code>, <code>help export</code>, <code>help type</code></td>
+<td><code>help</code> nói về builtin của Bash đang chạy.</td>
+</tr>
+<tr>
+<td>Cú pháp chương trình ngoài</td>
+<td><code>man ls</code></td>
+<td>Tìm <code>SYNOPSIS</code>, <code>DESCRIPTION</code>, <code>OPTIONS</code>; xác nhận bản <code>ls</code> trên máy.</td>
+</tr>
+<tr>
+<td>Tên file có nhiều loại trang</td>
+<td><code>man 5 passwd</code></td>
+<td>Số <code>5</code> chọn trang định dạng file, khác <code>passwd(1)</code> là lệnh.</td>
+</tr>
+<tr>
+<td>Chưa biết tên trang</td>
+<td><code>man -k keyword</code></td>
+<td>Tìm mô tả ngắn; có thể cần cơ sở dữ liệu man được cài và cập nhật.</td>
+</tr>
+</tbody>
+</table>
+<p><code>man</code> chia trang thành section: 1 là lệnh người dùng, 2 là system call, 3 là hàm thư viện, 5 là định dạng file, 8 là lệnh quản trị; còn có section khác. Trong trình xem <code>man</code>, gõ <code>/pattern</code> rồi Enter để tìm, <code>n</code> để tới kết quả tiếp, <code>q</code> để thoát. Các phím này thường thuộc trình phân trang <code>less</code>; cấu hình <code>PAGER</code> khác có thể đổi giao diện. Nếu <code>man</code> báo không tìm thấy trang, chưa chắc lệnh không tồn tại: gói trang hướng dẫn có thể chưa cài, hoặc hệ thống nhúng chỉ cung cấp <code>--help</code>. Xem <a href="https://man7.org/linux/man-pages/man1/man.1.html">man(1)</a>.</p>
+<p>Đừng mặc định <code>echo</code> cho dữ liệu bất kỳ: việc xử lý option hoặc backslash có thể khác giữa builtin và hệ thống. <code>printf '%s\n' &quot;$value&quot;</code> cho định dạng rõ ràng hơn. Khi gặp lỗi, đọc đúng thông báo và dùng <code>type -a</code>, <code>help</code>, <code>man</code> hoặc <code>--help</code> của <strong>lệnh đang chạy</strong>, không chỉ một trang hướng dẫn tìm trên mạng.</p>
+<h2>6. Lab: một đường dẫn có khoảng trắng</h2>
+<p>Lab chỉ tạo thư mục trong home của bạn; <code>mkdir -p</code> có thể tạo thư mục cha và không báo lỗi nếu thư mục đã tồn tại. Không cần <code>sudo</code>. Chạy từng dòng trong <strong>Bash</strong> tương tác:</p>
+<pre><code class="language-bash">printf 'Bash: %s\n' &quot;$BASH_VERSION&quot;
+lab_dir=&quot;$HOME/linux-lab/with space&quot;
+mkdir -p &quot;$lab_dir&quot;
+cd &quot;$lab_dir&quot;
+pwd
+cd &quot;$HOME&quot;
+cd $lab_dir
+cd &quot;$lab_dir&quot;
+pwd
+</code></pre>
+<p>Cách đọc: dòng đầu phải hiện một phiên bản Bash. <code>pwd</code> thứ nhất phải kết thúc bằng <code>/linux-lab/with space</code>. Sau khi quay về home, <code>cd $lab_dir</code> cố ý bỏ quote nên Bash có thể tách thành hai argument; trên Bash thường báo <code>cd: too many arguments</code>. Lỗi này là <strong>đầu ra dự kiến để học</strong>, không phải lỗi cần sửa hệ thống. Dòng <code>cd &quot;$lab_dir&quot;</code> kế tiếp khôi phục thao tác đúng, và <code>pwd</code> cuối xác nhận. Nếu <code>cd</code> không báo như dự kiến, kiểm tra <code>type cd</code>, giá trị <code>IFS</code>, nội dung <code>lab_dir</code> và shell đang dùng. Không thử lỗi quoting bằng <code>rm</code> vì hậu quả phụ thuộc dữ liệu thật.</p>
+<p>Tiếp tục trong thư mục lab để thấy wildcard và đường dẫn bắt đầu bằng dấu gạch ngang:</p>
+<pre><code class="language-bash">printf 'a\n' &gt; a.txt
+printf 'b\n' &gt; b.txt
+printf '&lt;%s&gt;\n' *.txt
+printf '&lt;%s&gt;\n' '*.txt'
+printf 'note\n' &gt; ./-report
+ls -- -report
+</code></pre>
+<p><code>&gt;</code> là <strong>redirection</strong>: Bash mở file đầu ra trước khi chạy <code>printf</code>; file có sẵn sẽ bị ghi đè. Các file trên chỉ là file lab. Hai lệnh <code>printf</code> tiếp theo lần lượt cho thấy tên file khớp mẫu và dấu sao literal. <code>./-report</code> chỉ rõ đường dẫn khi tạo file; <code>ls -- -report</code> dùng quy ước kết thúc option của <code>ls</code>. Nếu muốn kiểm tra tác động, dùng <code>ls -l -- a.txt b.txt -report</code>. Xem <a href="https://www.gnu.org/software/bash/manual/html_node/Redirections.html">Bash: Redirections</a>.</p>
+<p>Cuối lab, chạy <code>type -a cd printf ls</code>, <code>help cd</code>, <code>man ls</code> và <code>man 5 passwd</code> rồi ghi lại: loại của mỗi tên lệnh, section trang man, và trong hai ví dụ <code>&quot;$lab_dir&quot;</code>/<code>$lab_dir</code> có bao nhiêu argument đường dẫn. Không cần xóa thư mục để hoàn thành bài. Nếu muốn xóa, chỉ làm sau khi tự kiểm tra đúng đường dẫn và dữ liệu của mình.</p>
+<h2>7. Lỗi thường gặp và cách kiểm tra</h2>
+<ul>
+<li><strong><code>command not found</code></strong>: kiểm tra chính tả, <code>type -a ten</code>, <code>printf '%s\n' &quot;$PATH&quot;</code>; xem chương trình có được cài không. Với file local, thử đường dẫn <code>./ten-file</code> nếu file thực sự tồn tại và có quyền chạy.</li>
+<li><strong><code>permission denied</code></strong>: lệnh đã được tìm thấy nhưng không chạy được hoặc không truy cập được tài nguyên. Kiểm tra <code>ls -l -- ten-file</code>, đường dẫn cha và chính sách mount; đừng mặc định cài lại gói.</li>
+<li><strong><code>cd: too many arguments</code></strong>: đường dẫn có khoảng trắng bị tách; dùng <code>cd &quot;$duong_dan&quot;</code>. Nếu sau khi quote vẫn lỗi, kiểm tra thư mục có tồn tại bằng <code>ls -ld -- &quot;$duong_dan&quot;</code>.</li>
+<li><strong><code>Ctrl+C</code> và <code>Ctrl+D</code> khác nhau</strong>: với cấu hình terminal thông dụng, Ctrl+C khiến terminal gửi <code>SIGINT</code> cho nhóm tiến trình foreground; Ctrl+D là ký tự kết thúc đầu vào khi thích hợp, không phải tín hiệu kill. Trong shell đang chờ lệnh, Ctrl+D thường làm shell thoát; khi một chương trình đang đọc stdin, kết quả phụ thuộc chương trình. Xem <a href="https://man7.org/linux/man-pages/man3/termios.3.html">termios(3)</a>.</li>
+<li><strong>Kết quả trên máy khác tài liệu</strong>: đối chiếu shell, distro, phiên bản tiện ích và alias/function trước. <code>type -a ls</code> có thể cho thấy alias, trong khi <code>man ls</code> mô tả chương trình ngoài.</li>
+</ul>
+<h2>8. Tự kiểm tra</h2>
+<ol>
+<li>Một người gõ <code>ls -l /etc</code> qua phiên SSH tương tác. Terminal, Bash và <code>ls</code> ở máy nào? <strong>Tự đối chiếu:</strong> terminal hiển thị ở máy cục bộ; shell và <code>ls</code> của phiên SSH chạy ở máy từ xa, trừ khi bạn đã thay đổi ngữ cảnh bằng công cụ khác.</li>
+<li><code>target='two words'</code>; <code>printf '&lt;%s&gt;\n' $target</code> in mấy dòng trong Bash mặc định? Sửa thành một dòng. <strong>Tự đối chiếu:</strong> hai dòng do tách từ; dùng <code>&quot;$target&quot;</code>.</li>
+<li><code>type -a printf</code> cho cả builtin và <code>/usr/bin/printf</code>. <code>man printf</code> chắc chắn mô tả cái nào? <strong>Tự đối chiếu:</strong> trang man thường mô tả tiện ích ngoài; dùng <code>help printf</code> để đọc builtin Bash và kiểm tra thực tế trên máy.</li>
+<li>Vì sao <code>export course</code> giúp <code>bash -c</code> đọc biến nhưng thay <code>course</code> trong shell con không đổi shell cha? <strong>Tự đối chiếu:</strong> con nhận môi trường lúc khởi tạo; thay đổi của con không truyền ngược.</li>
+<li><code>man 5 passwd</code> và <code>man 1 passwd</code> giải đáp hai câu hỏi khác nhau thế nào? <strong>Tự đối chiếu:</strong> section 5 nói về định dạng file; section 1 nói về lệnh dành cho người dùng.</li>
+</ol>
+<h2>Tóm tắt mô hình tư duy</h2>
+<p>Terminal chuyển nhập/xuất; Bash diễn giải cú pháp và quyết định lệnh cần chạy; lệnh nhận <strong>argument sau expansion</strong>, rồi tự hiểu option của nó. Quoting giữ đúng ranh giới argument. <code>type</code> xác định tên lệnh trong phiên shell, <code>help</code> tra builtin, <code>man</code> tra trang theo section. Khi kết quả lạ, kiểm tra shell, expansion, PATH và tài liệu của đúng chương trình trước khi sửa hệ thống. Bài 07 sẽ dùng mô hình này để thao tác với thư mục và file an toàn hơn.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-linux-fundamentals/README.html">← 02.02</a> · <a href="../04-thu-muc-va-file/README.html">02.04 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

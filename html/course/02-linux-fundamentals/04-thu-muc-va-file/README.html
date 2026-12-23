@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02.04 · Cây thư mục và các loại file</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>02.04 · Cây thư mục và các loại file</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../03-terminal-va-shell/README.html">← 02.03</a> · <a href="../05-file-va-luong-du-lieu/README.html">02.05 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L07</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Xóa một tên thì tệp có biến mất?</h2>
+<p><img src="diagrams/07.drawio.svg" alt="Hai tên cùng inode → Gỡ một liên kết → Tên kia vẫn đọc được" /></p>
+<p><strong>Cơ chế.</strong> Một mục thư mục gắn tên với inode lưu thông tin về tệp. Hai liên kết cứng cùng trỏ tới một inode nên gỡ một tên chỉ làm giảm số liên kết.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Trong thư mục trống, chạy <code>touch a &amp;&amp; ln a b &amp;&amp; ls -li a b</code>. Hai số inode giống nhau và số liên kết là 2. Liên kết mềm sẽ có inode riêng.</p>
+<p><a href="diagrams/07.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../08-system-administration/01-storage-filesystem/README.html">Liên hệ bài 21 — Storage stack và filesystem</a></p>
+<h2>Mục tiêu</h2>
+<p>Sau bài 06, dùng đường dẫn chính xác và hiểu dữ liệu nào bền vững, dữ liệu nào do kernel tạo ra. Chuẩn bị thư mục <code>~/linux-lab</code>.</p>
+<p>Sau bài này, bạn có thể: phân giải một đường dẫn tuyệt đối hoặc tương đối; phân biệt cây <strong>tên</strong> với nơi dữ liệu được lưu; đọc loại file và metadata; giải thích symlink hỏng sau khi đổi tên file đích; và dùng <code>findmnt</code> để xác định filesystem chứa một đường dẫn. Tình huống xuyên suốt: bạn lưu báo cáo dưới <code>~/linux-lab/paths/data/</code>, tạo một tên tắt tới báo cáo, rồi đổi tên báo cáo. Bài 08 mới đi sâu vào sao chép, xóa và luồng dữ liệu.</p>
+<p><strong>File</strong> ở Linux là một đối tượng có tên trong filesystem; nó không nhất thiết là văn bản hay dữ liệu nằm trên SSD. <strong>Filesystem</strong> là cách tổ chức các đối tượng và nội dung; nó có thể ở ổ đĩa, RAM, mạng hoặc là giao diện do kernel tạo. <strong>Đường dẫn</strong> là chuỗi tên dùng để tìm một đối tượng, ví dụ <code>/home/linh/report.txt</code>; nó không phải địa chỉ vật lý của byte trên đĩa. Ba khái niệm này cần tách ra để hiểu vì sao đổi tên có thể làm hỏng symlink nhưng không nhất thiết làm mất nội dung báo cáo.</p>
+<h2>1. Một cây tên thống nhất</h2>
+<p>Linux có cây thư mục bắt đầu ở <code>/</code>. Một filesystem khác được gắn vào cây tại mount point; đường dẫn không nhất thiết cho biết dữ liệu nằm trên thiết bị nào. <code>/home</code> có thể cùng filesystem với <code>/</code> hoặc là mount riêng.</p>
+<p><strong>Root directory</strong> <code>/</code> là điểm bắt đầu của cây tên mà một tiến trình nhìn thấy. <strong>Mount point</strong> là thư mục nơi một filesystem khác được gắn vào cây ấy. Ví dụ minh họa: <code>/</code> ở filesystem A, còn <code>/home</code> ở filesystem B. Bạn vẫn truy cập <code>/home/linh/report.txt</code> như một đường dẫn liên tục; lúc tra tới <code>/home</code>, kernel chuyển sang filesystem B. Ngược lại, cùng một cấu trúc tên cũng có thể nằm hoàn toàn trên A. <code>findmnt -T /home/linh/report.txt</code> giúp xem mount <strong>đang chứa đường dẫn đó</strong>. Tên đường dẫn tự nó không chứng minh dữ liệu ở SSD nào, vì nguồn có thể là thiết bị ảo, LVM, mạng hoặc filesystem trong RAM. Xem <a href="https://docs.kernel.org/filesystems/vfs.html">tài liệu VFS của kernel</a> và <a href="https://man7.org/linux/man-pages/man8/findmnt.8.html">findmnt(8)</a>.</p>
+<pre><code class="language-text">Không gian tên mà tiến trình nhìn thấy
+/
+├── etc/                 ← có thể thuộc filesystem A
+├── usr/                 ← có thể thuộc filesystem A
+└── home/                ← mount point: từ đây tra trong filesystem B
+    └── linh/
+        └── report.txt
+</code></pre>
+<p>Đọc sơ đồ từ trên xuống: các đường dẫn đều bắt đầu trong cùng cây, nhưng tại mount point việc tra cứu chuyển sang filesystem được gắn. Hai nhãn A/B chỉ là <strong>giả định để giải thích</strong>, không phải kết quả máy bạn. Nếu mount một filesystem lên thư mục đã có dữ liệu, nội dung cũ bị che trong cây đang nhìn thấy chứ không tự bị xóa; <a href="https://man7.org/linux/man-pages/man8/mount.8.html">mount(8)</a> mô tả hành vi này. Lab chỉ <strong>quan sát mount</strong>, không tự gắn/tháo để tránh tác động dữ liệu.</p>
+<p>Đường dẫn tuyệt đối bắt đầu bằng <code>/</code>; đường dẫn tương đối được giải từ working directory. <code>.</code> là thư mục hiện tại, <code>..</code> là cha. Symlink có thể khiến cách nhìn logic của shell khác đường dẫn vật lý; so sánh <code>pwd</code> với <code>pwd -P</code>.</p>
+<p><strong>Working directory</strong> là thư mục làm việc hiện tại của một tiến trình. Nếu shell đang ở <code>/home/linh/linux-lab/paths</code>, <code>data/report.txt</code> là đường dẫn tương đối đến <code>/home/linh/linux-lab/paths/data/report.txt</code>; còn <code>/etc/os-release</code> luôn bắt đầu từ <code>/</code> mà tiến trình thấy. <code>.</code> chỉ thư mục hiện tại, <code>..</code> chỉ thư mục cha trong quá trình phân giải. Dấu <code>~</code> trong Bash là cú pháp shell thường mở rộng thành home của user trước khi chương trình nhận đường dẫn; nó không phải một thư mục tên <code>~</code> trong mọi ngữ cảnh. Với tên có khoảng trắng, dùng quote như bài 06: <code>cd &quot;$HOME/linux-lab/paths&quot;</code>.</p>
+<pre><code class="language-text">working directory: /home/linh/linux-lab/paths
+đầu vào:          ./data/../data/report.txt
+tra từng phần:    . → data → .. → data → report.txt
+kết quả ví dụ:    /home/linh/linux-lab/paths/data/report.txt
+</code></pre>
+<p>Đọc từ trái sang phải: kernel bắt đầu tại working directory vì đường dẫn không mở đầu bằng <code>/</code>, rồi tra từng thành phần. Trên đường đi, nó phải có quyền <strong>search/execute</strong> trên các thư mục cha; thành phần thiếu có thể báo <code>No such file or directory</code>, thành phần không phải thư mục có thể báo <code>Not a directory</code>, thiếu quyền đi qua có thể báo <code>Permission denied</code>. Symlink ở giữa đường có thể đổi hướng tra cứu. Đây là ví dụ đơn giản chưa có symlink hay mount ở các thành phần; xem quy tắc đầy đủ trong <a href="https://man7.org/linux/man-pages/man7/path_resolution.7.html">path_resolution(7)</a>.</p>
+<p><code>pwd</code> trong Bash có thể báo đường dẫn <strong>logic</strong> mà shell đã đi qua, còn <code>pwd -P</code> yêu cầu đường dẫn <strong>physical</strong> sau khi phân giải symlink thư mục. Hai kết quả chỉ khác khi đường đi có symlink phù hợp; nếu giống nhau thì chưa chứng minh máy không có symlink ở nơi khác. Bạn có thể tự kiểm tra bằng <code>pwd</code>, <code>pwd -P</code>, rồi xem một thư mục nghi là symlink với <code>ls -ld</code> và <code>readlink</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Đường dẫn</th>
+<th>Nội dung điển hình</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/etc</code></td>
+<td>Cấu hình theo máy</td>
+</tr>
+<tr>
+<td><code>/usr</code></td>
+<td>Chương trình, thư viện và dữ liệu hệ thống</td>
+</tr>
+<tr>
+<td><code>/var</code></td>
+<td>Log, cache, spool, dữ liệu thay đổi</td>
+</tr>
+<tr>
+<td><code>/home</code>, <code>/root</code></td>
+<td>Home user thường và root</td>
+</tr>
+<tr>
+<td><code>/run</code></td>
+<td>Trạng thái runtime, thường không bền qua reboot</td>
+</tr>
+<tr>
+<td><code>/tmp</code></td>
+<td>File tạm; chính sách dọn tùy distro</td>
+</tr>
+<tr>
+<td><code>/dev</code></td>
+<td>Device node và một số giao diện thiết bị</td>
+</tr>
+<tr>
+<td><code>/proc</code>, <code>/sys</code></td>
+<td>Giao diện ảo đến kernel, tiến trình, thiết bị</td>
+</tr>
+</tbody>
+</table>
+<p>Trên hệ merged-usr, <code>/bin</code> hoặc <code>/lib</code> có thể là symlink vào <code>/usr</code>. Đừng suy luận đó là cấu hình hỏng.</p>
+<p>Bảng nêu <strong>vai trò thường gặp</strong>, không khẳng định mọi distro có cùng bố cục hoặc cùng chính sách dọn dữ liệu. <code>/etc</code> thường chứa cấu hình theo máy; <code>/usr</code> chủ yếu chứa chương trình/thư viện/dữ liệu được phân phối; <code>/var</code> chứa dữ liệu thay đổi như log; <code>/run</code> là trạng thái của lần boot hiện tại; <code>/tmp</code> dùng cho file tạm và có thể bị dọn theo chính sách. <code>/home</code> là home user thường, còn <code>/root</code> là home của tài khoản root trên nhiều hệ, không phải thư mục gốc <code>/</code>. Muốn biết một đường dẫn <strong>thực sự</strong> nằm trên filesystem nào, dùng <code>findmnt -T</code>; muốn xem nó là symlink hay thư mục thật, dùng <code>ls -ld</code>. Xem <a href="https://xdg.pages.freedesktop.org/xdg-specs/fhs/latest-single/">Filesystem Hierarchy Standard</a> và <a href="https://man7.org/linux/man-pages/man7/hier.7.html">hier(7)</a>.</p>
+<p>“Bền vững” ở đây phải hiểu theo <strong>cơ chế và chính sách cụ thể</strong>, không suy từ tên thư mục. File trong <code>/run</code> thường không tồn tại qua reboot vì thường được tạo cho trạng thái runtime; file trong <code>/tmp</code> có thể bị dọn; file trong <code>/home</code> thường được kỳ vọng lưu lâu nhưng vẫn có thể mất do xóa, lỗi storage hoặc chính sách quản trị. <code>/proc</code> và <code>/sys</code> chủ yếu là giao diện tới trạng thái kernel, không phải log được lưu thành file thường. Để tự kiểm tra, xem <code>findmnt -T /run</code>, <code>findmnt -T /tmp</code>, <code>findmnt -T /proc</code> trên máy bạn rồi đọc cột <code>FSTYPE</code>; đừng lấy kết quả từ máy khác làm mặc định.</p>
+<h2>2. File không chỉ là văn bản</h2>
+<p>Regular file giữ chuỗi byte. Directory ánh xạ tên tới đối tượng filesystem. Symlink giữ đường dẫn đích và có thể bị dangling. FIFO, socket, character/block device có ngữ nghĩa I/O khác regular file.</p>
+<p>Để cụ thể hơn: <strong>regular file</strong> thường là nội dung byte có thể đọc/ghi theo vị trí; <strong>directory</strong> là cấu trúc tra tên con, không nên đọc như file văn bản; <strong>symlink</strong> chứa một chuỗi đường dẫn trỏ tới tên khác, không phải bản sao dữ liệu đích. <strong>FIFO</strong> là kênh byte theo thứ tự để các tiến trình trao đổi; <strong>socket</strong> là đầu mối giao tiếp; <strong>character device</strong> và <strong>block device</strong> là giao diện tới thiết bị hoặc thiết bị ảo. Chúng cùng tham gia không gian tên file nhưng thao tác đọc/ghi có thể chặn, trả dữ liệu động hoặc có tác dụng phụ; không chạy <code>cat</code> tùy tiện lên device node. Các loại được kernel ghi trong metadata, xem <a href="https://man7.org/linux/man-pages/man7/inode.7.html">inode(7)</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Ký tự đầu của <code>ls -l</code></th>
+<th>Loại đối tượng</th>
+<th>Ví dụ thường gặp và cách hiểu</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-</code></td>
+<td>Regular file</td>
+<td>Báo cáo trong thư mục lab.</td>
+</tr>
+<tr>
+<td><code>d</code></td>
+<td>Directory</td>
+<td><code>data/</code> chứa tên các mục con.</td>
+</tr>
+<tr>
+<td><code>l</code></td>
+<td>Symlink</td>
+<td><code>report-link</code> giữ tên đường dẫn đích.</td>
+</tr>
+<tr>
+<td><code>p</code></td>
+<td>FIFO</td>
+<td>Một đầu mối truyền byte giữa tiến trình.</td>
+</tr>
+<tr>
+<td><code>s</code></td>
+<td>Socket</td>
+<td>Một đầu mối giao tiếp, ví dụ Unix domain socket.</td>
+</tr>
+<tr>
+<td><code>c</code>, <code>b</code></td>
+<td>Character, block device</td>
+<td>Giao diện thiết bị, thường dưới <code>/dev</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>Đọc <strong>ký tự đầu</strong>, không nhầm nó với chín ký tự quyền phía sau. Loại đối tượng do metadata quyết định, không do phần mở rộng <code>.txt</code>. Một <code>report.txt</code> có thể chứa byte nhị phân; ngược lại file không có đuôi vẫn có thể là văn bản. <code>file</code> thử nhận diện bằng metadata và dấu hiệu nội dung, nên kết quả là phân loại theo các phép thử của công cụ chứ không phải chứng minh mọi byte đều thuộc một định dạng. Xem <a href="https://man7.org/linux/man-pages/man1/file.1.html">file(1)</a>.</p>
+<p><code>ls -l</code> cho biết loại bằng ký tự đầu; <code>stat</code> cho metadata; <code>file</code> nhận diện nội dung theo dấu hiệu, không chỉ đuôi tên. Một file đuôi <code>.txt</code> vẫn có thể chứa dữ liệu nhị phân.</p>
+<p><strong>Metadata</strong> gồm inode number, loại, quyền, owner, kích thước, số hard link và các mốc thời gian. <strong>Inode</strong> là đối tượng metadata bên trong một filesystem; inode number chỉ duy nhất <strong>trong filesystem đó</strong>, không phải trên mọi ổ. Tên nằm trong directory và dẫn tới inode; đổi tên trong cùng filesystem có thể đổi tên tra cứu mà đối tượng bên dưới vẫn còn. <strong>Hard link</strong> là thêm một tên tới cùng inode, khác với symlink là một đối tượng chứa <em>đường dẫn</em> tới tên khác. Hard link thông thường không nối qua filesystem và không dùng để liên kết directory; bài này chỉ cần hiểu để khỏi nhầm với symlink. Xem <a href="https://man7.org/linux/man-pages/man7/inode.7.html">inode(7)</a> và <a href="https://man7.org/linux/man-pages/man7/symlink.7.html">symlink(7)</a>.</p>
+<p>Với symlink, <code>readlink report-link</code> cho biết <strong>chuỗi được lưu trong link</strong>; <code>stat report-link</code> trên GNU coreutils mặc định xem chính link, còn <code>stat -L report-link</code> xem đối tượng đích nếu còn tồn tại. <code>ls -l report-link</code> cho thấy <code>report-link -&gt; data/report.txt</code>. So ba kết quả để biết đang hỏi về <em>link</em> hay <em>đích</em>. <a href="https://www.gnu.org/software/coreutils/manual/html_node/stat-invocation.html">GNU stat</a> giải thích tùy chọn <code>-L</code>; công cụ trên hệ tối giản có thể khác.</p>
+<h2>3. Lab: đường dẫn, symlink và filesystem</h2>
+<pre><code class="language-bash">mkdir -p &quot;$HOME/linux-lab/paths/data&quot;
+cd &quot;$HOME/linux-lab/paths&quot;
+printf 'sample\n' &gt; data/report.txt
+ln -s data/report.txt report-link
+ls -l
+stat data/report.txt
+file data/report.txt
+readlink report-link
+findmnt -T data/report.txt
+mv data/report.txt data/renamed.txt
+cat report-link
+</code></pre>
+<p>Lệnh cuối thất bại vì symlink vẫn chứa đường dẫn cũ. Sửa bằng <code>ln -sfn data/renamed.txt report-link</code> rồi đọc lại. Symlink tương đối được giải từ thư mục chứa symlink, không từ thư mục của người gọi.</p>
+<p><strong>Chuẩn bị:</strong> chạy trong VM bài 05 bằng user thường, có <code>mkdir</code>, <code>ln</code>, <code>ls</code>, <code>stat</code>, <code>file</code>, <code>readlink</code>, <code>findmnt</code>, <code>mv</code>, <code>cat</code>. Không cần <code>sudo</code>. Lab sẽ tạo/ghi file trong <code>~/linux-lab/paths</code>; nếu đã có dữ liệu ở đó, chọn một thư mục lab mới và thay đường dẫn ở các lệnh trước khi chạy. <code>printf ... &gt; data/report.txt</code> <strong>ghi đè</strong> file cùng tên; <code>ln -s</code> thất bại nếu <code>report-link</code> đã tồn tại. Vì vậy chạy lab trên thư mục mới hoặc xóa <em>đúng file lab của mình</em> trước khi lặp lại, không dùng lệnh xóa hàng loạt.</p>
+<p><strong>Cách đọc theo thứ tự:</strong></p>
+<ol>
+<li><code>mkdir -p</code> tạo đường dẫn thư mục; <code>cd</code> đặt working directory để những đường dẫn tương đối phía sau được hiểu từ <code>paths/</code>. <code>printf</code> tạo báo cáo minh họa chứa <code>sample</code> và ký tự xuống dòng.</li>
+<li><code>ln -s data/report.txt report-link</code> tạo symlink tên <code>report-link</code>. Chuỗi <code>data/report.txt</code> được hiểu từ <strong>thư mục chứa link</strong> (<code>paths/</code>), không từ nơi bạn chạy <code>cat</code> sau này. <code>ls -l</code> nên có một dòng bắt đầu <code>l</code> và hiện <code>report-link -&gt; data/report.txt</code>. <a href="https://man7.org/linux/man-pages/man1/ln.1.html">ln(1)</a> xác nhận quy tắc đích tương đối.</li>
+<li><code>stat data/report.txt</code> hiển thị metadata của file đích. Tìm <code>Size</code>, <code>Inode</code>, loại và quyền; giá trị inode/kích thước hiển thị phụ thuộc filesystem và nội dung. <code>file data/report.txt</code> có thể gọi đó là text theo phép thử nội dung; điều này không đến từ đuôi <code>.txt</code>.</li>
+<li><code>readlink report-link</code> in đúng chuỗi <code>data/report.txt</code>, <strong>chưa kiểm tra đích có tồn tại</strong>. <code>findmnt -T data/report.txt</code> chỉ mount chứa file; đọc <code>TARGET</code>, <code>SOURCE</code>, <code>FSTYPE</code>. <code>TARGET</code> là mount point, không nhất thiết là chính file. <code>SOURCE</code> có thể là thiết bị, tên ảo hoặc một nguồn khác; không tự kết luận “SSD thật”. <a href="https://man7.org/linux/man-pages/man8/findmnt.8.html">findmnt(8)</a> nêu <code>--target</code> nhận cả file và thư mục.</li>
+<li><code>mv</code> đổi tên file đích. Bây giờ <code>readlink report-link</code> vẫn in <code>data/report.txt</code>, còn <code>cat report-link</code> thường báo <code>No such file or directory</code> và trả status khác 0. Đây là <strong>lỗi dự kiến</strong> để học cơ chế; tên cũ đã biến mất. Kiểm tra thêm <code>ls -l report-link</code>, <code>ls -l data/renamed.txt</code>, và <code>test -e report-link; printf 'target-exists=%s\n' &quot;$?&quot;</code>: với link hỏng, <code>test -e</code> thường trả <code>1</code> dù link vẫn tồn tại; <code>test -L report-link</code> xác nhận chính link còn đó.</li>
+</ol>
+<p>Đầu ra <strong>minh họa</strong>, không phải quan sát thật trên máy bạn:</p>
+<pre><code class="language-text">$ readlink report-link
+data/report.txt
+$ cat report-link
+cat: report-link: No such file or directory
+</code></pre>
+<p>Để sửa, ngay trong <code>paths/</code> chạy <code>ln -sfn data/renamed.txt report-link</code>, rồi <code>readlink report-link</code> và <code>cat report-link</code>. <code>-s</code> tạo symlink, <code>-f</code> thay tên link cũ, <code>-n</code> tránh xử lý tên đích như thư mục khi link cũ trỏ tới directory trên GNU <code>ln</code>; ở lab này nó trỏ tới file. Kỳ vọng <code>readlink</code> in <code>data/renamed.txt</code> và <code>cat</code> in <code>sample</code>. Chỉ dùng <code>-f</code> sau khi đã xác nhận <code>report-link</code> là link lab của bạn, vì nó thay mục cũ. Một cách không ghi đè là tạo link mới <code>ln -s data/renamed.txt report-fixed</code> để so sánh link hỏng và link đúng. Symlink trỏ theo <strong>tên</strong> nên đổi tên đích có thể làm hỏng nó; hard link tới cùng inode không có cơ chế này, nhưng có giới hạn filesystem khác.</p>
+<p>Quan sát <code>ls /proc/self</code>, <code>cat /proc/uptime</code>, <code>ls /sys/class/net</code>. Không ghi vào các pseudo-file khi chưa biết tác dụng; một số file là giao diện điều khiển kernel.</p>
+<p><strong>Pseudo-filesystem</strong> là filesystem tạo giao diện dạng file tới trạng thái sống của kernel. <code>/proc/self</code> trỏ tới thông tin của <strong>tiến trình đang truy cập</strong>, vì vậy nó có thể khác giữa lần gọi <code>ls</code> và chương trình khác; <code>/proc/uptime</code> trả hai số giây, lần lượt là uptime hệ thống và thời gian idle tích lũy theo định nghĩa kernel. <code>/sys/class/net</code> cho thấy các lớp giao diện mạng kernel công bố; trong VM tên card có thể khác và thư mục không phải danh sách đầy đủ thiết bị vật lý. So <code>findmnt -T /proc/uptime -o TARGET,SOURCE,FSTYPE</code> và <code>findmnt -T /sys/class/net -o TARGET,SOURCE,FSTYPE</code> để thấy loại filesystem đang cung cấp chúng. Các phép quan sát không chứng minh file nằm thành byte cố định trên SSD. Xem <a href="https://docs.kernel.org/filesystems/proc.html">tài liệu procfs</a>, <a href="https://man7.org/linux/man-pages/man5/proc_uptime.5.html">proc_uptime(5)</a> và <a href="https://docs.kernel.org/filesystems/sysfs.html">tài liệu sysfs</a>.</p>
+<h2>4. Mẹo và lỗi thường gặp</h2>
+<ul>
+<li>File bắt đầu bằng dấu chấm được ẩn theo quy ước hiển thị; đó không phải cơ chế bảo mật.</li>
+<li>Mount lên thư mục có dữ liệu sẽ che dữ liệu cũ trong cây nhìn thấy, không tự xóa nó.</li>
+<li>Permission denied có thể do thiếu quyền đi qua một thư mục cha, không chỉ quyền file đích.</li>
+<li><code>readlink</code> in ra đích nhưng <code>cat</code> thất bại: link chỉ chứa chuỗi tên; dùng <code>ls -l</code> và kiểm tra từng thành phần của đích từ <strong>thư mục chứa link</strong>. Đích có thể đã bị đổi tên, thiếu quyền hoặc nằm dưới mount khác.</li>
+<li><code>No such file or directory</code> chưa chắc tên cuối sai: một thư mục trung gian hoặc đích của symlink ở giữa có thể không tồn tại. Kiểm tra từ trái sang phải; xem <a href="https://man7.org/linux/man-pages/man7/path_resolution.7.html">path_resolution(7)</a>.</li>
+<li>Dựa vào đuôi <code>.txt</code> để quyết định nội dung: dùng <code>file</code> làm gợi ý phân loại; trước khi xử lý dữ liệu quan trọng, xác nhận định dạng theo ứng dụng tạo file.</li>
+<li>Thấy <code>/bin</code> là symlink hoặc <code>/tmp</code> là <code>tmpfs</code> rồi nghĩ máy hỏng: kiểm tra <code>ls -ld /bin</code> và <code>findmnt -T /tmp</code>; cấu hình phụ thuộc distro.</li>
+</ul>
+<h2>5. Kiểm tra đạt</h2>
+<p>Giải thích được symlink hỏng trong lab và vị trí filesystem thật bằng <code>findmnt</code>. Trả lời: <code>/proc/uptime</code> có cần chiếm dung lượng trên SSD như log không? <strong>Không; đây là dữ liệu do kernel cung cấp qua pseudo-filesystem.</strong></p>
+<p>Tự trả lời thêm trước khi xem gợi ý:</p>
+<ol>
+<li>Đang ở <code>~/linux-lab/paths</code>, <code>data/../data/report.txt</code> bắt đầu tra từ đâu? <strong>Từ working directory</strong>, vì không bắt đầu bằng <code>/</code>; từng thành phần được phân giải theo thứ tự.</li>
+<li><code>readlink report-link</code> in <code>data/report.txt</code> có chứng minh file đích tồn tại không? <strong>Không.</strong> Nó chỉ cho biết chuỗi lưu trong link; dùng <code>test -e</code>, <code>stat -L</code> hoặc thử mở đích để kiểm tra tiếp.</li>
+<li><code>findmnt -T ~/linux-lab/paths/data/renamed.txt</code> báo <code>TARGET=/home</code>. Có nghĩa file tên <code>/home</code> không? <strong>Không.</strong> <code>/home</code> là mount point của filesystem đang chứa file; đường dẫn file vẫn nằm sâu hơn trong cây.</li>
+<li><code>ls -l</code> hiện <code>-rw-r--r--</code> cho một file nhưng bạn vẫn bị <code>Permission denied</code> khi đi theo đường dẫn. Vì sao? <strong>Có thể thiếu quyền search trên thư mục cha</strong> hoặc có chính sách khác; quyền file đích chưa đủ kết luận.</li>
+<li>File dưới <code>/tmp</code> có chắc biến mất sau reboot không? <strong>Không chắc.</strong> Chính sách dọn và loại filesystem phụ thuộc máy; kiểm tra mount và chính sách distro.</li>
+</ol>
+<h2>Tóm tắt mô hình tư duy</h2>
+<pre><code class="language-text">Đường dẫn = chuỗi tên để tra cứu
+  → đi từ / hoặc working directory qua từng thư mục
+  → có thể qua symlink và mount point
+  → tới một đối tượng có loại, metadata và nội dung/ngữ nghĩa riêng
+</code></pre>
+<p>Đọc sơ đồ từ trên xuống: <strong>tên</strong> cho biết cách tìm; symlink có thể đổi sang tên khác, mount đổi filesystem đứng sau một nhánh cây; đối tượng cuối có thể là regular file, thư mục, thiết bị hoặc giao diện kernel. Muốn biết thật trên máy, kết hợp <code>pwd</code>, <code>ls -l</code>, <code>stat</code>, <code>readlink</code>, <code>file</code> và <code>findmnt</code>; mỗi lệnh trả lời một câu hỏi khác nhau.</p>
+<h2>Đọc thêm</h2>
+<ul>
+<li><a href="https://xdg.pages.freedesktop.org/xdg-specs/fhs/latest-single/">Filesystem Hierarchy Standard</a> và <a href="https://man7.org/linux/man-pages/man7/hier.7.html">hier(7)</a>: vai trò các nhánh thường gặp.</li>
+<li><a href="https://man7.org/linux/man-pages/man7/path_resolution.7.html">path_resolution(7)</a>, <a href="https://man7.org/linux/man-pages/man7/symlink.7.html">symlink(7)</a>, <a href="https://man7.org/linux/man-pages/man7/inode.7.html">inode(7)</a>: cách tra tên và metadata.</li>
+<li><a href="https://man7.org/linux/man-pages/man8/findmnt.8.html">findmnt(8)</a>, <a href="https://man7.org/linux/man-pages/man1/file.1.html">file(1)</a>: quan sát mount và phân loại nội dung.</li>
+</ul>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Sử dụng Linux</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../03-terminal-va-shell/README.html">← 02.03</a> · <a href="../05-file-va-luong-du-lieu/README.html">02.05 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

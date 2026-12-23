@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03.07 · File System &amp; File I/O</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>03.07 · File System &amp; File I/O</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../06-memory-management/README.html">← 03.06</a> · <a href="../08-signal-timer/README.html">03.08 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B07</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · Inode, chuyển hướng và lưu trữ (bài <a href="../../02-linux-fundamentals/04-thu-muc-va-file/README.html">07</a>, <a href="../../02-linux-fundamentals/05-file-va-luong-du-lieu/README.html">08</a>, <a href="../../08-system-administration/01-storage-filesystem/README.html">21</a>). <strong>Trọng tâm thực hành</strong> · Phân biệt FD và open file description.</p>
+<h2>Vì sao đọc bằng FD thứ hai lại mất byte đầu?</h2>
+<p>dup tạo số mô tả mới cùng tham chiếu trạng thái mở, kể cả vị trí đọc. Với tệp ABC vừa mở, đọc một byte từ bản gốc rồi một byte từ bản sao sẽ được A rồi B. Mở riêng hai lần thì được A rồi A.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Trên MCU/FreeRTOS, mỗi ngoại vi UART, SPI, Flash hay SD card có bộ hàm HAL riêng biệt. Trên Linux, triết lý <strong>&quot;Everything Is a File&quot;</strong> thống nhất gần như toàn bộ tài nguyên (file thường, thiết bị UART/I2C/GPIO, socket, pipe, thông số kernel) dưới một giao diện chung qua <strong>File Descriptor</strong> và <strong>VFS</strong>. Bài học này đi sâu từ kiến trúc 3 tầng FD–Open File–Inode đến các mô hình I/O hiện đại và cách chọn Filesystem chịu mất điện đột ngột trên Embedded Linux.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Kiến trúc VFS 3 tầng (FD → Open File Description → Inode) &amp; Đường đi I/O qua Page Cache</h2>
+<p><img src="diagrams/07-filesystem-file-io.drawio.svg" alt="Kiến trúc VFS 3 tầng (FD → Open File Description → Inode) &amp; Đường đi I/O qua Page Cache" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/07-filesystem-file-io.drawio.svg"><code>diagrams/07-filesystem-file-io.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Nửa trên (Mô hình VFS 3 tầng)</strong>: <code>fd 3</code> và <code>fd 4</code> (tạo bởi <code>dup(3)</code>) trỏ vào <strong>cùng Open File Description #1</strong> nên dùng chung con trỏ vị trí đọc <code>f_pos</code>; ngược lại <code>fd 5</code> (gọi <code>open()</code> lần 2) tạo <strong>OFD #2 riêng</strong> với <code>f_pos</code> độc lập dù cùng trỏ tới một <code>Inode</code>.</li>
+<li><strong>Nửa dưới (Đường đi ghi qua Page Cache)</strong>: Gọi <code>write()</code> chỉ đẩy dữ liệu vào <strong>Page Cache (RAM)</strong> rồi trả về ngay. Dữ liệu chỉ thực sự an toàn trước sự cố mất điện sau khi gọi <code>fsync()</code>/<code>fdatasync()</code> xuống eMMC/NAND (hoặc đi đường tắt <code>O_DIRECT</code> bỏ qua Page Cache).</li>
+</ul>
+<hr />
+<h2>1. Everything Is a File, FD, FD Table, Open File Description và Inode</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Everything Is a File</strong>: Ứng dụng dùng chung bộ system call (<code>open</code>, <code>read</code>, <code>write</code>, <code>ioctl</code>, <code>close</code>, <code>poll</code>/<code>epoll</code>) để làm việc với file đĩa, thiết bị phần cứng (<code>/dev/ttyS0</code>, <code>/dev/i2c-1</code>), pipe, socket hay dữ liệu kernel (<code>/proc</code>, <code>/sys</code>).</li>
+<li><strong>Kiến trúc 3 tầng trong Kernel</strong> (cực kỳ quan trọng khi học <code>dup()</code>, <code>fork()</code>, <code>lseek()</code>):
+<ol>
+<li><strong>Per-Process FD Table</strong> (<code>files_struct</code> trong <code>task_struct</code>): Bảng riêng của mỗi tiến trình, ánh xạ số nguyên <strong>File Descriptor (FD)</strong> (<code>0</code> = stdin, <code>1</code> = stdout, <code>2</code> = stderr, <code>3, 4...</code>) + cờ <strong><code>FD_CLOEXEC</code></strong> tới một Open File Description.</li>
+<li><strong>System-wide Open File Table — Open File Description (<code>struct file</code>)</strong>: Tạo mới mỗi lần gọi <code>open()</code>. Chứa <strong>file offset hiện tại</strong> (<code>f_pos</code>), status flags (<code>O_RDONLY</code>, <code>O_NONBLOCK</code>, <code>O_APPEND</code>), reference count và con trỏ <code>f_op</code> (<code>file_operations</code>).</li>
+<li><strong>System-wide Inode Table (<code>struct inode</code>)</strong>: Đại diện cho đối tượng file thật sự trên filesystem (mỗi file duy nhất 1 inode): lưu metadata (quyền, UID/GID, kích thước, timestamps, link count) và vị trí các data block.</li>
+</ol>
+</li>
+</ul>
+<pre><code>Process A FD Table        Open File Description (struct file)      Inode (struct inode)
++----+-----------+        +-------------------------------+        +--------------------+
+| 3  |  CLOEXEC  |-------&gt;| offset=100, O_RDWR, refcnt=2  |-------&gt;| ino=4210, size=... |
+| 4  | (dup of 3)|-------&gt;| (dùng chung offset &amp; flags!)  |        | data blocks [...]  |
++----+-----------+        +-------------------------------+        +--------------------+
+                                                                             ^
+Process B FD Table        +-------------------------------+                  |
+| 3  | (open mới)|-------&gt;| offset=0,   O_RDONLY, refcnt=1|------------------+
++----+-----------+        +-------------------------------+
+</code></pre>
+<ul>
+<li><strong>Hệ quả cốt lõi</strong>:
+<ul>
+<li>Sau <code>dup()</code>/<code>dup2()</code> hoặc sau <code>fork()</code>, hai FD trỏ vào <strong>cùng một Open File Description</strong> → <strong>dùng chung file offset</strong> và status flags (<code>O_NONBLOCK</code>).</li>
+<li>Hai lần gọi <code>open()</code> độc lập trên cùng đường dẫn tạo <strong>hai Open File Description riêng</strong> (offset độc lập) nhưng trỏ vào <strong>cùng một Inode</strong>.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Quan sát FD đang mở, offset và flags của một process
+ls -l /proc/$$/fd
+cat /proc/$$/fdinfo/0
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Shell redirect (<code>cmd &gt; log.txt 2&gt;&amp;1</code>): dùng <code>dup2(fd_log, 1)</code> và <code>dup2(1, 2)</code> khiến <code>stdout</code> và <code>stderr</code> dùng chung 1 offset → log ghi nối tiếp nhau không đè lên nhau.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>FD Leak</strong>: Mỗi process có giới hạn <code>ulimit -n</code> (thường 1024 mặc định). Quên <code>close()</code> trong nhánh xử lý lỗi khiến daemon nhận lỗi <code>EMFILE</code> (&quot;Too many open files&quot;) và ngừng nhận kết nối sau vài giờ/ngày chạy.</li>
+</ul>
+<hr />
+<h2>2. Inode, Dentry và Virtual File System (VFS)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Virtual File System (VFS)</strong>: Lớp trừu tượng hướng đối tượng trong Linux Kernel nằm giữa system call interface và các filesystem cụ thể (<code>ext4</code>, <code>UBIFS</code>, <code>FAT32</code>, <code>NFS</code>, <code>procfs</code>). Nhờ VFS, <code>read(fd, ...)</code> chỉ gọi hàm ảo <code>file-&gt;f_op-&gt;read_iter(...)</code> mà không cần biết dữ liệu nằm trên ổ SSD, NAND Flash hay mạng.</li>
+<li><strong>4 đối tượng cốt lõi của VFS</strong>:
+<ul>
+<li><code>super_block</code>: Đại diện một filesystem đã được mount (loại FS, block size, root dentry).</li>
+<li><code>inode</code>: Đại diện metadata + nội dung một file/thư mục. <strong>Inode KHÔNG chứa tên file</strong>!</li>
+<li><code>dentry</code> (Directory Entry): Đối tượng trong RAM nối <strong>tên đường dẫn (path component)</strong> tới một <code>inode</code>, tạo thành cây thư mục. Toàn bộ cache này gọi là <strong>dcache</strong> — giúp phân giải đường dẫn <code>/etc/network/interfaces</code> siêu nhanh mà không phải đọc lại đĩa.</li>
+<li><code>file</code>: Open File Description đại diện cho phiên mở file của process.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Xem thông tin Inode của file (inode number, link count, blocks, timestamps)
+stat /etc/hostname
+df -i /                 # Kiểm tra tổng số inode còn trống trên phân vùng
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Hiểu VFS là bước đệm trực tiếp để viết <strong>Character Device Driver</strong>: driver chỉ cần đăng ký bảng hàm <code>struct file_operations</code> (<code>.open</code>, <code>.read</code>, <code>.write</code>, <code>.unlocked_ioctl</code>, <code>.mmap</code>, <code>.poll</code>) vào VFS.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>&quot;No space left on device&quot; dù <code>df -h</code> còn 50% dung lượng</strong>: Hệ thống đã <strong>cạn sạch Inode</strong> (<code>df -i</code> báo 100%) do hàng triệu file log/cache siêu nhỏ!</li>
+</ul>
+<hr />
+<h2>3. Các System Call I/O Cốt Lõi</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong><code>open(path, flags, mode)</code></strong>: Mở/tạo file, luôn trả về FD nhỏ nhất còn trống. Luôn truyền thêm cờ <strong><code>O_CLOEXEC</code></strong> (để FD tự đóng khi gọi <code>exec()</code>, tránh rò rỉ FD sang tiến trình con).</li>
+<li><strong><code>read(fd, buf, count)</code> / <code>write(fd, buf, count)</code></strong>: Đọc/ghi tối đa <code>count</code> byte tại vị trí offset hiện tại rồi tự tăng offset.
+<ul>
+<li><strong>Short read / Short write</strong>: <code>read()</code>/<code>write()</code> <strong>không đảm bảo</strong> xử lý đủ <code>count</code> byte trong 1 lần gọi (nhất là với socket, pipe, UART, hoặc khi bị signal cắt ngang) → <strong>bắt buộc viết vòng lặp</strong> đọc/ghi cho đủ.</li>
+<li><strong><code>EINTR</code></strong>: Nếu một signal tới trong khi syscall đang block (không đặt <code>SA_RESTART</code>), syscall trả <code>-1</code> với <code>errno == EINTR</code> → phải retry vòng lặp.</li>
+</ul>
+</li>
+<li><strong><code>close(fd)</code></strong>: Xóa mục trong FD Table, giảm refcnt của Open File Description; khi refcnt về 0 thì giải phóng <code>struct file</code> và gọi hàm <code>.release</code> của driver.</li>
+<li><strong><code>lseek(fd, offset, whence)</code></strong>: Di chuyển file offset (<code>SEEK_SET</code>, <code>SEEK_CUR</code>, <code>SEEK_END</code>). Không áp dụng cho pipe/socket/FIFO (trả lỗi <code>ESPIPE</code>).</li>
+<li><strong><code>ioctl(fd, request, ...)</code></strong>: Kênh điều khiển &quot;out-of-band&quot; gửi lệnh cấu hình đặc thù tới driver không diễn đạt được bằng <code>read</code>/<code>write</code> (ví dụ: đặt tốc độ baud UART <code>TCSETS</code>, chọn địa chỉ slave I2C <code>I2C_SLAVE</code>, cấu hình khung hình V4L2).</li>
+<li><strong><code>dup(oldfd)</code> / <code>dup2(oldfd, newfd)</code></strong>: Nhân bản FD trỏ chung Open File Description. <code>dup2()</code> đóng <code>newfd</code> (nếu đang mở) và gán <code>oldfd → newfd</code> một cách <strong>atomic</strong> (dùng <code>dup3()</code> trên Linux nếu cần gắn luôn <code>O_CLOEXEC</code>).</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* Pattern chuẩn Senior: write_all xử lý cả short write lẫn EINTR */
+#include &lt;errno.h&gt;
+#include &lt;unistd.h&gt;
+
+ssize_t write_all(int fd, const void *buf, size_t len) {
+    const unsigned char *p = buf;
+    size_t total = 0;
+    while (total &lt; len) {
+        ssize_t n = write(fd, p + total, len - total);
+        if (n &lt; 0) {
+            if (errno == EINTR) continue; /* Bị signal cắt ngang -&gt; thử lại */
+            return -1;                    /* Lỗi thật sự */
+        }
+        total += (size_t)n;
+    }
+    return (ssize_t)total;
+}
+</code></pre>
+<pre><code class="language-c">/* Dùng ioctl cấu hình địa chỉ thiết bị I2C từ userspace */
+#include &lt;fcntl.h&gt;
+#include &lt;linux/i2c-dev.h&gt;
+#include &lt;sys/ioctl.h&gt;
+
+int fd = open(&quot;/dev/i2c-1&quot;, O_RDWR | O_CLOEXEC);
+if (fd &gt;= 0 &amp;&amp; ioctl(fd, I2C_SLAVE, 0x48) == 0) {
+    /* Sẵn sàng read()/write() tới cảm biến địa chỉ 0x48 */
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Giao tiếp ngoại vi Linux userspace (<code>spidev</code>, <code>i2c-dev</code>, <code>termios</code>/UART, <code>chardev GPIO v2</code>, <code>CAN socket</code>, <code>ethtool</code>).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy đa luồng với <code>lseek()</code> + <code>read()</code>/<code>write()</code></strong>: Hai thread dùng chung FD sẽ tranh chấp (race) file offset → dùng <strong><code>pread()</code> / <code>pwrite()</code></strong> (truyền offset tường minh, atomic, không sửa <code>f_pos</code>).</li>
+<li><strong>Bẫy kiểm tra lỗi <code>close()</code></strong>: Với NFS hoặc ghi file buffered quan trọng, lỗi ghi đĩa trễ có thể chỉ được báo khi gọi <code>close()</code> hoặc <code>fsync()</code>.</li>
+</ul>
+<hr />
+<h2>4. Các Mô Hình I/O: Buffered/Unbuffered, Blocking/Non-blocking, Sync/Async</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Cần phân biệt rạch ròi 3 trục khái niệm hay bị nhầm lẫn nhất trong Linux I/O:</p>
+<table>
+<thead>
+<tr>
+<th>Trục phân loại</th>
+<th>Nhánh A</th>
+<th>Nhánh B</th>
+<th>Điểm khác biệt bản chất</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Buffering</strong></td>
+<td><strong>Buffered I/O (<code>stdio</code> <code>FILE*</code>: <code>fread</code>/<code>fprintf</code>)</strong></td>
+<td><strong>Unbuffered I/O (<code>read</code>/<code>write</code> syscall) &amp; <code>O_DIRECT</code></strong></td>
+<td><code>stdio</code> gom dữ liệu trong <strong>user-space buffer</strong> để giảm số syscall; syscall <code>read</code>/<code>write</code> vẫn qua <strong>Page Cache</strong> kernel; mở bằng <strong><code>O_DIRECT</code></strong> mới bỏ qua luôn Page Cache (đọc/ghi thẳng đĩa).</td>
+</tr>
+<tr>
+<td><strong>Waiting</strong></td>
+<td><strong>Blocking I/O (mặc định)</strong></td>
+<td><strong>Non-blocking I/O (<code>O_NONBLOCK</code>)</strong></td>
+<td>Blocking ngủ tiến trình nếu chưa có dữ liệu; <code>O_NONBLOCK</code> trả về ngay lập tức với <code>-1</code> và <code>errno == EAGAIN</code>/<code>EWOULDBLOCK</code> để kết hợp <code>epoll</code>.</td>
+</tr>
+<tr>
+<td><strong>Completion</strong></td>
+<td><strong>Synchronous I/O</strong> (<code>read</code>/<code>write</code>, <code>O_SYNC</code>, <code>O_DSYNC</code>)</td>
+<td><strong>Asynchronous I/O</strong> (POSIX AIO <code>aio_*</code>, <strong><code>io_uring</code></strong>)</td>
+<td>Sync: caller đợi dữ liệu xong mới đi tiếp (<code>O_SYNC</code> ép đợi tới khi dữ liệu + metadata xuống hẳn phần cứng lưu trữ). Async: nộp yêu cầu rồi làm việc khác, nhận thông báo khi kernel hoàn tất.</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>POSIX AIO (<code>aio_read</code>/<code>aio_write</code>)</strong>: Trên glibc Linux thực chất mô phỏng bằng <strong>thread pool ẩn trong user-space</strong>, hiệu năng kém và không mở rộng tốt.</li>
+<li><strong><code>io_uring</code> (Linux 5.1+)</strong>: Kiến trúc Asynchronous I/O hiện đại dùng <strong>2 ring buffer chia sẻ (Shared Memory)</strong> giữa User và Kernel: <strong>Submission Queue (SQ)</strong> và <strong>Completion Queue (CQ)</strong>. Nộp hàng loạt yêu cầu (file I/O, socket, timeout) trong 1 lần gọi <code>io_uring_enter()</code> (thậm chí <strong>0 syscall</strong> ở chế độ <code>SQPOLL</code>), giảm mạnh context switch và vượt trội cả <code>epoll</code> + thread pool cho I/O cường độ cao.</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* Bật O_NONBLOCK cho một FD (ví dụ UART hoặc socket) mà không làm mất flags cũ */
+#include &lt;fcntl.h&gt;
+
+int set_nonblock(int fd) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags &lt; 0) return -1;
+    return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong><code>O_NONBLOCK</code> + <code>epoll</code></strong>: Tiêu chuẩn vàng cho mọi network daemon và bộ thu thập dữ liệu đa cảm biến (UART/CAN/TCP trên 1 event loop).</li>
+<li><strong><code>O_DIRECT</code></strong>: Cơ sở dữ liệu (SQLite WAL/PostgreSQL) hoặc ghi video liên tục vào thẻ SD/NVMe muốn tự quản lý cache, tránh làm tràn Page Cache đẩy ứng dụng khác ra khỏi RAM.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy trộn lẫn <code>stdio</code> (<code>FILE*</code>) với <code>read()</code>/<code>write()</code> trên cùng FD</strong>: Buffer user-space của <code>stdio</code> làm lệch offset thực trong kernel → mất hoặc đảo thứ tự dữ liệu. Phải <code>fflush()</code> trước khi chuyển, hoặc dùng duy nhất 1 tầng.</li>
+<li><strong><code>O_NONBLOCK</code> KHÔNG có tác dụng trên regular file đĩa!</strong> Trên Linux, đọc/ghi regular file luôn sẵn sàng ngay trong <code>epoll</code> và vẫn có thể block khi chờ đĩa/flash — muốn async file I/O thật sự phải dùng <strong><code>io_uring</code></strong> (hoặc worker thread riêng).</li>
+<li><strong><code>O_DIRECT</code> yêu cầu alignment nghiêm ngặt</strong>: Địa chỉ buffer, kích thước đọc/ghi và offset phải căn chỉnh theo kích thước sector đĩa (thường 512B hoặc 4096B), nếu không lỗi <code>EINVAL</code>.</li>
+</ul>
+<hr />
+<h2>5. Page Cache, <code>fsync()</code>, <code>fdatasync()</code> và File Locking</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Page Cache</strong>: Vùng RAM kernel dùng để cache dữ liệu đọc/ghi từ block device. Khi gọi <code>write()</code>, kernel thường chỉ chép dữ liệu vào Page Cache, đánh dấu trang là <strong>dirty</strong> và trả về thành công ngay (rất nhanh!). Các kernel thread nền (<strong>writeback / flusher</strong>) mới ghi dần dirty pages xuống đĩa sau vài giây (hoặc khi vượt ngưỡng <code>vm.dirty_ratio</code>).</li>
+<li><strong>Đảm bảo bền vững khi mất điện đột ngột (Power-Loss Safety)</strong>:
+<ul>
+<li><strong><code>fsync(fd)</code></strong>: Ép ghi toàn bộ dirty data <strong>VÀ toàn bộ metadata</strong> (kích thước, timestamps <code>mtime</code>, block pointers) xuống tận thiết bị lưu trữ vật lý rồi mới trả về.</li>
+<li><strong><code>fdatasync(fd)</code></strong>: Chỉ ép ghi dữ liệu và <strong>metadata tối thiểu cần thiết để đọc lại được dữ liệu</strong> (ví dụ kích thước file nếu tăng), bỏ qua cập nhật <code>mtime</code>/<code>atime</code> → nhanh hơn <code>fsync()</code> (giảm 1 lần ghi đĩa), lý tưởng cho ghi log/database append.</li>
+<li><strong>Cực kỳ quan trọng</strong>: Khi tạo file mới hoặc <code>rename()</code> thay thế file cấu hình, phải <strong><code>fsync()</code> cả FD của thư mục cha (parent directory)</strong> để chắc chắn directory entry mới cũng đã xuống đĩa!</li>
+</ul>
+</li>
+<li><strong>File Locking</strong> (Trên Linux mặc định đều là <strong>Advisory Lock</strong> — các tiến trình phải cùng tự giác kiểm tra khóa; Mandatory Lock đã bị deprecate):
+<ul>
+<li><strong><code>flock(fd, LOCK_EX | LOCK_NB)</code></strong>: Khóa toàn bộ file, gắn với <strong>Open File Description (<code>struct file</code>)</strong>. Nếu <code>fork()</code> hoặc <code>dup()</code>, cha-con dùng chung khóa; chỉ nhả khóa khi <strong>tất cả</strong> FD trỏ tới Open File Description đó đóng lại.</li>
+<li><strong><code>fcntl(fd, F_SETLK, &amp;fl)</code> (POSIX Record Lock)</strong>: Khóa được theo <strong>dải byte (byte-range)</strong>, hoạt động cả qua NFS, nhưng có một <strong>bẫy kinh điển</strong>: khóa gắn với cặp <code>(PID, inode)</code> — <strong>chỉ cần đóng BẤT KỲ FD nào trong cùng process mở tới file đó</strong> (kể cả FD mở bởi thư viện khác!) là <strong>toàn bộ khóa POSIX trên file đó bị giải phóng ngay lập tức</strong>! Linux bổ sung <strong><code>F_OFD_SETLK</code></strong> (Open File Description lock) để khắc phục lỗi thiết kế này.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* Pattern cập nhật file cấu hình AN TOÀN MẤT ĐIỆN (Atomic Config Update) */
+int save_config_atomic(const char *dir, const char *tmp_path,
+                       const char *final_path, const void *data, size_t len) {
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd &lt; 0) return -1;
+    if (write_all(fd, data, len) &lt; 0 || fsync(fd) &lt; 0) { close(fd); return -1; }
+    close(fd);
+
+    if (rename(tmp_path, final_path) &lt; 0) return -1; /* Atomic trong cùng FS */
+
+    int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd &gt;= 0) { fsync(dfd); close(dfd); } /* Bền vững metadata thư mục! */
+    return 0;
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Embedded Gateway / Router</strong>: Tránh tình trạng mất điện giữa chừng khi đang ghi <code>/etc/app.conf</code> làm file biến thành 0 byte (brick thiết bị ở lần reboot sau). Luôn dùng pattern <code>write temp → fsync(file) → rename → fsync(dir)</code>.</li>
+<li><strong>PID Lock File (<code>/run/my_daemon.pid</code>)</strong>: Dùng <code>flock()</code> đảm bảo tại một thời điểm chỉ có duy nhất một thực thể daemon đang chạy.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Lạm dụng <code>fsync()</code> trên Flash</strong>: Gọi <code>fsync()</code> trên từng dòng log nhỏ gây <strong>Write Amplification</strong> khủng khiếp và mài mòn eMMC/SD nhanh gấp trăm lần → nên gom batch theo chu kỳ hoặc ghi log vào RAM (<code>tmpfs</code>) rồi sync định kỳ/khi có lỗi.</li>
+</ul>
+<hr />
+<h2>6. Hard Link, Symbolic Link, Mount/Unmount và <code>/proc</code>, <code>/sys</code>, <code>/dev</code></h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Hard Link (<code>ln src dst</code> / <code>link()</code>)</strong>: Tạo thêm một <strong>directory entry mới trỏ thẳng vào cùng số Inode</strong> và tăng <code>link count</code> lên 1. Dữ liệu chỉ thật sự bị xóa khi <code>link count == 0</code> <strong>VÀ</strong> không còn process nào đang giữ FD mở tới inode đó. <em>Hạn chế</em>: không vượt ranh giới filesystem khác nhau, không link thư mục (tránh vòng lặp cây).</li>
+<li><strong>Symbolic Link / Symlink (<code>ln -s target link</code> / <code>symlink()</code>)</strong>: Là một <strong>inode riêng biệt</strong> chứa chuỗi đường dẫn tới đích. Vượt được ranh giới filesystem, trỏ được tới thư mục, nhưng có thể trở thành <strong>dangling link</strong> (link hỏng) nếu đích bị xóa.</li>
+<li><strong>Mount &amp; Unmount (<code>mount</code>, <code>umount</code>)</strong>: Gắn cây thư mục của một filesystem (thiết bị block, MTD, <code>tmpfs</code>, NFS) vào một thư mục hiện hữu gọi là <strong>mount point</strong> trong cây VFS toàn cục. <code>umount</code> sẽ báo <code>EBUSY</code> nếu có process đang <code>cd</code> trong đó hoặc giữ FD mở (dùng <code>fuser -m</code> / <code>lsof</code> kiểm tra; <code>umount -l</code> chỉ làm lazy unmount gỡ khỏi namespace trước, chờ FD đóng mới giải phóng hẳn).</li>
+<li><strong>3 Virtual Filesystem cốt lõi của Linux</strong>:
+<ul>
+<li><strong><code>/proc</code> (<code>procfs</code>)</strong>: Thông tin process (<code>/proc/&lt;pid&gt;/maps</code>, <code>fd</code>, <code>status</code>, <code>oom_score_adj</code>), thông tin kernel (<code>/proc/meminfo</code>, <code>/proc/interrupts</code>, <code>/proc/cmdline</code>) và tinh chỉnh tham số kernel runtime (<code>/proc/sys/...</code> qua <code>sysctl</code>).</li>
+<li><strong><code>/sys</code> (<code>sysfs</code>)</strong>: Xuất toàn bộ <strong>Linux Device Model</strong> (bus, device, driver, class, kobject) theo cấu trúc chặt chẽ (1 file = 1 giá trị) — dùng để kiểm tra/điều khiển phần cứng (GPIO, PWM, LED, thermal, network interface, power management).</li>
+<li><strong><code>/dev</code> (<code>devtmpfs</code>)</strong>: Chứa <strong>device nodes</strong> (character device <code>c</code>, block device <code>b</code> với cặp số <code>Major:Minor</code> ánh xạ tới driver), do kernel + <code>udev</code>/<code>mdev</code> tự động tạo khi phần cứng được probe hoặc hotplug.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Kiểm tra thiết bị đang mount và kiểm soát phần cứng qua sysfs / procfs
+mount | column -t
+cat /sys/class/net/eth0/carrier          # 1 = cắm cáp có link, 0 = mất link
+cat /proc/interrupts | grep -i eth       # Đếm số ngắt IRQ của NIC
+ls -l /dev/ttyS0 /dev/mmcblk0            # Xem loại c/b và Major, Minor
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>OTA Update không gián đoạn</strong>: Cập nhật thư viện hoặc binary bằng cách đổi symlink nguyên tử hoặc mount chuyển phân vùng A/B.</li>
+<li><strong>Debug nóng trong Embedded</strong>: Khi một file log lớn bị <code>rm</code> nhưng dung lượng đĩa không giảm (<code>df</code> vẫn đầy) → tiến trình vẫn giữ FD mở (inode chưa xóa), tìm bằng <code>ls -l /proc/*/fd | grep deleted</code>.</li>
+</ul>
+<hr />
+<h2>7. Filesystem cho Embedded Linux: <code>ext4</code>, <code>tmpfs</code>, <code>SquashFS</code> và <code>UBIFS</code></h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Thiết bị nhúng có 3 đặc thù khắc nghiệt hơn PC: <strong>mất điện đột ngột bất cứ lúc nào</strong>, <strong>bộ nhớ Flash có số chu kỳ ghi/xóa hữu hạn (wear)</strong> và <strong>RAM/Flash hạn chế</strong>. Chọn sai filesystem sẽ dẫn tới hỏng hệ thống ngoài hiện trường.</p>
+<table>
+<thead>
+<tr>
+<th>Filesystem</th>
+<th>Môi trường lưu trữ</th>
+<th>Quyền</th>
+<th>Nén</th>
+<th>Chống mất điện &amp; Đặc điểm chính</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong><code>ext4</code></strong></td>
+<td>Block device có FTL (eMMC, SD, NVMe, SSD)</td>
+<td>R/W</td>
+<td>Không</td>
+<td>Có <strong>Journaling</strong> (mặc định <code>data=ordered</code>: bảo vệ cấu trúc FS nhanh khi reboot). Không tự làm wear-leveling vì tin vào chip FTL bên trong eMMC/SD.</td>
+</tr>
+<tr>
+<td><strong><code>tmpfs</code></strong></td>
+<td><strong>RAM</strong> (và swap nếu có)</td>
+<td>R/W</td>
+<td>Không</td>
+<td>Tốc độ RAM siêu nhanh, kích thước cấp phát động theo dữ liệu thực (giới hạn <code>size=</code>), <strong>mất sạch khi tắt nguồn</strong>. Không gây mòn Flash!</td>
+</tr>
+<tr>
+<td><strong><code>SquashFS</code></strong></td>
+<td>Block device hoặc MTD (NOR/NAND)</td>
+<td><strong>Read-Only</strong></td>
+<td><strong>Rất cao</strong> (LZ4/Zstd/XZ)</td>
+<td><strong>Bất khả xâm phạm trước mất điện</strong> (vì không bao giờ ghi), dung lượng nhỏ, nạp nhanh (LZ4). Chuẩn vàng cho RootFS nhúng.</td>
+</tr>
+<tr>
+<td><strong><code>UBIFS</code></strong></td>
+<td><strong>Raw NAND/NOR Flash</strong> (chạy trên tầng <strong>UBI / MTD</strong>)</td>
+<td>R/W</td>
+<td>Có (LZO/Zstd)</td>
+<td>Thiết kế riêng cho Raw Flash (không có FTL): tầng UBI lo <strong>wear leveling toàn chip</strong> + <strong>bad block management</strong>; UBIFS dùng cấu trúc log/tree <strong>power-loss tolerant</strong> tự nhiên.</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Cấu trúc /etc/fstab tiêu chuẩn của một thiết bị Embedded Linux bền bỉ:
+# 1. RootFS Read-Only (SquashFS hoặc ext4 mount ro) -&gt; không bao giờ hỏng khi rút điện
+# 2. /tmp, /var/log, /run gắn tmpfs -&gt; ghi thoải mái không mòn Flash
+# 3. /data phân vùng riêng (ext4 hoặc UBIFS) cho cấu hình/dữ liệu người dùng
+mount -t tmpfs -o size=32M,noexec,nosuid tmpfs /var/log
+mount -t overlay overlay -o lowerdir=/ro_root,upperdir=/data/upper,workdir=/data/work /mnt
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Router OpenWrt / Camera IP / IoT Gateway</strong>: Dùng <strong><code>SquashFS</code> (Read-Only RootFS) + <code>OverlayFS</code></strong> xếp chồng một phân vùng R/W nhỏ (<code>UBIFS</code> trên Raw NAND hoặc <code>ext4</code> trên eMMC) cho cấu hình thay đổi; mọi file tạm/log đưa vào <strong><code>tmpfs</code></strong>. Nhờ vậy thiết bị rút điện đột ngột 10.000 lần vẫn boot bình thường và có nút Factory Reset chỉ bằng cách xóa lớp upper!</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Tuyệt đối KHÔNG format <code>ext4</code> trực tiếp lên Raw NAND Flash</strong>: Raw NAND không có bộ điều khiển FTL; <code>ext4</code> sẽ ghi liên tục vào khu vực superblock/journal cố định khiến block Flash đó hỏng chỉ sau vài tuần. Phải dùng <strong>MTD → UBI → UBIFS</strong>.</li>
+<li><strong>eMMC/SD mất điện vẫn hỏng <code>ext4</code></strong>: Dù <code>ext4</code> có journaling bảo vệ cấu trúc FS, các thẻ SD rẻ tiền có bộ đệm ghi nội bộ mất điện có thể hỏng bảng FTL. Luôn mount <code>noatime</code> (tránh ghi mỗi lần đọc file!), cân nhắc <code>ro</code> cho rootfs và dùng thẻ/eMMC chuẩn công nghiệp (pSLC, power-loss protection).</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ol>
+<li><strong>Giảm ghi mòn Flash (Flash Wear Mitigation)</strong>:
+<ul>
+<li>Kiểm tra lượng ghi thực tế của từng tiến trình bằng <code>iotop</code> hoặc <code>/proc/&lt;pid&gt;/io</code> (<code>write_bytes</code>).</li>
+<li>Mount phân vùng dữ liệu với <code>noatime,commit=60</code> (tùy mức chấp nhận mất dữ liệu tối đa 60s), đưa <code>journald</code> về <code>Storage=volatile</code> (RAM) và chỉ flush log quan trọng/lỗi xuống Flash.</li>
+<li>Đọc chỉ số sức khỏe eMMC bằng <code>mmc extcsd read /dev/mmcblk0</code> (xem <code>EXT_CSD_DEVICE_LIFE_TIME_EST_TYP_A/B</code>).</li>
+</ul>
+</li>
+<li><strong>Hiểu đường đi thực của một lệnh <code>read()</code>/<code>write()</code></strong>:
+<code>User Buffer → syscall trap → VFS (vfs_read) → Filesystem (ext4_file_read_iter) → Page Cache (hit thì copy_to_user luôn; miss thì phát BIO) → Block Layer (I/O Scheduler: mq-deadline/bfq/none) → Storage Driver (mmc/nvme) → DMA → Phần cứng</code>.</li>
+<li><strong>File Descriptor cho hệ thống bảo mật</strong>: Luôn dùng <code>openat()</code> kết hợp <code>O_CLOEXEC | O_NOFOLLOW</code> khi thao tác đường dẫn từ đầu vào không tin cậy để chống tấn công TOCTOU symlink race.</li>
+</ol>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li>Sau khi tiến trình gọi <code>fd2 = dup(fd1)</code> rồi gọi <code>lseek(fd1, 50, SEEK_SET)</code>, vị trí đọc tiếp theo của <code>fd2</code> là <code>0</code> hay <code>50</code>? Nếu thay <code>dup()</code> bằng một lần gọi <code>open()</code> thứ hai trên cùng file thì kết quả ra sao?</li>
+<li>Tại sao hàm <code>read()</code> trên socket hoặc UART có thể trả về ít hơn số byte yêu cầu hoặc trả về <code>-1</code> với <code>EINTR</code> mà đó <strong>không phải lỗi chết người</strong>?</li>
+<li>Giải thích sự khác nhau giữa <code>fflush()</code>, <code>fsync()</code> và <code>fdatasync()</code>. Vì sao để cập nhật file cấu hình an toàn khi mất điện đột ngột, chỉ gọi <code>fsync()</code> trên file mới là <strong>chưa đủ</strong>?</li>
+<li>Tại sao cờ <code>O_NONBLOCK</code> giúp ích cho socket/pipe nhưng lại không ngăn <code>read()</code> trên regular file bị block bởi đĩa? Công nghệ Linux hiện đại nào giải quyết triệt để Async I/O cho cả file và socket?</li>
+<li>Một thiết bị Embedded Linux dùng <strong>Raw NAND Flash</strong> (không có chip FTL) và yêu cầu chịu rút điện đột ngột liên tục: bạn sẽ thiết kế phân vùng RootFS, <code>/var/log</code> và <code>/data</code> bằng những filesystem nào? Giải thích lý do.</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../06-memory-management/README.html">← 03.06</a> · <a href="../08-signal-timer/README.html">03.08 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

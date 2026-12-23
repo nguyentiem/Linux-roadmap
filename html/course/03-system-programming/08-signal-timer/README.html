@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03.08 · Signal &amp; Timer</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>03.08 · Signal &amp; Timer</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../07-filesystem-file-io/README.html">← 03.07</a> · <a href="../09-io-multiplexing-event-driven/README.html">03.09 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B08</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · Signal và thời gian (bài <a href="../../02-linux-fundamentals/10-process-thread-signal/README.html">12</a>, <a href="../../04-kernel-internals/05-real-time-linux/README.html">20</a>). <strong>Trọng tâm thực hành</strong> · Tích hợp timerfd vào vòng lặp.</p>
+<h2>Một lần thức dậy có tương ứng một chu kỳ?</h2>
+<p>Timerfd định kỳ lưu số lần hết hạn từ lần đọc trước. Nếu đặt chu kỳ 10 ms và lần đầu đọc sau 35 ms tính từ lúc đặt, thường nhận giá trị 3 qua bộ đếm 64 bit. Chương trình cần quyết định xử lý bù hay bỏ mẫu cũ.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Nếu trên MCU/FreeRTOS bạn quen với <strong>Interrupt (ISR)</strong> cắt ngang luồng thực thi chính và <strong>Hardware/Software Timer</strong> định kỳ, thì trên Linux user-space, <strong>Signal</strong> chính là &quot;ngắt phần mềm&quot; (software interrupt) gửi tới tiến trình, còn <strong>POSIX Timer / <code>timerfd</code></strong> là bộ định thời chính xác do kernel cấp. Tuy nhiên, viết sai Signal Handler hoặc chọn sai loại Clock là hai nguồn gốc hàng đầu gây deadlock âm thầm và trượt chu kỳ (drift) trên các daemon Embedded Linux.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Luồng gửi Signal truyền thống &amp; Kiến trúc thống nhất signalfd / timerfd + epoll</h2>
+<p><img src="diagrams/08-signal-timer-eventloop.drawio.svg" alt="Luồng gửi Signal truyền thống &amp; Kiến trúc thống nhất signalfd / timerfd + epoll" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/08-signal-timer-eventloop.drawio.svg"><code>diagrams/08-signal-timer-eventloop.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Nửa trái (Mô hình Signal bất đồng bộ)</strong>: Signal đến sẽ nằm ở Pending (Standard gộp trùng, Real-Time xếp hàng) và bị giữ lại nếu nằm trong Signal Mask. Khi chạy Async Signal Handler, gọi hàm không an toàn (<code>printf</code>/<code>malloc</code>/mutex) rất dễ tự gây <strong>Deadlock</strong>.</li>
+<li><strong>Nửa phải (Kiến trúc hiện đại khuyến nghị)</strong>: Chặn toàn bộ signal bằng <code>pthread_sigmask()</code>, biến signal thành <strong><code>signalfd</code></strong> và bộ định thời thành <strong><code>timerfd</code></strong> (<code>CLOCK_MONOTONIC</code>), rồi gom tất cả vào <strong>một vòng <code>epoll_wait()</code> duy nhất</strong> — xử lý hoàn toàn đồng bộ, sạch sẽ và an toàn 100%.</li>
+</ul>
+<hr />
+<h2>1. Signal Handler, <code>signal()</code>, <code>sigaction()</code>, <code>kill()</code> và <code>raise()</code></h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Signal</strong>: Thông báo bất đồng bộ từ Kernel (lỗi phần cứng <code>SIGSEGV</code>, <code>SIGBUS</code>, <code>SIGFPE</code>; sự kiện hệ thống <code>SIGCHLD</code>, <code>SIGPIPE</code>, <code>SIGALRM</code>) hoặc từ tiến trình khác (<code>SIGTERM</code>, <code>SIGINT</code>, <code>SIGHUP</code>, <code>SIGUSR1</code>, <code>SIGKILL</code>).
+<ul>
+<li>Khi một tín hiệu không bị chặn (unblocked) được giao, kernel tạm dừng luồng thực thi user-space, lưu ngữ cảnh lên stack (tạo signal frame) và nhảy vào <strong>Signal Handler</strong>; khi handler kết thúc, gọi <code>sigreturn</code> quay về điểm bị ngắt.</li>
+<li>Hai tín hiệu <strong>không thể bắt (catch), không thể bỏ qua (ignore), không thể chặn (block)</strong>: <strong><code>SIGKILL</code> (9)</strong> và <strong><code>SIGSTOP</code> (19)</strong>.</li>
+</ul>
+</li>
+<li><strong>Vì sao PHẢI dùng <code>sigaction()</code> thay cho <code>signal()</code></strong>:
+<ul>
+<li>Hàm <code>signal()</code> cổ điển có hành vi <strong>không đồng nhất (non-portable)</strong> giữa các họ Unix (trên System V cũ, handler tự reset về <code>SIG_DFL</code> ngay khi vừa chạy xong → tạo race condition mất tín hiệu thứ 2; không kiểm soát được việc tự động restart syscall hay mask tín hiệu trong lúc handler chạy).</li>
+<li><strong><code>sigaction()</code></strong> chuẩn hóa hoàn toàn theo POSIX và cung cấp các cờ thiết yếu:
+<ul>
+<li><code>sa_mask</code>: Tập tín hiệu tự động bị chặn thêm trong suốt thời gian handler đang chạy (mặc định bản thân tín hiệu hiện tại cũng bị chặn để tránh re-entry).</li>
+<li><strong><code>SA_RESTART</code></strong>: Yêu cầu kernel tự động khởi động lại một số blocking syscall (<code>read</code>, <code>write</code>, <code>waitpid</code>, <code>accept</code>) thay vì trả lỗi <code>EINTR</code>. <em>(Lưu ý: <code>epoll_wait</code>, <code>poll</code>, <code>nanosleep</code>, <code>connect</code> vẫn trả <code>EINTR</code> dù bật <code>SA_RESTART</code>!).</em></li>
+<li><strong><code>SA_SIGINFO</code></strong>: Kích hoạt dạng handler 3 tham số <code>void handler(int sig, siginfo_t *info, void *ucontext)</code> để lấy thông tin chi tiết (PID/UID người gửi <code>si_pid</code>, địa chỉ lỗi <code>si_addr</code>, hoặc payload <code>si_value</code> của Real-time Signal).</li>
+<li><strong><code>SA_NOCLDWAIT</code></strong>: Với <code>SIGCHLD</code>, tự động dọn tiến trình con kết thúc mà không tạo Zombie.</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>Gửi tín hiệu</strong>:
+<ul>
+<li><strong><code>kill(pid, sig)</code></strong>: Gửi signal tới tiến trình <code>pid</code> (<code>pid &gt; 0</code>), toàn bộ process group (<code>pid == 0</code> hoặc <code>pid &lt; -1</code>), hoặc kiểm tra tiến trình còn sống hay không mà không gửi tín hiệu thật bằng <strong><code>kill(pid, 0)</code></strong>.</li>
+<li><strong><code>raise(sig)</code></strong>: Tự gửi tín hiệu cho chính thread gọi hàm (tương đương <code>pthread_kill(pthread_self(), sig)</code>).</li>
+<li><strong><code>sigqueue(pid, sig, union sigval)</code></strong>: Gửi tín hiệu kèm payload (int hoặc pointer) — đặc biệt hữu ích với Real-time Signal.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* Cài đặt Signal Handler chuẩn mực bằng sigaction() để tắt daemon êm ái */
+#include &lt;signal.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;unistd.h&gt;
+
+static volatile sig_atomic_t g_stop = 0;
+
+static void on_term(int sig, siginfo_t *info, void *ucontext) {
+    (void)sig; (void)info; (void)ucontext;
+    g_stop = 1; /* Chỉ thao tác biến sig_atomic_t - tuyệt đối an toàn! */
+}
+
+int main(void) {
+    struct sigaction sa = {0};
+    sa.sa_sigaction = on_term;
+    sa.sa_flags = SA_SIGINFO; /* Không dùng SA_RESTART để read/pause thoát ngay */
+    sigemptyset(&amp;sa.sa_mask);
+
+    sigaction(SIGINT,  &amp;sa, NULL);
+    sigaction(SIGTERM, &amp;sa, NULL);
+
+    while (!g_stop) {
+        pause(); /* Ngủ chờ tín hiệu */
+    }
+    puts(&quot;Graceful shutdown completed.&quot;);
+    return 0;
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Graceful Shutdown &amp; Reload</strong>: <code>systemd</code> gửi <code>SIGTERM</code> (chờ vài giây trước khi gửi <code>SIGKILL</code>) để daemon flush dữ liệu xuống Flash, đóng socket sạch sẽ; gửi <code>SIGHUP</code> để nạp lại cấu hình mà không cần khởi động lại tiến trình.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy quên <code>volatile sig_atomic_t</code></strong>: Nếu chỉ khai báo <code>int g_stop = 0;</code>, compiler tối ưu <code>-O2</code> sẽ đọc <code>g_stop</code> vào thanh ghi 1 lần duy nhất → vòng lặp <code>while (!g_stop)</code> treo vĩnh viễn dù handler đã sửa biến!</li>
+</ul>
+<hr />
+<h2>2. Signal Mask, Pending Signal, Real-time Signal, Async-Signal Safety và <code>signalfd</code></h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Signal Mask &amp; Pending Signal</strong>:
+<ul>
+<li>Mỗi thread sở hữu một <strong>Signal Mask</strong> riêng (bitmask các tín hiệu đang bị tạm chặn — blocked). Dùng <strong><code>sigprocmask()</code></strong> cho chương trình đơn luồng, và bắt buộc dùng <strong><code>pthread_sigmask()</code></strong> trong chương trình đa luồng.</li>
+<li>Khi một tín hiệu bị block gửi tới, nó không bị mất ngay mà được đánh dấu vào tập <strong>Pending Signal</strong> (kiểm tra bằng <code>sigpending()</code>). Ngay khi thread gỡ block (unblock), tín hiệu mới được giao.</li>
+</ul>
+</li>
+<li><strong>Standard Signal vs Real-time Signal (<code>SIGRTMIN</code>..<code>SIGRTMAX</code>)</strong>:
+<ul>
+<li><strong>Standard Signal (<code>1..31</code>)</strong>: Lưu dạng <strong>bitmask</strong> → <strong>KHÔNG xếp hàng (not queued)</strong>! Nếu gửi 5 lần <code>SIGUSR1</code> khi đang bị block, kernel chỉ ghi nhận 1 bit và giao <strong>đúng 1 lần</strong> (mất 4 lần kia), thứ tự giao không xác định.</li>
+<li><strong>Real-time Signal (<code>SIGRTMIN</code> đến <code>SIGRTMAX</code>, thường 34..64)</strong>:
+<ol>
+<li><strong>Có hàng đợi (Queued)</strong>: Gửi $N$ lần qua <code>sigqueue()</code> sẽ giao đủ $N$ lần (tối đa theo giới hạn <code>RLIMIT_SIGPENDING</code>).</li>
+<li><strong>Có thứ tự ưu tiên</strong>: Tín hiệu số nhỏ hơn (<code>SIGRTMIN</code>) luôn được giao trước số lớn hơn; cùng số giao theo FIFO.</li>
+<li><strong>Mang theo Payload</strong>: Kèm giá trị <code>union sigval</code> (<code>sival_int</code> hoặc <code>sival_ptr</code>) đọc qua <code>info-&gt;si_value</code>.</li>
+</ol>
+</li>
+</ul>
+</li>
+<li><strong>Async-Signal Safety (Quy tắc sống còn!)</strong>:
+<ul>
+<li>Signal Handler có thể nhảy vào <strong>bất kỳ lệnh máy nào</strong> — kể cả khi chương trình chính đang ở giữa hàm <code>malloc()</code> hoặc <code>printf()</code> và <strong>đang giữ mutex nội bộ của heap/stdio</strong>!</li>
+<li>Nếu handler cũng gọi <code>printf()</code>, <code>malloc()</code>, <code>free()</code>, <code>syslog()</code>, hay <code>pthread_mutex_lock()</code> → <strong>Self-Deadlock vĩnh viễn</strong> hoặc hỏng bộ nhớ heap!</li>
+<li>Trong Signal Handler <strong>CHỈ ĐƯỢC GỌI các hàm Async-Signal-Safe</strong> (xem <code>man 7 signal-safety</code>): <code>write()</code>, <code>_exit()</code>, <code>sem_post()</code>, thao tác trên <code>volatile sig_atomic_t</code>, hoặc ghi 1 byte vào <strong>self-pipe / <code>eventfd</code></strong>.</li>
+</ul>
+</li>
+<li><strong><code>signalfd()</code> (Linux-specific — Cách làm hiện đại nhất)</strong>:
+<ul>
+<li>Block các tín hiệu cần xử lý bằng <code>sigprocmask</code>/<code>pthread_sigmask</code>, rồi tạo một File Descriptor bằng <strong><code>signalfd(-1, &amp;mask, SFD_NONBLOCK | SFD_CLOEXEC)</code></strong>.</li>
+<li>Thay vì bị cắt ngang bất đồng bộ vào handler đầy rủi ro, tín hiệu biến thành <strong>dữ liệu <code>struct signalfd_siginfo</code> đọc đồng bộ qua <code>read()</code></strong> và gắn trực tiếp vào <strong><code>epoll_wait()</code></strong> chung với socket, UART và timer! Bên trong nhánh xử lý của event loop, bạn được tự do gọi <code>printf()</code>, <code>malloc()</code>, mutex bình thường.</li>
+</ul>
+</li>
+</ul>
+<pre><code>[Cách cũ - nguy hiểm]  Signal ---&gt; Cắt ngang bất kỳ đâu ---&gt; Handler (cấm malloc/printf/mutex!)
+[Cách mới - signalfd]  Signal (blocked) ---&gt; signalfd FD ---&gt; epoll_wait() ---&gt; Xử lý đồng bộ an toàn!
+</code></pre>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* Dùng signalfd tích hợp gọn gàng vào Event Loop (an toàn tuyệt đối, không dùng handler) */
+#include &lt;signal.h&gt;
+#include &lt;sys/signalfd.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;unistd.h&gt;
+
+int create_signal_fd(void) {
+    sigset_t mask;
+    sigemptyset(&amp;mask);
+    sigaddset(&amp;mask, SIGINT);
+    sigaddset(&amp;mask, SIGTERM);
+    /* BẮT BUỘC block tín hiệu trước, nếu không hành vi mặc định sẽ giết process */
+    pthread_sigmask(SIG_BLOCK, &amp;mask, NULL);
+    return signalfd(-1, &amp;mask, SFD_NONBLOCK | SFD_CLOEXEC);
+}
+
+/* Khi epoll báo sfd readable: */
+void handle_signal_fd(int sfd) {
+    struct signalfd_siginfo fdsi;
+    if (read(sfd, &amp;fdsi, sizeof(fdsi)) == sizeof(fdsi)) {
+        printf(&quot;Received signal %u from PID %u\n&quot;, fdsi.ssi_signo, fdsi.ssi_pid);
+    }
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Multi-threaded Daemon trên Embedded Linux</strong>: Khởi đầu <code>main()</code> trước khi <code>pthread_create()</code> bất kỳ thread nào, gọi <code>pthread_sigmask(SIG_BLOCK, ...)</code> để <strong>mọi thread con tự động kế thừa mask chặn signal</strong>, sau đó xử lý tập trung bằng 1 <code>signalfd</code> trên main event loop (hoặc 1 thread chuyên gọi <code>sigwait()</code>).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy đa luồng với Signal</strong>: Một signal gửi ở mức process (<code>kill(pid, SIGTERM)</code>) sẽ được kernel giao cho <strong>một thread bất kỳ không block tín hiệu đó</strong>. Nếu bạn không block signal ở tất cả worker thread, tín hiệu sẽ rơi ngẫu nhiên vào worker thread thay vì <code>signalfd</code> của main thread!</li>
+<li><strong>Lưu ý <code>errno</code> trong handler</strong>: Nếu bắt buộc dùng handler truyền thống có gọi <code>write()</code>, phải lưu <code>int saved_errno = errno;</code> đầu handler và khôi phục <code>errno = saved_errno;</code> trước khi return, kẻo làm sai giá trị <code>errno</code> của code chính đang chạy dở.</li>
+</ul>
+<hr />
+<h2>3. Cơ Chế Timer: <code>alarm()</code>, <code>setitimer()</code>, POSIX Timer và <code>timerfd</code></h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Linux trải qua 4 thế hệ Timer API từ thô sơ đến hiện đại:</p>
+<table>
+<thead>
+<tr>
+<th>API</th>
+<th>Độ phân giải</th>
+<th>Số lượng / Process</th>
+<th>Cơ chế thông báo</th>
+<th>Chọn loại Clock</th>
+<th>Khuyến nghị</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong><code>alarm(sec)</code></strong></td>
+<td>Giây (1s)</td>
+<td>Chỉ 1</td>
+<td><code>SIGALRM</code></td>
+<td>Real-time (cố định)</td>
+<td>Chỉ dùng script/demo đơn giản</td>
+</tr>
+<tr>
+<td><strong><code>setitimer()</code></strong></td>
+<td>Micro giây (µs)</td>
+<td>3 (<code>ITIMER_REAL</code>, <code>VIRTUAL</code>, <code>PROF</code>)</td>
+<td><code>SIGALRM</code> / <code>SIGVTALRM</code> / <code>SIGPROF</code></td>
+<td>Cố định</td>
+<td>Legacy (POSIX khuyến nghị bỏ)</td>
+</tr>
+<tr>
+<td><strong>POSIX Timer (<code>timer_create</code>/<code>timer_settime</code>)</strong></td>
+<td>Nano giây (ns)</td>
+<td>Nhiều timer độc lập</td>
+<td>Signal (<code>SIGEV_SIGNAL</code>), Thread (<code>SIGEV_THREAD</code>), hoặc không</td>
+<td><strong><code>CLOCK_MONOTONIC</code></strong>, <code>CLOCK_REALTIME</code>...</td>
+<td>Tốt cho hệ thống portable POSIX</td>
+</tr>
+<tr>
+<td><strong><code>timerfd</code> (<code>timerfd_create</code>/<code>timerfd_settime</code>)</strong></td>
+<td>Nano giây (ns)</td>
+<td>Nhiều (giới hạn FD)</td>
+<td><strong>File Descriptor</strong> (tích hợp <code>epoll</code>)</td>
+<td><strong><code>CLOCK_MONOTONIC</code></strong>, <code>CLOCK_BOOTTIME</code>...</td>
+<td><strong>Ưu tiên số 1 trên Linux hiện đại!</strong></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong><code>alarm()</code> / <code>setitimer()</code></strong>: Dùng chung tín hiệu <code>SIGALRM</code> toàn tiến trình nên rất dễ đụng độ với thư viện khác (như <code>sleep()</code>). <code>ITIMER_REAL</code> đếm thời gian thực, <code>ITIMER_VIRTUAL</code> chỉ đếm thời gian CPU chạy ở User Mode, <code>ITIMER_PROF</code> đếm cả User + Kernel Mode (dùng cho profiler).</li>
+<li><strong>POSIX Timer (<code>timer_create</code>, <code>timer_settime</code>, <code>timer_gettime</code>, <code>timer_getoverrun</code>, link <code>-lrt</code>)</strong>: Hỗ trợ one-shot (<code>it_interval = 0</code>) lẫn periodic (<code>it_interval &gt; 0</code>) độ chính xác nanosecond (dựa trên kernel <strong>hrtimer</strong>). Nếu process bận bỏ lỡ nhiều nhịp timer, dùng <code>timer_getoverrun()</code> để biết số nhịp bị trễ.</li>
+<li><strong><code>timerfd</code> (<code>timerfd_create</code>, <code>timerfd_settime</code>)</strong>: Biến timer thành một <strong>File Descriptor</strong> (tương đương gần nhất về tính linh hoạt với Software Timer trên FreeRTOS nhưng không cần callback bất đồng bộ).
+<ul>
+<li>Khi hết hạn, FD trở nên readable trong <code>epoll_wait()</code>.</li>
+<li><code>read(tfd, &amp;expirations, sizeof(uint64_t))</code> trả về <strong>số lần timer đã nổ kể từ lần đọc trước</strong> (tự động báo overrun!) và xóa trạng thái readable.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* Periodic Timer 100ms bằng timerfd (CLOCK_MONOTONIC) - sẵn sàng cho epoll */
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;sys/timerfd.h&gt;
+#include &lt;unistd.h&gt;
+
+int main(void) {
+    int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+    struct itimerspec its = {
+        .it_value    = { .tv_sec = 0, .tv_nsec = 100 * 1000 * 1000 }, /* Nổ lần đầu sau 100ms */
+        .it_interval = { .tv_sec = 0, .tv_nsec = 100 * 1000 * 1000 }, /* Lặp mỗi 100ms */
+    };
+    timerfd_settime(tfd, 0, &amp;its, NULL);
+
+    for (int i = 0; i &lt; 5; ++i) {
+        uint64_t exp = 0;
+        if (read(tfd, &amp;exp, sizeof(exp)) == sizeof(exp)) {
+            printf(&quot;Tick %d (expirations=%llu)\n&quot;, i + 1, (unsigned long long)exp);
+        }
+    }
+    close(tfd);
+    return 0;
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Single-threaded Event-Driven Daemon</strong>: Gộp TCP/UDP socket + Netlink socket + <code>signalfd</code> + <code>timerfd</code> (watchdog kick, heartbeat, TCP reconnect backoff) vào <strong>một vòng lặp <code>epoll_wait()</code> duy nhất</strong> → loại bỏ hoàn toàn race condition đa luồng và lỗi Async-Signal Safety.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy quên <code>read()</code> trên <code>timerfd</code> ở chế độ <code>epoll</code> Level-Triggered</strong>: Nếu không <code>read()</code> 8 byte <code>uint64_t</code> sau khi <code>timerfd</code> kích hoạt, <code>epoll_wait()</code> sẽ trả về liên tục không ngừng làm CPU ăn 100%!</li>
+<li><strong>Tránh <code>SIGEV_THREAD</code> của POSIX Timer trong vòng lặp tần suất cao</strong>: glibc cài đặt <code>SIGEV_THREAD</code> bằng cách tạo thread mới hoặc điều phối helper thread rất tốn overhead, không phù hợp chu kỳ mili-giây.</li>
+</ul>
+<hr />
+<h2>4. Các Loại Clock và Sleep Chính Xác (<code>nanosleep</code> / <code>clock_nanosleep</code>)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Chọn đúng nguồn đồng hồ trong <code>clock_gettime()</code>, <code>timerfd_create()</code>, <code>pthread_condattr_setclock()</code> là yếu tố quyết định độ tin cậy của thiết bị nhúng không có pin RTC hoặc có đồng bộ NTP:</p>
+<table>
+<thead>
+<tr>
+<th>Loại Clock</th>
+<th>Điểm mốc &amp; Đặc tính</th>
+<th>Nhảy giật khi NTP / <code>date -s</code>?</th>
+<th>Đếm khi hệ thống Suspend?</th>
+<th>Dùng khi nào?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong><code>CLOCK_REALTIME</code></strong></td>
+<td>Unix Epoch (1970-01-01), giờ lịch (wall-clock)</td>
+<td><strong>CÓ</strong> (nhảy tiến hoặc <strong>nhảy lùi</strong>!)</td>
+<td>Có</td>
+<td>Ghi timestamp log, giao thức cần ngày giờ thật (TLS/JWT/HTTP)</td>
+</tr>
+<tr>
+<td><strong><code>CLOCK_MONOTONIC</code></strong></td>
+<td>Thời điểm bất kỳ (thường lúc boot), luôn tăng đơn điệu</td>
+<td>Không nhảy giật (chỉ chỉnh tốc độ nhẹ - slew bởi NTP)</td>
+<td><strong>Không</strong> (dừng khi suspend)</td>
+<td><strong>Mặc định cho mọi timeout, đo latency, chu kỳ điều khiển, watchdog</strong></td>
+</tr>
+<tr>
+<td><strong><code>CLOCK_MONOTONIC_RAW</code></strong></td>
+<td>Bộ đếm phần cứng thuần (TSC/ARM Generic Timer)</td>
+<td><strong>Hoàn toàn không</strong> chịu ảnh hưởng NTP</td>
+<td>Không</td>
+<td>Đo đạc benchmark siêu ngắn, đồng bộ phần cứng thuần</td>
+</tr>
+<tr>
+<td><strong><code>CLOCK_BOOTTIME</code></strong></td>
+<td>Như <code>CLOCK_MONOTONIC</code> nhưng <strong>cộng cả thời gian ngủ Suspend</strong></td>
+<td>Không nhảy giật</td>
+<td><strong>CÓ</strong></td>
+<td>Thiết bị IoT chạy pin (suspend-to-RAM), lịch báo thức/timeout xuyên giấc ngủ</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong><code>nanosleep(req, rem)</code></strong>: Ngủ theo thời gian <strong>tương đối (relative)</strong> (dựa trên <code>CLOCK_MONOTONIC</code>). Nếu bị signal ngắt (<code>EINTR</code>), kernel ghi phần thời gian còn lại vào <code>rem</code> để chương trình tự ngủ tiếp.
+<ul>
+<li><strong>Vấn đề Tích lũy sai số (Cumulative Drift)</strong>: Nếu trong vòng lặp điều khiển 10ms bạn làm: <code>do_work()</code> (tốn 2ms) → <code>nanosleep(10ms)</code> → chu kỳ thực tế là <strong>12ms</strong>, sau 1000 chu kỳ bị trễ hẳn 2 giây!</li>
+</ul>
+</li>
+<li><strong><code>clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &amp;next_wakeup, NULL)</code></strong>:
+<ul>
+<li>Ngủ tới <strong>mốc thời gian tuyệt đối (<code>TIMER_ABSTIME</code>)</strong> — tương đương trực tiếp với <strong><code>vTaskDelayUntil()</code></strong> trong FreeRTOS!</li>
+<li>Cộng dồn <code>next_wakeup += PERIOD</code> ở mỗi vòng lặp: dù <code>do_work()</code> mất 1ms hay 3ms, hay bị <code>EINTR</code> cắt ngang phải gọi lại <code>clock_nanosleep()</code>, mốc đánh thức kế tiếp vẫn <strong>không bao giờ bị drift</strong>!</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* Vòng lặp chu kỳ 10ms KHÔNG DRIFT bằng clock_nanosleep(TIMER_ABSTIME) */
+#include &lt;errno.h&gt;
+#include &lt;time.h&gt;
+
+static void add_ns(struct timespec *ts, long ns) {
+    ts-&gt;tv_nsec += ns;
+    while (ts-&gt;tv_nsec &gt;= 1000000000L) {
+        ts-&gt;tv_nsec -= 1000000000L;
+        ts-&gt;tv_sec  += 1;
+    }
+}
+
+void periodic_control_loop(void) {
+    struct timespec next;
+    clock_gettime(CLOCK_MONOTONIC, &amp;next);
+
+    for (int i = 0; i &lt; 100; ++i) {
+        add_ns(&amp;next, 10 * 1000 * 1000); /* +10 ms */
+        /* Ngủ chính xác đến mốc tuyệt đối, tự retry nếu dính EINTR */
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &amp;next, NULL) == EINTR) {}
+        /* Thực hiện tác vụ điều khiển / đọc cảm biến ở đây */
+    }
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Board Embedded không có pin RTC</strong>: Lúc mới khởi động năm là <code>1970-01-01</code>. Khi có mạng, NTP đồng bộ nhảy vọt lên <code>2026</code> (+56 năm!). Nếu bạn dùng <code>CLOCK_REALTIME</code> cho <code>pthread_cond_timedwait()</code> hoặc tính timeout kết nối, mọi timeout sẽ <strong>hết hạn đồng loạt hoặc treo 56 năm</strong> nếu giờ bị kéo lùi! Bắt buộc dùng <strong><code>CLOCK_MONOTONIC</code></strong>.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Timer Slack (Độ trễ gom nhóm tiết kiệm điện)</strong>: Trên Linux mặc định (với tiến trình <code>SCHED_OTHER</code>), kernel tự động cộng thêm <strong>50 µs <code>timer_slack</code></strong> để gom nhiều timer thức dậy cùng lúc giảm đánh thức CPU. Nếu cần độ chính xác µs cho tác vụ Real-time, hãy đặt <code>prctl(PR_SET_TIMERSLACK, 1)</code> hoặc chạy dưới policy <code>SCHED_FIFO</code>/<code>SCHED_RR</code> (kernel tự bỏ slack).</li>
+<li><strong>VDSO (<code>clock_gettime</code> siêu nhanh)</strong>: Trên Linux hiện đại (x86_64, ARM64), <code>clock_gettime(CLOCK_MONOTONIC)</code> được ánh xạ qua <strong>vDSO</strong> (chạy hoàn toàn ở user-space đọc trực tiếp thanh ghi bộ đếm CPU, chỉ mất <strong>~15–30 ns</strong>, không tốn syscall context switch!).</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ol>
+<li><strong>Bên dưới Timer trong Linux Kernel</strong>:
+<ul>
+<li>Kernel có 2 tầng timer: <strong>Wheel Timer</strong> (độ phân giải theo jiffies/tick 1–10ms, dùng cho TCP timeout hàng triệu kết nối) và <strong>hrtimer (High-Resolution Timer)</strong> dựa trên Red-Black Tree + phần cứng oneshot tickless (<code>NO_HZ</code>), cho độ phân giải nanosecond — toàn bộ <code>nanosleep</code>, POSIX Timer và <code>timerfd</code> đều chạy trên <code>hrtimer</code>.</li>
+</ul>
+</li>
+<li><strong>Độ trễ đánh thức (Wakeup Jitter) không chỉ phụ thuộc Timer</strong>:
+<ul>
+<li><code>timerfd</code> hay <code>clock_nanosleep</code> chỉ đảm bảo luồng chuyển sang trạng thái <code>TASK_RUNNING</code> đúng hạn; thời điểm luồng <strong>thực sự được chạy trên CPU</strong> còn phụ thuộc vào <strong>Scheduler Latency</strong> (trên Linux thường có thể bị trễ 1–20 ms khi tải nặng; muốn giữ jitter &lt; 50 µs phải kết hợp <code>SCHED_FIFO</code> + <code>mlockall()</code> + kernel <code>PREEMPT_RT</code>, xem Bài 09).</li>
+</ul>
+</li>
+<li><strong>Bắt lỗi <code>SIGSEGV</code> / <code>SIGABRT</code> lấy Backtrace trên board không có core dump</strong>:
+<ul>
+<li>Trên thiết bị nhúng dung lượng Flash nhỏ tắt core dump, có thể cài handler với <strong><code>SA_ONSTACK</code></strong> + <code>sigaltstack()</code> (để bắt được cả lỗi <strong>Stack Overflow</strong>!) và chỉ dùng các hàm an toàn ghi <code>backtrace_symbols_fd()</code> trực tiếp ra FD log trước khi <code>_exit()</code>.</li>
+</ul>
+</li>
+</ol>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li>Kể 3 lý do kỹ thuật vì sao kỹ sư hệ thống luôn dùng <code>sigaction()</code> thay cho <code>signal()</code>. Cờ <code>SA_RESTART</code> có áp dụng được cho <code>epoll_wait()</code> và <code>nanosleep()</code> không?</li>
+<li>Tại sao gọi <code>printf()</code> hoặc <code>malloc()</code> bên trong Signal Handler có thể làm tiến trình <strong>deadlock vĩnh viễn</strong> dù chương trình chỉ có đúng 1 luồng? Nêu 2 giải pháp đúng chuẩn để tránh lỗi này.</li>
+<li>So sánh <strong>Standard Signal</strong> và <strong>Real-time Signal (<code>SIGRTMIN</code>..<code>SIGRTMAX</code>)</strong> khi tiến trình nhận liên tiếp 5 tín hiệu lúc đang bị block trong <code>sigprocmask()</code>.</li>
+<li>Một board Embedded Linux vừa boot lên (chưa có pin RTC) có đồng hồ ở năm 1970, 30 giây sau NTP cập nhật lên năm hiện tại. Điều gì xảy ra nếu <code>timerfd</code> hoặc <code>pthread_cond_timedwait()</code> của bạn dùng <code>CLOCK_REALTIME</code> thay vì <code>CLOCK_MONOTONIC</code>?</li>
+<li>So sánh vòng lặp dùng <code>nanosleep(10ms)</code> với <code>clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, ...)</code>. Cơ chế nào trong FreeRTOS tương đương với <code>TIMER_ABSTIME</code>?</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../07-filesystem-file-io/README.html">← 03.07</a> · <a href="../09-io-multiplexing-event-driven/README.html">03.09 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>08.02 · LVM, RAID, mã hóa và bảo vệ dữ liệu</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>08.02 · LVM, RAID, mã hóa và bảo vệ dữ liệu</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Quản trị hệ thống và SRE</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../01-storage-filesystem/README.html">← 08.01</a> · <a href="../03-xac-thuc-va-mac/README.html">08.03 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L22</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Tăng dung lượng LV rồi sao df chưa đổi?</h2>
+<p><img src="diagrams/22.drawio.svg" alt="LV tăng 5 GiB → Filesystem chưa nới → df vẫn như cũ" /></p>
+<p><strong>Cơ chế.</strong> Logical volume cung cấp dải khối. Hệ thống tệp có sổ quản lý khối riêng và chỉ cấp phát trong phạm vi nó đã nhận.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Nếu <code>lvs</code> báo 25 GiB còn <code>df -hT</code> vẫn xấp xỉ 20 GiB, dùng <code>findmnt -T /data</code> kiểm tra đúng nguồn gắn và loại hệ thống tệp trước khi chọn cách mở rộng.</p>
+<p><a href="diagrams/22.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../01-storage-filesystem/README.html">Liên hệ bài 21 — Storage stack và filesystem</a></p>
+<h2>Mục tiêu: thêm dung lượng, chịu hỏng và phục hồi có phải cùng một việc?</h2>
+<p>Một thư mục dữ liệu gần đầy: bạn muốn tăng vùng chứa, không ngừng dịch vụ khi một ổ hỏng, không để người lấy ổ đọc được dữ liệu, và có thể quay lại trước khi xóa nhầm. Đây là bốn nhu cầu khác nhau. Sau bài này, bạn cần mô tả PV/VG/LV và hai bước mở rộng; hiểu thin pool/snapshot; chọn RAID theo loại lỗi; phân biệt mã hóa với backup; thực hành LV ext4 trên image riêng trong VM; đặt RPO/RTO rồi thử phục hồi dữ liệu tĩnh.</p>
+<p>Cần bài 21. <strong>Storage</strong> là các lớp lưu trữ dữ liệu; <strong>block device</strong> là thiết bị cho phép truy cập các khoảng byte theo khối, có thể vật lý hoặc logic. <strong>Filesystem</strong> là cấu trúc tổ chức tên, thư mục, thuộc tính và nội dung file trên vùng ấy. <strong>Mount</strong> là gắn filesystem vào thư mục truy cập gọi là <strong>mount point</strong>; <code>findmnt -T /đường/dẫn</code> cho biết lớp đang chứa một đường dẫn. Mở rộng thiết bị logic không tự đồng nghĩa cấu trúc filesystem đã dùng thêm phần đó.</p>
+<h2>1. LVM giải quyết sự cố định của phân vùng bằng cách nào?</h2>
+<p><strong>Partition</strong>, phân vùng, là khoảng được khai báo trong bảng chia ổ. <strong>LVM</strong>, Logical Volume Manager, là bộ công cụ quản lý các vùng khối logic trên một hoặc nhiều thiết bị. Công cụ lvm2 chạy ở <strong>user space</strong>, nơi các chương trình ngoài kernel chạy, để tạo cấu hình; <strong>device mapper</strong> là lớp trong <strong>kernel</strong>, phần lõi quản lý tài nguyên, thực hiện ánh xạ địa chỉ khối lúc đọc/ghi. LVM không thay filesystem và không yêu cầu mọi LV đều có ext4: LV cũng có thể dùng cho lớp khác.</p>
+<p><strong>PV</strong>, physical volume, là vùng thiết bị được đưa vào quản lý LVM, thường là partition hoặc một block device nguyên. “Physical” không bắt buộc là một ổ độc lập: loop image của lab cũng có thể làm PV. <strong>VG</strong>, volume group, gom nguồn dung lượng từ các PV để cấp cho các volume. <strong>Extent</strong> là đơn vị phân bổ của LVM; physical extent nằm ở PV, logical extent là đơn vị nhìn từ LV. <strong>LV</strong>, logical volume, là block device logic được cấp từ VG; filesystem dùng LV mà không cần biết mỗi extent thực ở vị trí nào.</p>
+<pre><code class="language-text">PV thứ nhất ─┐
+             ├→ VG: kho các extent → LV data → ext4 → mount /data
+PV thứ hai ──┘                    └→ LV logs → filesystem → mount /logs
+</code></pre>
+<p>Mũi tên là cấp/ánh xạ không gian, không phải nhân bản dữ liệu. Ở <strong>linear LV</strong>, các vùng logic được nối/ánh xạ tới các vùng PV; dùng nhiều PV không tự là RAID/mirror. Hỏng một PV có thể làm hỏng phần LV nằm trên nó và khiến filesystem không dùng được. Nếu cần dự phòng phải chọn cấu hình thích hợp; không coi “gom hai ổ” là “dữ liệu tự có hai bản”. Xem <a href="https://man7.org/linux/man-pages/man8/lvm.8.html">LVM upstream</a>.</p>
+<p>Ví dụ minh họa: VG có tổng gần 768 MiB, LV data được cấp 192 MiB, phần còn lại chưa cấp. LVM giữ một ít dung lượng/metadata và làm tròn theo extent nên không yêu cầu tổng đúng từng byte. <strong>Metadata</strong> là dữ liệu mô tả cấu trúc, như LV ánh xạ vào PV nào; mất metadata hoặc PV có thể ảnh hưởng việc tìm dữ liệu, khác nội dung file bên trong.</p>
+<p>Tự kiểm tra bằng các lệnh đọc (cần lvm2 và quyền nhìn thiết bị):</p>
+<pre><code class="language-bash">sudo pvs -o pv_name,vg_name,pv_size,pv_free
+sudo vgs -o vg_name,pv_count,lv_count,vg_size,vg_free
+sudo lvs -o lv_name,vg_name,lv_size,segtype,devices
+</code></pre>
+<p><code>PSize/PFree</code> là dung lượng PV và phần chưa cấp; <code>VSize/VFree</code> là kho VG; <code>LSize</code> là kích thước LV; <code>segtype</code> cho loại ánh xạ, <code>devices</code> cho nguồn extent. Đọc từng lớp, không lấy VFree làm dung lượng trống bên trong ext4. Trong hệ không dùng LVM, bảng có thể rỗng; không cần tạo VG trên ổ thật để có dữ liệu minh họa.</p>
+<h2>2. Vì sao tăng LV rồi <code>df</code> vẫn chưa tăng?</h2>
+<p><code>df</code> hỏi filesystem về không gian nó đang quản lý. <code>lvextend</code> tăng block device LV bằng cách cấp thêm extent, nhưng ext4 vẫn có các cấu trúc mô tả kích thước cũ đến khi grow filesystem. <strong>Grow/resize</strong> là mở rộng/đổi kích thước lớp tương ứng; từ “resize” chưa đủ chỉ đang sửa LV hay filesystem.</p>
+<pre><code class="language-text">Trước: VG còn rảnh → LV 192 MiB → ext4 dùng vùng 192 MiB
+Bước 1 lvextend:  → LV 320 MiB → ext4 vẫn quản lý vùng cũ
+Bước 2 resize2fs: → LV 320 MiB → ext4 quản lý vùng tăng thêm
+</code></pre>
+<p>Tình huống này không mất dữ liệu chỉ vì ext4 chưa grow, nhưng dung lượng mới chưa dùng được. Kiểm chứng bằng <code>lvs</code> cho lớp LV và <code>df</code> cho mount thực. <code>resize2fs</code> áp dụng ext2/3/4; online grow (grow khi mounted) còn tùy kernel và tính năng filesystem. XFS có <code>xfs_growfs</code> hướng tới filesystem đang mount, không dùng resize2fs; XFS không hỗ trợ shrink thông thường. Xem <a href="https://man7.org/linux/man-pages/man8/resize2fs.8.html">resize2fs</a> và <a href="https://man7.org/linux/man-pages/man8/lvextend.8.html">lvextend</a>.</p>
+<p>Có công cụ hỗ trợ <code>lvextend -r</code> để phối hợp filesystem resize trong các cấu hình được hỗ trợ; lab tách hai bước để quan sát ranh giới. Không lấy mở rộng làm khuôn để thu nhỏ: <strong>shrink</strong>, thu nhỏ, có nguy cơ cắt phần còn chứa dữ liệu. ext4 shrink cần <strong>offline</strong>, tức filesystem không đang mounted, theo quy trình phù hợp, filesystem phải thu trước vùng chứa; <code>lvreduce</code> sai có thể phá dữ liệu. Bài này không thực hiện shrink hoặc thử lvreduce.</p>
+<p>Nếu VG không còn extent rảnh, lvextend không thể tự tạo dung lượng vật lý. Muốn thêm PV hoặc tăng lớp dưới phải làm một quy trình riêng có xác nhận thiết bị. Không cấp <code>+100%FREE</code> một cách máy móc nếu còn cần dự trữ cho volume khác/snapshot.</p>
+<h2>3. Thin provisioning và snapshot tiết kiệm chỗ nhưng rủi ro ở đâu?</h2>
+<p><strong>Thin provisioning</strong>, cấp phát mỏng, cho phép volume có kích thước logic lớn nhưng chỉ cấp block dữ liệu vật lý khi dùng. <strong>Thin pool</strong> là kho dùng chung gồm vùng data và metadata để quản lý ánh xạ của các thin LV. Ví dụ pool thực có 100 GiB, hai LV nhìn thấy 80 GiB mỗi cái: tổng kích thước logic 160 GiB không tạo thêm 60 GiB thật. <strong>Overprovisioning</strong> là cấp tổng logic vượt khả năng vật lý, chỉ hợp lý khi có theo dõi và kế hoạch bổ sung trước khi dữ liệu thực vượt pool.</p>
+<pre><code class="language-text">LV A nhìn thấy 80 GiB ─┐
+                      ├→ thin pool data 100 GiB + metadata ánh xạ
+LV B nhìn thấy 80 GiB ─┘
+</code></pre>
+<p>Cả hai LV chia sẻ một giới hạn ở lớp pool. <code>df</code> trong A còn trống không bảo đảm pool còn chỗ; B có thể đã dùng nhiều hoặc metadata đầy trước data. Theo dõi bằng <code>sudo lvs -a -o lv_name,lv_size,segtype,data_percent,metadata_percent</code>: <code>Data%</code> và <code>Meta%</code> thuộc các loại volume hỗ trợ, không phải mọi LV đều có giá trị. Pool đầy có thể làm ghi bị trì hoãn, lỗi hoặc thay đổi trạng thái tùy chính sách; nhiều LV cùng chịu ảnh hưởng. Cảnh báo phải đặt ở cả data và metadata, không đợi mọi df đầy. Xem <a href="https://man7.org/linux/man-pages/man7/lvmthin.7.html">lvmthin</a> cho hành vi và phiên bản, lab cơ bản dùng LV thường để tránh thêm cơ chế này.</p>
+<p><strong>Copy-on-write (CoW)</strong> là cơ chế giữ phần cũ/chia sẻ và cấp phần mới khi thay đổi theo thiết kế lớp đó.</p>
+<p><strong>Snapshot</strong> là khả năng đọc trạng thái một lớp tại mốc tạo ảnh. Với snapshot CoW truyền thống của LVM, vùng snapshot giữ dữ liệu cũ của các block thay đổi từ mốc đó; vùng giữ thay đổi đầy có thể làm snapshot mất hiệu lực. Thin snapshot dùng cơ chế chia sẻ ánh xạ/block của thin pool, không có cùng mô hình dung lượng cố định riêng như snapshot truyền thống. Không áp một lệnh/hành vi cho cả hai.</p>
+<p>Tạo snapshot không có nghĩa đã copy toàn bộ dữ liệu sang một ổ khác. Snapshot có thể giúp đọc dữ liệu ổn định để tạo backup, nhưng ứng dụng đang ghi nhiều file cần chuẩn bị riêng. <strong>Crash-consistent</strong> là trạng thái có thể giống như hệ thống bị dừng đột ngột tại một mốc; <strong>application-consistent</strong> là trạng thái ứng dụng đã hoàn tất các bước cần để phục hồi nghiệp vụ đúng. Snapshot lớp khối không tự hiểu các giao dịch database để bảo đảm application consistency.</p>
+<p>Nếu snapshot và bản gốc nằm trên cùng ổ/pool, hỏng lớp chứa chúng có thể mất cả hai: đó là cùng <strong>failure domain</strong>, miền chịu chung một sự cố. Snapshot giúp quay lại một số thay đổi, không tự là backup độc lập. Không xóa snapshot chưa xác định vì có thể vẫn là nguồn của backup đang đọc.</p>
+<h2>4. RAID giúp chịu hỏng nào, và không chịu hỏng nào?</h2>
+<p><strong>RAID</strong> là tổ chức nhiều thiết bị thành lớp lưu trữ có cơ chế phân bố/dự phòng tùy level. <strong>Stripe</strong> là chia các phần dữ liệu qua nhiều thiết bị để có thể xử lý song song; <strong>mirror</strong> là giữ các bản dữ liệu tương ứng trên nhiều thiết bị; <strong>parity</strong> là phần thông tin dư được tính để tái dựng dữ liệu khi thiếu số thành phần trong giới hạn. RAID có thể do kernel Linux MD, lớp LVM RAID hoặc bộ điều khiển phần cứng thực hiện; không suy ra cùng level nghĩa là cùng đường quản lý.</p>
+<p>Bảng minh họa với ổ thành viên có kích thước bằng nhau, không tính metadata/spare; dung lượng thực còn tùy bố trí:</p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Cơ chế và dung lượng gần đúng</th>
+<th>Khả năng chịu hỏng có điều kiện</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>RAID 0</td>
+<td>Stripe, tổng N ổ</td>
+<td>Không dự phòng; hỏng một thành viên có thể mất cả mảng</td>
+</tr>
+<tr>
+<td>RAID 1</td>
+<td>Mirror, gần dung lượng một ổ với các bản bằng nhau</td>
+<td>Có thể tiếp tục khi vẫn còn bản hợp lệ, không chỉ dựa số ổ danh nghĩa</td>
+</tr>
+<tr>
+<td>RAID 5</td>
+<td>Stripe + một mức parity, gần <code>(N-1) × cỡ ổ</code>, thường tối thiểu 3</td>
+<td>Chịu thiếu một ổ theo cấu hình đúng, lỗi đọc thêm khi rebuild có thể vượt khả năng</td>
+</tr>
+<tr>
+<td>RAID 6</td>
+<td>Hai mức parity, gần <code>(N-2) × cỡ ổ</code>, thường tối thiểu 4</td>
+<td>Chịu thiếu hai ổ theo mô hình level, không bảo vệ mọi kiểu hỏng dữ liệu</td>
+</tr>
+<tr>
+<td>RAID 10</td>
+<td>Stripe kết hợp mirror, kiểu bốn ổ phổ biến gần nửa tổng</td>
+<td>Tổ hợp ổ hỏng quyết định; hai ổ cùng cặp mirror có thể làm mất dữ liệu</td>
+</tr>
+</tbody>
+</table>
+<p>Kết luận của bảng: chọn theo yêu cầu và kiểu triển khai, không nhớ “RAID10 luôn chịu được hai ổ”. Với Linux MD RAID10 có nhiều layout ngoài cặp mirror phổ biến; cần đọc layout thật. <strong>Degraded</strong> là trạng thái mảng còn hoạt động nhưng thiếu mức dự phòng mong muốn. <strong>Rebuild/resync</strong> là quá trình tái dựng/đồng bộ dữ liệu thành viên; nó đọc/ghi nhiều, tăng tải và là giai đoạn cần giám sát. Thêm ổ thay thế không làm dữ liệu an toàn tức thì trước khi tái dựng hoàn tất.</p>
+<p>Tự quan sát trên máy đã có Linux MD (chỉ đọc): <code>cat /proc/mdstat</code> cho trạng thái các mảng và tiến độ; <code>sudo mdadm --detail /dev/mdX</code> chỉ dùng sau xác định tên mảng thật. Nếu không có MD, /proc/mdstat trống hoặc không tồn tại không chứng minh máy không có RAID phần cứng/LVM RAID. Xem <a href="https://man7.org/linux/man-pages/man4/md.4.html">md(4)</a> và <a href="https://docs.kernel.org/admin-guide/md.html">kernel MD admin guide</a>.</p>
+<p>Ví dụ hai ổ mirror nhận lệnh xóa <code>invoice.csv</code>: thao tác hợp lệ đó được phản ánh lên cả hai. RAID giúp một số hỏng thiết bị, không giữ phiên bản cũ để cứu xóa nhầm, ransomware (chương trình mã hóa/phá dữ liệu trái ý muốn), lỗi ứng dụng hoặc sự cố chung nguồn/cháy. Không tháo ổ thật để kiểm tra bảng; mô hình RAID ở đây là lý thuyết và quan sát nếu hệ đã có cấu hình.</p>
+<h2>5. LUKS/dm-crypt có phải khóa quyền đọc của mọi ứng dụng?</h2>
+<p><strong>Mã hóa dữ liệu lưu trữ</strong>, encryption at rest, biến dữ liệu trên phương tiện thành dạng phải có khóa mới giải ra nội dung. <strong>dm-crypt</strong> là lớp device mapper thực hiện mã hóa/giải mã block; <strong>LUKS</strong> là định dạng quản lý thông tin mã hóa và khóa để công cụ cryptsetup tổ chức mở khóa. <strong>Passphrase</strong> là cụm mật khẩu dùng để mở một phương án truy cập khóa, không nên đơn giản hóa thành từng block được mã hóa trực tiếp bằng chuỗi bạn gõ.</p>
+<pre><code class="language-text">Trước mở khóa: thiết bị chứa dữ liệu mã hóa
+                         │ cryptsetup dùng thông tin LUKS + khóa hợp lệ
+                         ▼
+Sau mở khóa: thiết bị ánh xạ /dev/mapper/... nhìn thấy dữ liệu giải mã
+                         → filesystem → process có quyền truy cập
+</code></pre>
+<p><strong>Process</strong> là một lần chạy chương trình; <strong>permission</strong> là quyền đọc/ghi/thực thi theo danh tính và chính sách hệ thống. Khi vùng mã hóa đã mở, process được phép đọc filesystem có thể lấy dữ liệu rõ. <strong>Root</strong> là tài khoản quản trị rộng quyền, khác “root filesystem” gốc cây <code>/</code>. Mã hóa không thay quyền file, xác thực người dùng hay phòng vệ máy đã bị chiếm quyền.</p>
+<p><strong>LUKS header</strong> là vùng metadata quan trọng của định dạng, chứa thông tin để sử dụng các phương án khóa; <strong>recovery key</strong>, khóa phục hồi, là cách mở thay thế được thiết kế và giữ an toàn. Mất khóa hoặc thông tin cần thiết có thể khiến dữ liệu không phục hồi được. Backup header phải được bảo vệ cùng với thiết kế khóa; không xem nó là file cấu hình có thể công khai. Khôi phục header cũ cũng có hệ quả đối với việc quản lý khóa đã thu hồi. Xem <a href="https://gitlab.com/cryptsetup/cryptsetup/-/wikis/FrequentlyAskedQuestions">cryptsetup FAQ</a> và <a href="https://www.kernel.org/doc/html/latest/admin-guide/device-mapper/dm-crypt.html">kernel dm-crypt</a>.</p>
+<p>Một bố trí có thể là RAID → vùng LUKS mở → PV/VG/LV → filesystem, bố trí khác đặt mã hóa ở vị trí khác. Đường khối logic xuống vật lý khác thứ tự các thao tác tạo; hãy vẽ theo cấu hình thật. <code>lsblk -f</code> có thể hiện lớp <code>crypto_LUKS</code> và <code>crypt</code>, không xác nhận passphrase/recovery key tốt hoặc mọi file đã mã hóa ở đúng lớp. Bài này không yêu cầu <code>luksFormat</code> hay tạo/xóa keyslot trên host.</p>
+<h2>6. Lab VM: mở rộng LV ext4 trên một image</h2>
+<h3>6.1. Chuẩn bị và kiểm tra chưa có VG trùng tên</h3>
+<p>Chỉ thực hiện trong VM riêng có sudo, util-linux, lvm2 và e2fsprogs; không dùng passthrough ổ host. Lab tạo cấu trúc LVM có tên <code>coursevg</code>; nếu đã có VG ấy, không tiếp tục và không xóa để lấy tên. Chạy từng bước, đọc mã lỗi trước đi tiếp; <strong>shell</strong> là trình diễn giải lệnh, biến của shell chỉ còn trong phiên hiện tại. Khi mở terminal khác, không tự gán lại loop từ ví dụ.</p>
+<pre><code class="language-bash">command -v pvcreate
+command -v vgcreate
+command -v lvcreate
+command -v resize2fs
+sudo vgs -o vg_name,vg_uuid,vg_size,vg_free
+mkdir -p &quot;$HOME/linux-lab/lvm&quot;
+pv_image=$(mktemp &quot;$HOME/linux-lab/lvm/pv.XXXXXX.img&quot;)
+truncate -s 768M &quot;$pv_image&quot;
+pv_loop=$(sudo losetup --find --show &quot;$pv_image&quot;)
+printf 'Image=%s\nLoop=%s\n' &quot;$pv_image&quot; &quot;$pv_loop&quot;
+sudo losetup --list --output NAME,BACK-FILE &quot;$pv_loop&quot;
+</code></pre>
+<p><code>mktemp</code> tạo file riêng mới, <code>truncate</code> đặt kích thước logic (có thể sparse, tức chưa chiếm đủ block thật), <code>losetup</code> gắn file vào loop block device. <strong>Đối chiếu NAME đúng <code>$pv_loop</code>, BACK-FILE đúng image mới tạo và VG coursevg chưa tồn tại trước khi viết metadata.</strong> Nếu thiếu công cụ hoặc biến rỗng/lệnh lỗi, dừng. Đừng thay loop bằng một tên disk trong lsblk.</p>
+<p>LVM của một số distro hạn chế thiết bị bằng filter hoặc devices file, có thể từ chối scan loop. Khi gặp <code>device excluded</code>/không tìm thấy PV, đọc cấu hình và tài liệu bản lvm2; không sửa global filter trên máy thật để vượt lỗi. Có thể dùng VM riêng khác cho phép loop hoặc thêm một disk ảo rỗng chuyên dụng trong VM rồi làm quy trình xác minh riêng; lệnh bên dưới chỉ dành cho loop đã xác nhận, không ngầm áp cho disk thay thế.</p>
+<h3>6.2. Tạo PV, VG, LV và filesystem</h3>
+<pre><code class="language-bash">sudo pvcreate &quot;$pv_loop&quot;
+sudo vgcreate coursevg &quot;$pv_loop&quot;
+sudo lvcreate -L 192M -n data coursevg
+sudo pvs -o pv_name,vg_name,pv_size,pv_free
+sudo lvs -o lv_name,vg_name,lv_size,segtype,devices coursevg
+</code></pre>
+<p><code>pvcreate</code> ghi metadata PV; <code>vgcreate</code> lập VG; <code>lvcreate -L 192M -n data</code> cấp LV data. Cần thấy PV đúng loop, VG coursevg, LV data khoảng 192 MiB, loại thường linear, devices chỉ PV của lab. Nếu lệnh đề nghị ghi đè chữ ký bất ngờ hoặc phát hiện dữ liệu cũ, dừng để kiểm tra; không thêm force/yes cho qua.</p>
+<p>Sau khi đối chiếu đúng LV mới tạo:</p>
+<pre><code class="language-bash">sudo mkfs.ext4 /dev/coursevg/data
+lv_mount=$(mktemp -d /tmp/linux-lvm.XXXXXX)
+sudo mount /dev/coursevg/data &quot;$lv_mount&quot;
+findmnt -o TARGET,SOURCE,FSTYPE,OPTIONS &quot;$lv_mount&quot;
+printf 'LVM lab retained\n' | sudo tee &quot;$lv_mount/check.txt&quot; &gt;/dev/null
+df -h &quot;$lv_mount&quot;
+sudo vgs -o vg_name,vg_size,vg_free coursevg
+</code></pre>
+<p><code>/dev/coursevg/data</code> có thể là symlink tới device mapper, nên findmnt có thể in <code>/dev/mapper/coursevg-data</code>; xác nhận đó là cùng LV. Mount thất bại thì không ghi check.txt, vì thư mục tạm chưa có filesystem LV. <code>df</code> trước tăng là mốc ext4, <code>vgs VFree</code> là mốc dung lượng chưa cấp của VG. Chúng là hai phép đo khác lớp.</p>
+<h3>6.3. Quan sát sau từng bước tăng</h3>
+<pre><code class="language-bash">sudo lvextend -L +128M /dev/coursevg/data
+sudo lvs -o lv_name,lv_size,devices coursevg
+df -h &quot;$lv_mount&quot;
+sudo resize2fs /dev/coursevg/data
+df -h &quot;$lv_mount&quot;
+sudo cat -- &quot;$lv_mount/check.txt&quot;
+</code></pre>
+<p>Dấu <code>+</code> trong <code>+128M</code> là thêm 128 MiB vào kích thước đang có, không đặt tổng thành 128 MiB. Kết quả minh họa: <code>LSize</code> từ <code>192.00m</code> thành <code>320.00m</code>; df ngay sau lvextend vẫn gần số cũ, sau resize2fs tăng. <code>df</code> Size không buộc đúng 192/320 do overhead và cách làm tròn; dùng cùng phép đo trước/sau. File phải còn nội dung <code>LVM lab retained</code>. Nếu resize2fs lỗi, LV có thể đã lớn hơn nhưng filesystem chưa grow; ghi lại lỗi, không chạy lvreduce để “trả về” theo phỏng đoán.</p>
+<p>Bạn kiểm chứng hai thay đổi và dữ liệu giữ lại, chưa chứng minh mọi kiểu mở rộng online/thiết bị/filesystem đều an toàn. Lab LV thường trên loop không mô phỏng hiệu năng nhiều ổ, RAID hoặc thin pool.</p>
+<h3>6.4. Dọn theo chiều ngược và kiểm tra từng lớp</h3>
+<p>Chỉ dọn khi dữ liệu lab không còn cần, tên/path được xác nhận là của lab, không có volume khác trong VG. Không dùng <code>-y</code> để tự vượt lời hỏi xóa; công cụ yêu cầu xác nhận vì các thao tác này làm dữ liệu không truy cập được.</p>
+<pre><code class="language-bash">cd &quot;$HOME&quot;
+sudo umount &quot;$lv_mount&quot;
+sudo lvs -o lv_name,vg_name,devices coursevg
+sudo lvremove /dev/coursevg/data
+sudo vgremove coursevg
+sudo pvremove &quot;$pv_loop&quot;
+sudo losetup -d &quot;$pv_loop&quot;
+sudo losetup -j &quot;$pv_image&quot;
+rmdir &quot;$lv_mount&quot;
+</code></pre>
+<p>Dừng nếu unmount lỗi busy; tìm process đang dùng như bài 21, không tháo PV bên dưới filesystem đang dùng. Kiểm tra lvs chỉ có đúng data của lab trước lvremove/vgremove. Sau losetup -j không còn loop liên quan, mới <code>rm -- &quot;$pv_image&quot;</code>. Nếu gặp lỗi giữa chừng, chỉ dọn những lớp đã tạo thành công và xác minh lại bằng pvs/vgs/lvs; không đoán rằng mọi bước sau thất bại đã được rollback tự động.</p>
+<h2>7. Backup giải quyết điều mà mirror/snapshot chưa giải quyết ra sao?</h2>
+<p><strong>Backup</strong> là bản sao phục vụ khôi phục theo chính sách; <strong>restore</strong> là đưa dữ liệu từ bản sao trở lại môi trường sử dụng; <strong>recovery</strong> còn gồm đưa ứng dụng/dịch vụ về trạng thái hoạt động đúng. File archive tạo thành công chỉ là một đầu vào của recovery. <strong>Retention</strong> là chính sách giữ bao nhiêu phiên bản và trong bao lâu; quá ngắn có thể mất bản trước khi phát hiện lỗi, quá dài tốn dung lượng và kéo dài giữ dữ liệu nhạy cảm.</p>
+<p><strong>RPO</strong>, Recovery Point Objective, là giới hạn mất dữ liệu chấp nhận được theo khoảng thời gian giữa mốc dữ liệu phục hồi và sự cố. <strong>RTO</strong>, Recovery Time Objective, là thời gian khôi phục chấp nhận được theo phạm vi bạn định nghĩa. Hai mục tiêu phải nêu ứng dụng/dữ liệu và cách đo, không chỉ số chung cho toàn công ty.</p>
+<p>Ví dụ: dữ liệu bài tập có RPO 24 giờ, RTO 1 giờ. Backup hoàn tất mỗi ngày có thể đáp ứng khoảng mất dữ liệu trong điều kiện lịch và bản sao thành công; một ngày backup lỗi có thể phá kỳ vọng này. RTO gồm tìm bản phù hợp, lấy dữ liệu, giải nén, kiểm tra và đưa công việc về dùng được, không chỉ thời gian tar extract. Với database có RPO phút/giây, cần cơ chế log/backup của ứng dụng; không dùng tar thư mục đang ghi để hứa mức đó.</p>
+<table>
+<thead>
+<tr>
+<th>Cơ chế</th>
+<th>Vấn đề chính nó giúp xử lý</th>
+<th>Vẫn cần bổ sung</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>LVM</td>
+<td>Quản lý/cấp dung lượng logic</td>
+<td>Khả năng chịu hỏng và phục hồi dữ liệu</td>
+</tr>
+<tr>
+<td>RAID</td>
+<td>Một số hỏng thành viên, tùy level/layout</td>
+<td>Phiên bản trước xóa nhầm và bản ngoài miền sự cố</td>
+</tr>
+<tr>
+<td>Mã hóa</td>
+<td>Bảo vệ dữ liệu lưu khi thiếu khóa hợp lệ</td>
+<td>Khóa phục hồi, quyền khi đã mở, backup</td>
+</tr>
+<tr>
+<td>Snapshot</td>
+<td>Trạng thái tại mốc, giúp đọc/rollback có điều kiện</td>
+<td>Bản độc lập và tính nhất quán ứng dụng</td>
+</tr>
+<tr>
+<td>Backup độc lập đã restore thử</td>
+<td>Phục hồi các phiên bản theo chính sách</td>
+<td>Theo dõi, giữ khóa/cấu hình và diễn tập recovery</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Độc lập</strong> phải xét loại sự cố: thư mục khác trên cùng ổ không độc lập trước ổ chết; một ổ khác cùng máy chưa độc lập trước mất cả máy; cùng tài khoản có quyền xóa mọi bản không độc lập trước xóa hàng loạt. Bản offline/immutable hoặc kho có phân quyền tách biệt có thể cải thiện một số rủi ro nhưng vẫn cần quy trình kiểm chứng; immutable nghĩa là hạn chế sửa/xóa trong khoảng/chính sách, không tự bảo đảm mọi dữ liệu backup hợp lệ.</p>
+<p>Backup metadata VG bằng <code>vgcfgbackup</code> giúp giữ mô tả LVM, <strong>không sao lưu nội dung file trong LV</strong>. Một VG được phục hồi cấu trúc nhưng PV đã mất byte dữ liệu thì metadata không tự dựng lại chúng. Mã hóa backup cũng đòi giữ khóa/recovery key ngoài đường hỏng của bản chính theo thiết kế an toàn.</p>
+<h2>8. Lab không sudo: chứng minh một bản sao cứu được phiên bản cũ</h2>
+<p>Lab chỉ có file văn bản tĩnh, GNU tar/diff và thư mục mới. Archive tạm cùng máy phục vụ minh họa, không gọi là backup độc lập production. Không thực hiện trên dữ liệu ứng dụng đang ghi.</p>
+<pre><code class="language-bash">backup_lab=$(mktemp -d &quot;$HOME/backup-lab.XXXXXX&quot;)
+mkdir -- &quot;$backup_lab/source&quot; &quot;$backup_lab/restore&quot;
+printf 'approved version\n' &gt; &quot;$backup_lab/source/report.txt&quot;
+tar -czf &quot;$backup_lab/copy.tar.gz&quot; -C &quot;$backup_lab/source&quot; .
+printf 'wrong replacement\n' &gt; &quot;$backup_lab/source/report.txt&quot;
+tar -xzf &quot;$backup_lab/copy.tar.gz&quot; -C &quot;$backup_lab/restore&quot;
+cat -- &quot;$backup_lab/source/report.txt&quot; &quot;$backup_lab/restore/report.txt&quot;
+</code></pre>
+<p>Dừng nếu mỗi bước báo lỗi trước đi tiếp. <strong>Archive</strong> là file gộp cây dữ liệu; <code>-c</code> tạo, <code>-x</code> extract, <code>-z</code> gzip, <code>-f</code> tên archive, <code>-C</code> chọn thư mục. Đọc hai dòng: nguồn hiện tại <code>wrong replacement</code>, bản phục hồi <code>approved version</code>. Mục tiêu là chứng minh có phiên bản cũ sau thay đổi hợp lệ; RAID mirror sẽ phản ánh thay đổi mới, còn archive cũ không được ghi đè trong lab.</p>
+<p>Kiểm tra độc lập kỳ vọng phục hồi:</p>
+<pre><code class="language-bash">printf 'approved version\n' &gt; &quot;$backup_lab/expected.txt&quot;
+diff -- &quot;$backup_lab/expected.txt&quot; &quot;$backup_lab/restore/report.txt&quot;
+printf 'restore diff status=%s\n' &quot;$?&quot;
+</code></pre>
+<p>Không khác biệt và mã <code>0</code> là nội dung mẫu đúng; chưa kiểm tra metadata/quyền/database. Đo thời gian các bước nếu muốn tập đặt RTO, nhưng file vài byte không đại diện TB dữ liệu qua mạng. Khi dọn, xóa đúng bốn file report/restore/expected/archive đã tạo rồi rmdir các thư mục mới; giữ lại nếu muốn báo cáo. Không xóa dữ liệu thật để thử backup.</p>
+<h2>9. Lỗi thường gặp và câu hỏi tự kiểm tra</h2>
+<table>
+<thead>
+<tr>
+<th>Dấu hiệu</th>
+<th>Cách kiểm tra đúng lớp</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>lvs lớn hơn, df chưa tăng</td>
+<td>Đúng mount? resize filesystem đã thành công?</td>
+</tr>
+<tr>
+<td>VG báo hết free nhưng df còn</td>
+<td>Extent đã cấp cho LV khác, khác không gian trong FS</td>
+</tr>
+<tr>
+<td>Thin LV còn nhiều chỗ, ghi lỗi</td>
+<td>Data%/Meta% pool và chính sách lỗi, không chỉ df</td>
+</tr>
+<tr>
+<td>Snapshot mất hiệu lực</td>
+<td>Loại snapshot, vùng giữ thay đổi/pool và cảnh báo</td>
+</tr>
+<tr>
+<td>RAID degraded</td>
+<td>Thành viên/layout và tiến độ rebuild, không chỉ còn mount được</td>
+</tr>
+<tr>
+<td>LUKS không mở</td>
+<td>Khóa và header/phạm vi thiết bị; không format lại để “sửa”</td>
+</tr>
+<tr>
+<td>Restore thiếu dữ liệu ứng dụng</td>
+<td>Nhất quán ứng dụng, phiên bản backup, khóa/cấu hình và phép thử nghiệp vụ</td>
+</tr>
+</tbody>
+</table>
+<ol>
+<li>LV 320 MiB nhưng ext4 192 MiB có mâu thuẫn không? <strong>Tiêu chí:</strong> không, hai lớp; kiểm tra lvs/df và resize.</li>
+<li>VG gom hai PV linear, vậy chịu được hỏng một PV? <strong>Tiêu chí:</strong> không tự có dự phòng, phải đọc ánh xạ/loại LV.</li>
+<li>Pool 100 GiB, hai thin LV 80 GiB mỗi cái, có 160 GiB thật? <strong>Tiêu chí:</strong> không, cần giám sát dung lượng đã cấp thực và metadata.</li>
+<li>RAID10 bốn ổ hỏng hai ổ: dữ liệu chắc còn? <strong>Tiêu chí:</strong> tùy layout/tổ hợp, hai ổ cùng bản sao cần thiết có thể làm mất.</li>
+<li>Có snapshot cùng ổ, mất cả ổ: phục hồi từ đâu? <strong>Tiêu chí:</strong> cần bản ngoài miền lỗi, snapshot không tự độc lập.</li>
+<li>Vùng LUKS đang mở và root bị chiếm quyền: mã hóa đã ngăn đọc chưa? <strong>Tiêu chí:</strong> không, mã hóa lưu trữ khác quyền khi đã mở.</li>
+<li><code>vgcfgbackup</code> thành công, có thể xóa LV mà vẫn restore file? <strong>Tiêu chí:</strong> không, đó là metadata LVM, không nội dung.</li>
+<li>Backup mỗi ngày nhưng restore thử mất bốn giờ trong khi RTO một giờ. Thiết kế đạt chưa? <strong>Tiêu chí:</strong> chưa; số lịch không thay kết quả recovery thực.</li>
+</ol>
+<p>Bạn đạt khi có bảng PV/VG/LV và df trước/sau từng bước, file check giữ nguyên, cleanup xác nhận đúng lớp; đồng thời có kế hoạch RPO/RTO, retention, miền sự cố và phép thử restore cho dữ liệu cụ thể. Ghi rõ phần VM đã thực hiện và phần chỉ mô hình, không khẳng định RAID/mã hóa được kiểm thử nếu chưa làm.</p>
+<p>Mô hình tự nhắc: LVM thay ánh xạ/kích thước; filesystem tổ chức file; RAID thêm dự phòng có điều kiện; mã hóa bảo vệ lúc lưu; snapshot giữ mốc; backup/recovery đưa dữ liệu và dịch vụ trở lại theo mục tiêu đã kiểm chứng. Bài 23 lần theo driver và đường I/O để biết lúc nào lời gọi ghi mới chỉ vào bộ nhớ và lúc nào đã yêu cầu độ bền.</p>
+<h2>Nguồn và phạm vi phiên bản</h2>
+<ul>
+<li><a href="https://man7.org/linux/man-pages/man8/lvm.8.html">LVM</a>, <a href="https://man7.org/linux/man-pages/man7/lvmthin.7.html">lvmthin</a>, <a href="https://man7.org/linux/man-pages/man8/lvextend.8.html">lvextend</a>: tài liệu dự án lvm2 được xuất bản trên man7.</li>
+<li><a href="https://man7.org/linux/man-pages/man8/resize2fs.8.html">resize2fs</a>, <a href="https://man7.org/linux/man-pages/man8/xfs_growfs.8.html">XFS grow</a>: cách grow theo filesystem.</li>
+<li><a href="https://docs.kernel.org/admin-guide/md.html">Linux MD</a>, <a href="https://man7.org/linux/man-pages/man4/md.4.html">md(4)</a>: level/layout và trạng thái mảng.</li>
+<li><a href="https://gitlab.com/cryptsetup/cryptsetup/-/wikis/FrequentlyAskedQuestions">cryptsetup FAQ</a>, <a href="https://www.kernel.org/doc/html/latest/admin-guide/device-mapper/dm-crypt.html">dm-crypt</a>: mã hóa, khóa và ranh giới bảo vệ.</li>
+</ul>
+<p>Đối chiếu <code>lvm version</code>, <code>man lvm</code>, <code>man lvextend</code>, <code>man lvmdevices</code>, <code>man cryptsetup</code> trên bản cài. Thiết bị loop, filter/devices file, online resize và option có thể khác theo distro/kernel/công cụ; không thay đổi cấu hình toàn hệ thống để ép ví dụ chạy.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Quản trị hệ thống và SRE</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../01-storage-filesystem/README.html">← 08.01</a> · <a href="../03-xac-thuc-va-mac/README.html">08.03 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

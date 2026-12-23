@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>08.09 · Container, namespace và cgroups v2</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>08.09 · Container, namespace và cgroups v2</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Quản trị hệ thống và SRE</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../08-backup-recovery/README.html">← 08.08</a> · <a href="../10-virtualization/README.html">08.10 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L36</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Thấy nhiều CPU sao container vẫn bị giới hạn?</h2>
+<p><img src="diagrams/36.drawio.svg" alt="Quota 50 ms → Chu kỳ 100 ms → Trung bình 0,5 CPU" /></p>
+<p><strong>Cơ chế.</strong> Trong cgroup v2, cpu.max giới hạn tổng thời gian CPU của nhóm. Hai luồng chạy song song có thể tiêu hết 50 ms chỉ sau khoảng 25 ms thực.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Nếu cpu.max là 50000 100000, so mức tăng nr_throttled trong cpu.stat qua hai lần đo dưới tải. Đọc đúng cgroup của ứng dụng và xét cả giới hạn cấp cha.</p>
+<p><a href="diagrams/36.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../05-debugging-performance/03-cpu-memory-performance/README.html">Liên hệ bài 32 — Phân tích CPU và bộ nhớ chuyên sâu</a></p>
+<h2>Mục tiêu: tách ba câu hỏi “nhìn thấy gì, dùng bao nhiêu, được làm gì?”</h2>
+<p>Một container nhìn thấy PID 1 của riêng nó nhưng vẫn dùng kernel máy ngoài. Nó có thể bị giới hạn nửa thời gian một CPU dù host còn nhiều CPU rảnh; có thể OOM trong nhóm dù host còn RAM. Ngược lại, tạo namespace mới không tự đặt bất kỳ quota CPU/RAM nào.</p>
+<p>Nên đã học bài 15, 19, 26, 32. Sau bài này, bạn cần phân biệt namespace với cgroup và quyền; đọc cgroup v2/giới hạn cha; giải thích quota so với weight; nhận diện rootfs/layer/dữ liệu cần giữ; biết phạm vi bảo vệ của rootless và syscall filtering.</p>
+<p>Phần chính chỉ quan sát namespace/cgroup hiện có và đọc ví dụ. Các lab tạo service/namespace chỉ thực hiện trên <strong>VM lab dùng riêng</strong> có systemd/cgroups v2 và quyền phù hợp, không thay cgroup/mount/sysctl host đang làm việc. Không cần cài container engine, không cố gây OOM và không chạy container đặc quyền để bỏ qua hạn chế.</p>
+<h2>1. Container là máy ảo có một kernel nhỏ hơn không?</h2>
+<p><strong>Process — tiến trình</strong> là một lần chương trình đang chạy, có tài nguyên và mã <strong>PID</strong>. <strong>Thread — luồng thực thi</strong> là một dòng công việc trong process, được kernel lập lịch. <strong>Kernel — nhân hệ điều hành</strong> quản lý CPU, bộ nhớ, thiết bị và quyền. <strong>Host — hệ thống bên ngoài chứa môi trường đang xét</strong> là nơi kernel phục vụ các process container.</p>
+<p><strong>Container — môi trường process được tổ chức/cách ly bằng cơ chế hệ điều hành</strong> thường là tổ hợp nhiều tính năng, không phải một syscall duy nhất. <strong>Namespace — phạm vi nhìn và quản lý một loại tài nguyên</strong> có thể cho process thấy tập PID/interface/mount riêng. <strong>Cgroup — control group, nhóm kiểm soát tài nguyên</strong> gom task để đo và điều khiển mức dùng. <strong>Privilege — đặc quyền</strong> quyết định có được thực hiện thao tác quản trị hay không; tầm nhìn riêng không tự loại bỏ mọi đặc quyền hoặc tạo mọi giới hạn.</p>
+<p><strong>VM — máy ảo</strong> mô phỏng/ảo hóa một máy để hệ điều hành khách thông thường chạy kernel riêng. Container Linux thông thường chia sẻ kernel đang phục vụ môi trường host Linux liên quan. Nếu engine chạy trong một Linux VM trên desktop hệ điều hành khác, kernel được chia sẻ là kernel của VM Linux đó, không suy container Linux dùng trực tiếp kernel macOS/Windows. Bài 37 sẽ giải thích lớp VM kỹ hơn.</p>
+<pre><code class="language-text">Ứng dụng container A        Ứng dụng container B        Ứng dụng host
+       |                           |                         |
+  tầm nhìn namespace          tầm nhìn namespace             |
+  cgroup/giới hạn              cgroup/giới hạn                 |
+       +---------------------------+-------------------------+
+                                   |
+                         Cùng kernel Linux liên quan
+                                   |
+                        CPU / RAM / thiết bị / lưu trữ
+</code></pre>
+<p>Đọc xuống: mỗi nhóm có cách nhìn và ràng buộc khác, nhưng cùng nhờ kernel quản lý phần cứng. Các lớp giữa không tạo kernel độc lập. Không container nào tự được bảo đảm dùng ít RAM chỉ vì có tên/image riêng.</p>
+<h2>2. Mỗi namespace thay đổi điều gì, và điều gì vẫn có thể chung?</h2>
+<p>Bảng sau phân loại trách nhiệm. <strong>Interface</strong> là giao diện gửi/nhận mạng, <strong>route</strong> là đường đi packet, <strong>socket</strong> là đầu giao tiếp ứng dụng; có riêng các đối tượng này khác với chỉ đặt một hostname khác.</p>
+<table>
+<thead>
+<tr>
+<th>Loại namespace</th>
+<th>Phạm vi được tách</th>
+<th>Ví dụ và giới hạn</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PID</td>
+<td>Cách nhìn/đánh số process</td>
+<td>Một process có PID khác bên trong/bên ngoài; không tự hạn chế CPU</td>
+</tr>
+<tr>
+<td>Mount</td>
+<td>Tập điểm gắn filesystem</td>
+<td>Mount mới có thể chỉ hiện bên trong; dữ liệu file bên dưới vẫn có thể dùng chung</td>
+</tr>
+<tr>
+<td>Network</td>
+<td>Interface, route, socket và trạng thái mạng liên quan</td>
+<td>Loopback của hai namespace khác không mặc định cùng server</td>
+</tr>
+<tr>
+<td>UTS</td>
+<td>Hostname và thông tin UTS liên quan</td>
+<td>Đổi tên hiển thị không tự đổi IP/DNS</td>
+</tr>
+<tr>
+<td>User</td>
+<td>Ánh xạ UID/GID và phạm vi nhiều quyền liên quan</td>
+<td>UID 0 bên trong chưa chắc UID 0 ngoài host</td>
+</tr>
+<tr>
+<td>IPC</td>
+<td>Một số đối tượng giao tiếp liên tiến trình</td>
+<td>Không đồng nghĩa mọi file hoặc kênh giao tiếp đều cách ly</td>
+</tr>
+<tr>
+<td>Cgroup</td>
+<td>Cách nhìn gốc/đường dẫn cây cgroup</td>
+<td>Không tự bỏ giới hạn cgroup từ tổ tiên</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Filesystem — hệ thống tệp</strong> tổ chức tên/thư mục/dữ liệu; <strong>mount — gắn filesystem vào cây thư mục</strong> cho phép truy cập qua <strong>mount point — thư mục điểm gắn</strong>, ví dụ <code>/data</code>. <strong>Mount namespace</strong> tách góc nhìn các điểm gắn, không tự sao chép mọi byte file. Hai namespace cùng tham chiếu dữ liệu bên dưới vẫn có thể thấy thay đổi file, dù danh sách mount khác nhau. <strong>IPC — giao tiếp giữa process</strong> có nhiều hình thức, namespace IPC chỉ bao phủ các loại được định nghĩa. Nguồn: <a href="https://man7.org/linux/man-pages/man7/namespaces.7.html">namespaces(7)</a>, <a href="https://man7.org/linux/man-pages/man7/mount_namespaces.7.html">mount_namespaces(7)</a>.</p>
+<p><strong>UID/GID</strong> là mã số tài khoản/nhóm. <strong>User namespace mapping — ánh xạ mã số</strong> nối một khoảng UID/GID trong namespace với danh tính bên ngoài. <strong>Root</strong> là UID 0 trong phạm vi đang xét; nó có thể ánh xạ ra UID thường ngoài host. Không suy từ <code>id</code> bên trong in root ra “được sửa mọi file host”; quyền trên đối tượng cụ thể còn tùy ánh xạ, mount và chính sách. Xem <a href="https://man7.org/linux/man-pages/man7/user_namespaces.7.html">user_namespaces(7)</a>.</p>
+<p>Với PID namespace mới, process đầu tiên bên trong có vai trò <strong>init/PID 1</strong>, cần nhận/thu hồi con và có quy tắc signal riêng. <strong>Signal — tín hiệu</strong> báo sự kiện/điều khiển process; xử lý ở PID 1 không luôn giống một process thường. <strong>Reap — thu hồi kết quả con đã chết</strong> dùng họ wait phù hợp; không có reaper tốt có thể để lại zombie — bản ghi con đã kết thúc chưa thu hồi. Muốn <code>ps</code> bên trong phản ánh namespace mới, cần <code>/proc</code> được mount cho phạm vi PID tương ứng. <strong><code>/proc</code></strong> là cây thông tin process/kernel, không phải kho dữ liệu thường trên ổ. Xem <a href="https://man7.org/linux/man-pages/man7/pid_namespaces.7.html">pid_namespaces(7)</a>.</p>
+<h2>3. Runtime còn phải làm gì ngoài tạo namespace?</h2>
+<p><strong>Container runtime — phần mềm dựng/chạy và quản lý vòng đời container</strong> phối hợp namespace, filesystem, cgroup và quyền theo cấu hình. <strong>Rootfs — cây filesystem gốc của môi trường</strong> cung cấp <code>/bin</code>, <code>/etc</code>, thư viện và dữ liệu nền cho ứng dụng. <strong>Image — mẫu filesystem/cấu hình dùng tạo môi trường</strong> khác instance — một lần môi trường đã được tạo/chạy — và khác dữ liệu ngoài image.</p>
+<p><strong>Capability — đặc quyền Linux được chia nhỏ</strong> cho phép một nhóm thao tác thay vì toàn quyền quản trị. <strong>Seccomp — bộ lọc lời gọi hệ thống</strong> hạn chế syscall — yêu cầu ứng dụng gửi kernel — theo policy, tức chính sách. Nó không tự phân biệt mọi đường dẫn file theo ý nghĩa ứng dụng, cũng không thay namespace/cgroup. <strong>MAC — kiểm soát truy cập bắt buộc</strong> như SELinux/AppArmor ràng buộc thêm theo nhãn/profile của mô hình tương ứng, khác địa chỉ MAC mạng. Xem <a href="https://docs.kernel.org/userspace-api/seccomp_filter.html">seccomp của kernel</a>, <a href="https://github.com/opencontainers/runtime-spec/blob/main/config-linux.md">cấu hình Linux OCI runtime spec</a>.</p>
+<p><strong>Rootless — chạy runtime/container theo thiết kế không cần daemon root toàn host</strong> thường dùng user namespace và cơ chế hỗ trợ. Nó giảm một số phạm vi đặc quyền nhưng không có nghĩa an toàn vô điều kiện: dữ liệu host được bind vào, quyền mạng, kernel chung và tài nguyên được cấp vẫn cần xem. <strong>Bind mount — gắn một cây/đối tượng có sẵn vào vị trí khác</strong> có thể làm file host hiện trong container; nếu cấp quyền ghi phù hợp, process bên trong có thể sửa dữ liệu đó. Xem <a href="https://docs.docker.com/engine/security/rootless/">Docker rootless mode</a>.</p>
+<p>Không dùng <code>--privileged</code>, thêm mọi capability hoặc tắt seccomp/MAC chỉ để một lab hết lỗi. Điều đó làm thay tiền đề bảo vệ, không chứng minh cơ chế đã được cấu hình đúng. Lab bài này không cần runtime Docker/Podman để hiểu các lớp.</p>
+<h2>4. Cgroups v2 tổ chức tài nguyên theo cây ra sao?</h2>
+<p><strong>Cgroups v2 — phiên bản giao diện kiểm soát nhóm thứ hai</strong> dùng cây thống nhất cho các <strong>controller — bộ điều khiển một loại tài nguyên</strong>, như CPU hoặc memory. <strong>Accounting — ghi nhận lượng dùng</strong> khác <strong>limit — giới hạn</strong>: đọc được usage không chứng minh đã có trần. Task thuộc nhóm; quyền/tính năng controller và cấu trúc cây quyết định file nào có và thao tác nào được phép.</p>
+<pre><code class="language-text">Cgroup cha: có ngân sách/giới hạn chung
+    ├── Nhóm A: giới hạn riêng, một số process
+    └── Nhóm B: giới hạn riêng, một số process
+
+Con chịu ràng buộc của chính nó + các tổ tiên liên quan
+</code></pre>
+<p>Đọc từ trên xuống: không thể suy <code>memory.max</code> của A là <code>max</code> nên A không có giới hạn nào. Nhóm cha có thể giới hạn tổng A+B. Cgroup namespace có thể giấu một phần đường dẫn bên ngoài nhưng không làm mất hạn mức đó.</p>
+<p><strong>Delegation — ủy quyền quản lý một nhánh</strong> cho runtime/user quản lý phần cây được giao theo quy tắc. Khi systemd/runtime sở hữu nhánh, không <code>mkdir</code>/ghi <code>cpu.max</code> thủ công rồi cạnh tranh với manager; dùng giao diện của chủ quản hoặc delegation đúng. Systemd là bộ quản lý service trên hệ sử dụng nó; service/unit — đối tượng mô tả/chạy công việc — được manager gắn nhóm tài nguyên phù hợp. Nguồn: <a href="https://docs.kernel.org/admin-guide/cgroup-v2.html">cgroup v2 của kernel</a>.</p>
+<h3>4.1. CPU quota khác weight và affinity thế nào?</h3>
+<p><strong>Quota — ngân sách</strong> hạn chế thời gian CPU được dùng trong mỗi <strong>period — kỳ ngân sách</strong>. <code>cpu.max</code> thường có hai trường: <code>MAX PERIOD</code>, đơn vị microsecond — một phần triệu giây. Ví dụ <strong>minh họa</strong> <code>50000 100000</code> là tối đa khoảng 50 ms CPU trong kỳ 100 ms, tương đương nửa thời gian một CPU. Nhiều thread chạy trên nhiều CPU có thể tiêu ngân sách tổng nhanh hơn rồi bị <strong>throttling — tạm ngừng được chạy do hết ngân sách</strong>; không phải mỗi CPU đều còn một nửa quota riêng.</p>
+<p><code>max 100000</code> không đặt trần tại nhóm đó, nhưng tổ tiên/điều kiện khác vẫn ràng buộc. <strong>Burst — phần ngân sách bùng thêm</strong> nếu cấu hình hỗ trợ và được đặt có thể ảnh hưởng diễn giải từng kỳ; lab không thêm burst. Xem <a href="https://docs.kernel.org/scheduler/sched-bwc.html">CPU bandwidth control</a>.</p>
+<p><strong>Weight — trọng số chia tương đối</strong> như <code>cpu.weight</code> ảnh hưởng phân chia khi nhóm cạnh tranh CPU, không là tỷ lệ cố định toàn máy. Hai nhóm có weight 100/200 có thể chia theo tương quan khi cùng đủ việc trên tài nguyên liên quan; nếu bên kia nhàn, nhóm có thể dùng phần rảnh trong giới hạn khác. <strong>Affinity — tập CPU được phép chạy</strong> chọn vị trí, không tự là quota; <code>cpuset</code> cũng kiểm soát phạm vi CPU/bộ nhớ phù hợp theo controller.</p>
+<p>Systemd <code>CPUQuota=50%</code> nghĩa khoảng nửa thời gian một CPU, <strong>không phải nửa tất cả CPU máy</strong>. <code>CPUWeight</code> là trọng số, <code>AllowedCPUs</code> là tập cho phép khi hỗ trợ; không thay thế ba câu hỏi bằng một số <code>%</code>. Xem <a href="https://github.com/systemd/systemd/blob/main/man/systemd.resource-control.xml">tài liệu systemd resource-control</a>.</p>
+<h3>4.2. Memory high khác memory max và RAM host ra sao?</h3>
+<p><strong>RAM</strong> là bộ nhớ vật lý làm việc. <strong>Reclaim — thu hồi trang bộ nhớ</strong> tìm phần có thể lấy lại cho nhu cầu mới. <code>memory.high</code> tạo áp lực reclaim/throttling khi vượt ngưỡng phù hợp; nó không là “vượt một byte thì tự kill”. <code>memory.max</code> là giới hạn cứng theo cơ chế memory controller, có thể dẫn tới reclaim và OOM khi không đáp ứng được trong phạm vi nhóm.</p>
+<p><strong>OOM — thiếu khả năng đáp ứng nhu cầu bộ nhớ</strong>, và <strong>OOM killer</strong> có thể dừng process theo cơ chế để lấy lại tài nguyên. Host còn RAM không loại trừ OOM trong cgroup; trần cha còn có thể bị chạm bởi tổng các con. <code>memory.current</code> là lượng bộ nhớ được tính cho nhóm, không đơn giản là RSS của một process. <strong>RSS — lượng trang process đang resident, tức hiện diện trong RAM</strong> còn có phần chia sẻ và cách tính khác accounting nhóm.</p>
+<p><code>memory.events</code> có bộ đếm như <code>high</code>, <code>max</code>, <code>oom</code>, <code>oom_kill</code>, cần so trước/sau và biết phạm vi; một <code>oom_kill</code> cũ không chứng minh lỗi vừa xảy ra. Bài không thử tăng bộ nhớ cho đến OOM và không đổi <code>memory.max</code>/swap của host. Xem phần memory controller trong <a href="https://docs.kernel.org/admin-guide/cgroup-v2.html">tài liệu cgroup v2</a>.</p>
+<h2>5. Lab 1: đọc tầm nhìn và cgroup hiện tại, không sửa host</h2>
+<p><strong>Terminal — cửa sổ giao tiếp văn bản</strong> cho nhập lệnh; <strong>shell — chương trình diễn giải lệnh</strong>, lab dùng Bash. Trong terminal thường:</p>
+<pre><code class="language-bash">uname -r
+cat /etc/os-release
+ls -l &quot;/proc/$$/ns&quot;
+cat &quot;/proc/$$/cgroup&quot;
+findmnt -t cgroup2
+stat -fc %T /sys/fs/cgroup
+</code></pre>
+<p><code>$$</code> là PID Bash trong ngữ cảnh terminal thông thường. <code>uname -r</code> cho kernel đang chạy; <code>/etc/os-release</code> mô tả user space/distro — bộ hệ thống phân phối — hiện thấy, không là kernel riêng. <code>ls -l /proc/PID/ns</code> có các tham chiếu dạng <code>pid:[SO]</code>, <code>mnt:[SO]</code>; <strong>symlink — liên kết</strong> ở đây là giao diện kernel đến đối tượng namespace. Số khác giữa hai process cho loại namespace đó gợi ý khác phạm vi, không là số lượng process/địa chỉ thật.</p>
+<p><code>cat .../cgroup</code> trên v2 có thể có dòng <code>0::/user.slice/...</code>; đường dẫn tương đối với cách cgroup được trình bày. <code>findmnt</code> xem điểm gắn, <code>stat -f</code> xem loại filesystem tại đường dẫn; <code>cgroup2fs</code> xác nhận filesystem v2 <strong>ở đó</strong>, không bảo đảm mọi controller đã bật/quyền quản lý đã có. Máy cgroup v1/hybrid hoặc namespace che mount có thể khác; không ép đổi boot host để khớp bài.</p>
+<p>Nếu muốn đọc nhóm của Bash trên máy v2 có <strong>đúng cây thống nhất gắn ở <code>/sys/fs/cgroup</code> và không bị đổi góc nhìn đường dẫn</strong>, lấy đường dẫn rồi xác nhận nó tồn tại:</p>
+<pre><code class="language-bash">current_group=$(awk -F: '$1 == &quot;0&quot; {print $3}' &quot;/proc/$$/cgroup&quot;)
+printf 'current group: &lt;%s&gt;\n' &quot;$current_group&quot;
+</code></pre>
+<p><strong><code>awk</code></strong> xử lý văn bản từng dòng; <code>-F:</code> tách trường bằng <code>:</code>, <code>$3</code> lấy đường dẫn. Chỉ đọc <code>/sys/fs/cgroup$current_group/FILE</code> sau khi xác nhận giá trị bắt đầu <code>/</code>, thư mục đúng và file có. Trong container bị thay root/cgroup mount, ghép đường dẫn kiểu này có thể không đúng; đối chiếu mount/namespace/runtime thay vì diễn giải file nhóm gốc thành service. Xem <a href="https://man7.org/linux/man-pages/man7/cgroup_namespaces.7.html">cgroup_namespaces(7)</a>.</p>
+<p>Có thể đọc <code>cpu.max</code>, <code>cpu.stat</code>, <code>memory.current</code>, <code>memory.high</code>, <code>memory.max</code>, <code>memory.events</code>, <code>cgroup.controllers</code> của nhóm đúng nếu có/quyền cho phép. <code>cgroup.controllers</code> và <code>cgroup.subtree_control</code> liên quan controller khả dụng/bật cho cây, không trực tiếp cho biết CPU đang bị throttle. Giá trị chưa đặt trong nhóm con không loại trừ giới hạn tổ tiên.</p>
+<h2>6. Lab 2 chỉ trong VM: quota CPU bằng transient service</h2>
+<h3>6.1. Điều kiện và tác động</h3>
+<p>Dùng VM riêng có console — kênh điều khiển trực tiếp khi truy cập từ xa lỗi — systemd đang làm manager hệ thống, cgroups v2 và controller CPU được hỗ trợ. Cần Python 3, quyền quản trị VM. <strong>Transient service — service tạm tạo qua giao diện manager</strong> không cần viết unit lâu dài; nó vẫn là thay đổi đang chạy trong VM, không thực hiện trên host chỉ để học.</p>
+<p>Lab chạy một process dùng CPU trong tối đa 15 giây và đặt quota 50%. Không sửa cây cgroup bằng tay, không đụng service khác. Trước khi chạy xác nhận tên <code>linux-cpu-lab</code> chưa có công việc của bạn/người khác; nếu đã tồn tại, chọn tên mới ở <strong>mọi</strong> lệnh. Xác nhận <code>/usr/bin/python3</code> là đường dẫn thật bằng <code>command -v python3</code>.</p>
+<pre><code class="language-bash">sudo systemd-run --unit=linux-cpu-lab \
+  -p CPUQuota=50% -p RuntimeMaxSec=15s \
+  /usr/bin/python3 -c 'while True: pass'
+systemctl show linux-cpu-lab -p MainPID -p ActiveState -p ControlGroup -p CPUQuotaPerSecUSec
+</code></pre>
+<p><code>systemd-run</code> yêu cầu manager tạo service và trả thông tin; lời báo đã tạo không thay kiểm tra process/cgroup thực. <code>RuntimeMaxSec</code> giới hạn thời gian hoạt động trước khi manager dừng theo cơ chế timeout. Source: <a href="https://github.com/systemd/systemd/blob/main/man/systemd-run.xml">systemd-run</a>.</p>
+<h3>6.2. Lấy đúng nhóm khi service còn sống</h3>
+<p>Trong cùng khoảng 15 giây:</p>
+<pre><code class="language-bash">lab_cgroup=$(systemctl show linux-cpu-lab -p ControlGroup --value)
+if [[ &quot;$lab_cgroup&quot; == /* &amp;&amp; &quot;$lab_cgroup&quot; != / &amp;&amp; -d &quot;/sys/fs/cgroup$lab_cgroup&quot; ]]; then
+    cat &quot;/sys/fs/cgroup$lab_cgroup/cpu.max&quot;
+    cat &quot;/sys/fs/cgroup$lab_cgroup/cpu.stat&quot;
+    sleep 2
+    cat &quot;/sys/fs/cgroup$lab_cgroup/cpu.stat&quot;
+else
+    printf 'Service group unavailable; check service state\n' &gt;&amp;2
+fi
+</code></pre>
+<p>Nếu file cần quyền, đọc bằng quyền đã được cấp trong VM. Điều kiện chặn đường dẫn rỗng/gốc; nếu unit đã hết thời gian và thư mục biến mất, đọc lỗi rồi kiểm tra trạng thái, không thay bằng <code>/sys/fs/cgroup/cpu.stat</code> và coi là nhóm lab.</p>
+<p>Ví dụ <strong>minh họa</strong> <code>cpu.max</code>:</p>
+<pre><code class="language-text">50000 100000
+</code></pre>
+<p>Đây là 50000 µs ngân sách trong kỳ 100000 µs; period thật có thể khác vì cấu hình/manager. Trong <code>cpu.stat</code>, đọc <code>usage_usec</code> — thời gian CPU đã tính, <code>nr_periods</code> — số kỳ liên quan bộ điều khiển, <code>nr_throttled</code> — số kỳ bị throttle, <code>throttled_usec</code> — thời gian throttling được thống kê. So độ chênh hai mẫu, không dùng tổng từ trước để kết luận riêng hai giây đó. Với workload liên tục cần CPU, thường thấy bộ đếm throttle tăng; nếu VM bận/đang bị giới hạn cha hoặc process đã dừng, kết quả có thể khác.</p>
+<p>Một CPU máy nhàn nhưng nhóm hết quota vẫn có thể bị throttle: quota là trần ngân sách riêng, không là lời hứa được dùng mọi CPU rảnh. Không suy <code>throttled_usec</code> bằng chính xác độ trễ mỗi request hay số giây toàn máy không chạy; phạm vi/thống kê nhiều task có chi tiết riêng.</p>
+<h3>6.3. Xác nhận kết thúc và dọn đúng unit</h3>
+<p>Sau thời hạn:</p>
+<pre><code class="language-bash">systemctl show linux-cpu-lab -p ActiveState -p SubState -p Result -p MainPID
+sudo systemctl stop linux-cpu-lab
+sudo systemctl reset-failed linux-cpu-lab
+</code></pre>
+<p>Dừng chỉ unit lab vừa tạo nếu còn; reset-failed chỉ xóa trạng thái lỗi manager của unit đó. Service có thể hiện failed/timeout vì bị RuntimeMaxSec dừng, hoặc bị thu gom nên không còn unit tùy manager; đây không là kết quả “workload hoàn tất thành công”. Nếu lệnh báo unit không có, kiểm tra MainPID/group không còn và ghi nhận, không tạo lại vô hạn. Không lưu unit vào boot.</p>
+<h2>7. Lab 3 chỉ trong VM: PID/mount namespace tạm, không cài engine</h2>
+<p>Đầu tiên ghi <code>ps -ef</code> trên VM và tham chiếu namespace của shell như mục 5. <strong><code>unshare</code></strong> là công cụ tạo phạm vi mới cho process/con theo lựa chọn; lệnh này không tạo quota CPU/RAM hoặc image riêng.</p>
+<p>Trên VM được phép tạo namespace:</p>
+<pre><code class="language-bash">sudo unshare --mount --pid --fork --mount-proc --propagation private \
+  sh -c 'printf &quot;PID inside: %s\n&quot; &quot;$$&quot;; ps -ef; printf &quot;namespace lab finished\n&quot;'
+</code></pre>
+<p><code>--mount</code> tạo mount namespace, <code>--pid</code> chọn PID namespace cho con, <code>--fork</code> chạy con trong phạm vi ấy, <code>--mount-proc</code> gắn <code>/proc</code> phù hợp để <code>ps</code> đọc nhất quán. <strong>Mount propagation — cách lan sự kiện mount giữa cây liên quan</strong> cần kiểm soát; <code>--propagation private</code> tách lan truyền cho lab, tránh suy mọi mount mới trong namespace luôn mặc định không lan ở mọi phiên bản/cấu hình. <strong><code>sh -c</code></strong> chạy chuỗi lệnh bằng shell được chọn; <code>$$</code> lúc đó là PID shell bên trong. Xem <a href="https://man7.org/linux/man-pages/man1/unshare.1.html">unshare(1)</a>.</p>
+<p>Kỳ vọng dòng đầu <code>PID inside: 1</code>, process list nhỏ gồm shell/ps của namespace, khác list VM ngoài. Dòng printf cuối giữ shell thực hiện thêm bước sau <code>ps</code>, tránh diễn giải một tối ưu exec lệnh cuối của shell thành lỗi danh tính. Host/VM ngoài vẫn có PID khác cho các process này; namespace tách góc nhìn chứ không xóa mọi process ngoài. Khi lệnh thoát, không còn process/tham chiếu của lab thì tài nguyên namespace tạm được thu hồi theo cơ chế.</p>
+<p>Một số VM/container/policy không cho unshare hoặc mount proc. Ghi lỗi và dừng, không đổi sysctl/AppArmor/seccomp host để ép chạy. Biến thể rootless cần user namespace mapping cùng quyền/chính sách phù hợp; không đơn giản bỏ <code>sudo</code> rồi mặc định mọi mount/PID namespace vẫn tạo được. Lab không ghi file dữ liệu host, không đổi hostname/network/firewall và không xây rootfs.</p>
+<h2>8. Rootfs, overlay và dữ liệu tồn tại sau container nằm ở đâu?</h2>
+<p><strong>Overlay filesystem — filesystem chồng lớp</strong> có thể ghép <strong>lower layer — lớp nền</strong> và <strong>upper layer — lớp ghi</strong> thành <strong>merged view — góc nhìn hợp nhất</strong>. File không đổi có thể lấy từ nền; lần sửa đầu có thể <strong>copy-up — đưa dữ liệu/metadata cần thiết lên lớp ghi</strong> trước khi sửa theo cơ chế. <strong>Whiteout — dấu che tên ở lớp dưới</strong> có thể biểu diễn việc xóa trong góc nhìn hợp nhất mà không sửa lớp nền. Chi tiết copy-up/metadata và biểu diễn whiteout phụ thuộc filesystem/tùy chọn. Xem <a href="https://docs.kernel.org/filesystems/overlayfs.html">OverlayFS của kernel</a>.</p>
+<pre><code class="language-text">lower: image có config.txt, app
+upper: thay đổi riêng của container
+             |
+             v
+merged: ứng dụng nhìn cây hợp nhất
+
+Dữ liệu volume/bind mount: vị trí được quản lý riêng, không tự thuộc image layer
+</code></pre>
+<p>Đọc từ các lớp xuống merged: đây là cách tạo góc nhìn file, không tự tạo quyền/cgroup. <strong>Volume — vùng dữ liệu được quản lý để gắn cho container</strong> giúp tách vòng đời dữ liệu khỏi writable layer — lớp ghi riêng. <strong>Bind mount</strong> dùng cây đã có ở host; vị trí, owner/quyền và backup thuộc thiết kế cụ thể. Không mặc định volume có backup chỉ vì nó sống lâu hơn container.</p>
+<p>Image layer không thay thế nơi giữ database/file cần tồn tại. Xóa container có thể mất writable layer; cập nhật image có thể tạo instance mới chưa có dữ liệu cũ. Trước backup, xác định dữ liệu thực nằm ở layer/volume/bind mount nào, có nhất quán ứng dụng hay không và phục hồi vào đâu. Không suy ổ host còn nguyên nghĩa container mới tự thấy dữ liệu. Xem <a href="https://docs.docker.com/engine/storage/drivers/">Docker storage drivers</a>.</p>
+<p>Bài chỉ đọc cơ chế; không mount OverlayFS, thay storage driver hoặc xóa container/dữ liệu thật trên host. Distro/rootfs đổi không tự thay kernel đang chạy của host Linux liên quan.</p>
+<h2>9. Lỗi thường gặp và tự kiểm tra</h2>
+<table>
+<thead>
+<tr>
+<th>Suy luận dễ sai</th>
+<th>Điều cần kiểm chứng</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PID 1 bên trong nghĩa toàn máy chỉ có một process</td>
+<td>Góc nhìn PID namespace, list và PID ngoài</td>
+</tr>
+<tr>
+<td>Namespace mới tự có quota</td>
+<td>Cgroup/controller và giá trị limit thật</td>
+</tr>
+<tr>
+<td>Cgroup mới tự có filesystem riêng</td>
+<td>Mount namespace/rootfs/runtime, không gộp với nhóm tài nguyên</td>
+</tr>
+<tr>
+<td>CPUQuota 50% là nửa mọi CPU</td>
+<td>Ngân sách tương đương nửa một CPU, tổng trong nhóm</td>
+</tr>
+<tr>
+<td><code>cpu.weight=200</code> luôn dùng gấp đôi CPU</td>
+<td>Chỉ tương đối khi cạnh tranh, còn quota/affinity và nhóm khác</td>
+</tr>
+<tr>
+<td><code>memory.max=max</code> nên không thể OOM</td>
+<td>Tổ tiên/phạm vi và nhu cầu thật vẫn ảnh hưởng</td>
+</tr>
+<tr>
+<td>Rootless đồng nghĩa không sửa được file host nào</td>
+<td>Bind mount, UID mapping và quyền tài nguyên đã cấp</td>
+</tr>
+<tr>
+<td>Đổi image Debian→Alpine đổi kernel</td>
+<td>User space khác, kernel host liên quan vẫn chung</td>
+</tr>
+<tr>
+<td>Ghép path cgroup rỗng rồi đọc root</td>
+<td>Xác nhận đúng group, mount và service còn sống</td>
+</tr>
+</tbody>
+</table>
+<ol>
+<li>Host nhiều CPU nhàn, nhóm quota 50% vẫn throttle. Mâu thuẫn không? <strong>Đối chiếu:</strong> không; ngân sách giới hạn riêng, rảnh toàn máy không bỏ trần.</li>
+<li>Trong container <code>uname -r</code> giống host, <code>/etc/os-release</code> khác. Giải thích? <strong>Đối chiếu:</strong> kernel chung và user space/rootfs riêng.</li>
+<li>Hai mount namespace cùng tham chiếu file dữ liệu gốc. Ghi file có chắc riêng không? <strong>Đối chiếu:</strong> không; namespace tách cây mount, không tự copy dữ liệu.</li>
+<li>Con <code>memory.max=max</code>, cha có giới hạn. Cần xem gì? <strong>Đối chiếu:</strong> giới hạn cha/tổng con, memory events đúng phạm vi và áp lực bộ nhớ.</li>
+<li>PID namespace mới nhưng ps vẫn thấy list ngoài. Một giả thuyết? <strong>Đối chiếu:</strong> <code>/proc</code> chưa mount theo PID namespace mới hoặc chưa chạy đúng con.</li>
+<li>Cài engine rootless có chứng minh seccomp/MAC/quota mọi container đủ chưa? <strong>Đối chiếu:</strong> không; xem cấu hình/thực thi từng lớp.</li>
+<li>Service transient biến mất trước khi đọc cpu.stat. Có thể dùng root cpu.stat thay không? <strong>Đối chiếu:</strong> không; sai phạm vi, chạy lại có chủ đích trên VM nếu cần hoặc ghi hạn chế quan sát.</li>
+<li>Xóa container rồi dữ liệu mất. Cần xác định gì trước lần backup tiếp? <strong>Đối chiếu:</strong> vị trí/vòng đời dữ liệu, layer/volume/bind mount và cách phục hồi, không chỉ tên image.</li>
+</ol>
+<p>Giữ bảng namespace/cgroup/quyền, kết quả đọc host an toàn và sơ đồ cây giới hạn. Chỉ nếu đã làm VM lab, thêm cpu.max/cpu.stat trước–sau, trạng thái dừng unit và list PID trong namespace. Không tuyên bố đã áp quota hoặc tạo namespace nếu chỉ đọc ví dụ hoặc bị từ chối quyền.</p>
+<p><strong>Mô hình ghi nhớ:</strong> namespace quyết định tầm nhìn; cgroup quyết định accounting/điều khiển tài nguyên; credentials/capability/seccomp/MAC quyết định quyền và ràng buộc thao tác; runtime kết hợp chúng với rootfs và vòng đời. Kernel chung là ranh giới quan trọng, còn dữ liệu cần tồn tại phải có nơi/vòng đời riêng. Bài 37 nối mô hình này với VM và các lớp ảo hóa.</p>
+<h2>Nguồn và phạm vi môi trường</h2>
+<p>Nguồn kernel, Linux man-pages, systemd, OCI và Docker được gắn cạnh nội dung. Tra <code>man 7 namespaces</code>, <code>man unshare</code>, <code>man systemd.resource-control</code>, <code>man 2 seccomp</code>, kernel/systemd/util-linux version trên VM. Cgroups v1/v2, quyền delegation, namespace view, storage driver và controller khác theo môi trường; không sửa hệ đang dùng chỉ để có kết quả giống ví dụ.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Quản trị hệ thống và SRE</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../08-backup-recovery/README.html">← 08.08</a> · <a href="../10-virtualization/README.html">08.10 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03.04 · Thread &amp; Concurrency</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>03.04 · Thread &amp; Concurrency</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../03-process-management/README.html">← 03.03</a> · <a href="../05-ipc/README.html">03.05 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B04</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · Luồng, tranh chấp và khóa (bài <a href="../../02-linux-fundamentals/10-process-thread-signal/README.html">12</a>, <a href="../../04-kernel-internals/07-dong-thoi-va-khoa/README.html">35</a>). <strong>Trọng tâm thực hành</strong> · Vòng đời pthread và biến điều kiện.</p>
+<h2>Vì sao phải kiểm tra hàng đợi trong vòng while?</h2>
+<p>Một lần đánh thức chỉ cho luồng cơ hội lấy lại mutex. Trong lúc chờ khóa, luồng khác có thể lấy mất phần tử cuối. Với hai consumer và một phần tử, luồng đến sau phải kiểm tra lại điều kiện dưới khóa rồi chờ tiếp.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Làm chủ lập trình đa luồng trên Linux với POSIX Threads (<code>pthread</code>), các cơ chế đồng bộ hóa (Mutex, Semaphore, Spinlock, Condvar, RWLock, Barrier), lập trình lock-free với Atomic &amp; Memory Ordering, phân biệt Thread Safety với Reentrancy, và phòng tránh các lỗi kinh điển (Deadlock, Livelock, Starvation, Priority Inversion).
+<strong>Liên hệ MCU/FreeRTOS</strong>: Một <strong>Thread</strong> trên Linux tương đồng rất gần với một <strong>FreeRTOS Task</strong> — dùng chung toàn bộ Heap, biến toàn cục, File Descriptor và chỉ có Stack + thanh ghi CPU riêng. Tuy nhiên, khác với MCU đơn nhân (nơi tắt ngắt <code>taskENTER_CRITICAL()</code> đủ để tránh race), Embedded Linux chạy trên <strong>CPU đa nhân (SMP)</strong> có Out-of-Order Execution và Store Buffer → phải hiểu rõ <strong>Futex</strong>, <strong>Atomic</strong> và <strong>Memory Ordering</strong> chứ không thể chỉ dựa vào <code>volatile</code>.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Process vs Thread (Chia sẻ vs Riêng) &amp; Priority Inversion vs Priority Inheritance</h2>
+<p><img src="diagrams/04-thread-sync-priority-inversion.drawio.svg" alt="Process vs Thread (Chia sẻ vs Riêng) &amp; Priority Inversion vs Priority Inheritance" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/04-thread-sync-priority-inversion.drawio.svg"><code>diagrams/04-thread-sync-priority-inversion.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Cột trái (Chia sẻ trong 1 Process)</strong>: Mọi thread dùng chung Heap, biến global, FD Table (nguồn gốc Race Condition cần khóa bảo vệ) nhưng có <strong>Stack, thanh ghi CPU, TLS và <code>errno</code> riêng</strong>.</li>
+<li><strong>Góc trên phải (Priority Inversion)</strong>: Task ưu tiên thấp <code>L</code> giữ Mutex <code>M</code> → Task cao <code>H</code> bị chặn → Task trung bình <code>M</code> chen ngang chiếm CPU của <code>L</code>, khiến <code>H</code> bị treo gián tiếp vô thời hạn.</li>
+<li><strong>Góc dưới phải (Giải pháp Priority Inheritance)</strong>: Khi bật <code>PTHREAD_PRIO_INHERIT</code>, <code>L</code> tạm thời kế thừa độ ưu tiên của <code>H</code> để không bị <code>M</code> chen ngang, hoàn thành nhanh vùng găng rồi nhả khóa cho <code>H</code> chạy ngay.</li>
+</ul>
+<hr />
+<h2>1. Process vs Thread, Pthreads, Lifecycle, Join, Detach, Cancellation &amp; TLS</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Process vs Thread</strong>: Trong Linux Kernel, Thread được gọi là LWP (Lightweight Process), tạo bằng <code>clone()</code> với cờ <code>CLONE_VM | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD</code>.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Tài nguyên</th>
+<th>Dùng chung giữa các Thread trong cùng Process</th>
+<th>Riêng biệt cho từng Thread</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Bộ nhớ</td>
+<td><code>.text</code>, <code>.data</code>, <code>.bss</code>, Heap, <code>mmap</code></td>
+<td><strong>Stack</strong>, thanh ghi CPU (PC, SP), <strong>TLS</strong></td>
+</tr>
+<tr>
+<td>OS Resources</td>
+<td>PID (<code>tgid</code>), bảng File Descriptor, Signal handlers, UID/CWD</td>
+<td><strong>TID</strong> (<code>gettid()</code>), <strong>Signal Mask</strong>, <code>errno</code>, Scheduling policy/priority</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Pthreads (<code>&lt;pthread.h&gt;</code>, link với <code>-pthread</code>)</strong>: Chuẩn POSIX cho đa luồng (trên Linux là thư viện <strong>NPTL</strong> — Native POSIX Thread Library, mô hình ánh xạ 1:1 giữa User Thread và Kernel Task).</li>
+<li><strong>Thread Lifecycle</strong>: Created (<code>pthread_create</code>) → Runnable/Running → Blocked (I/O, mutex, condvar) → Terminated (<code>return</code>, <code>pthread_exit</code>, hoặc bị cancel) → Reaped (<code>pthread_join</code> hoặc tự dọn nếu detached).</li>
+<li><strong>Join vs Detach</strong>:
+<ul>
+<li><strong>Joinable (mặc định)</strong>: Khi thread kết thúc, kernel vẫn giữ stack descriptor và giá trị trả về (giống Zombie process!) cho đến khi luồng khác gọi <strong><code>pthread_join(tid, &amp;retval)</code></strong> để thu hồi. Quên join gây <strong>rò rỉ bộ nhớ &amp; cạn kiệt giới hạn thread</strong>.</li>
+<li><strong>Detached (<code>pthread_detach(tid)</code> hoặc <code>PTHREAD_CREATE_DETACHED</code>)</strong>: Thread tự giải phóng toàn bộ tài nguyên ngay khi thoát; không thể <code>pthread_join()</code> nó được nữa.</li>
+</ul>
+</li>
+<li><strong>Thread Cancellation (<code>pthread_cancel</code>)</strong>: Yêu cầu dừng một luồng khác. Có 2 chế độ:
+<ul>
+<li><strong>Deferred (mặc định)</strong>: Luồng đích chỉ dừng khi chạm tới một <strong>Cancellation Point</strong> (như <code>read</code>, <code>write</code>, <code>sleep</code>, <code>pthread_cond_wait</code>, <code>pthread_testcancel</code>). An toàn hơn vì cho phép gắn <code>pthread_cleanup_push/pop</code> để nhả mutex/free RAM.</li>
+<li><strong>Asynchronous (<code>PTHREAD_CANCEL_ASYNCHRONOUS</code>)</strong>: Dừng ngay lập tức ở bất kỳ lệnh máy nào → <strong>cực kỳ nguy hiểm</strong>, dễ để lại mutex đang bị khóa vĩnh viễn hoặc hỏng cấu trúc heap <code>malloc</code>. Thực tế thường dùng biến cờ atomic (<code>stop_flag</code>) thay cho <code>pthread_cancel</code>.</li>
+</ul>
+</li>
+<li><strong>TLS (Thread-Local Storage)</strong>: Biến toàn cục/static nhưng <em>mỗi luồng có một bản sao vật lý độc lập</em> (như biến <code>errno</code> trong Linux):
+<ul>
+<li><code>__thread</code> (GNU extension, C/C++ — chỉ dùng kiểu POD, cực nhanh, truy cập qua thanh ghi đoạn <code>FS</code>/<code>GS</code> trên x86 hoặc <code>TPIDR_EL0</code> trên ARM64).</li>
+<li><code>_Thread_local</code> (C11) / <code>thread_local</code> (C++11 — hỗ trợ constructor/destructor).</li>
+<li><code>pthread_key_create()</code> / <code>pthread_setspecific()</code> / <code>pthread_getspecific()</code>: Tạo khóa TLS động lúc runtime kèm hàm destructor khi thread thoát.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">#include &lt;pthread.h&gt;
+#include &lt;stdio.h&gt;
+
+static __thread int tls_counter = 0;   /* Mỗi thread có bản sao riêng */
+
+static void *worker(void *arg) {
+    int id = *(int *)arg;
+    tls_counter += id * 10;
+    printf(&quot;Thread %d: tls_counter=%d\n&quot;, id, tls_counter);
+    return (void *)(long)tls_counter;
+}
+
+int main(void) {
+    pthread_t th[2];
+    int ids[2] = {1, 2};
+    for (int i = 0; i &lt; 2; i++)
+        pthread_create(&amp;th[i], NULL, worker, &amp;ids[i]);
+    for (int i = 0; i &lt; 2; i++) {
+        void *ret = NULL;
+        pthread_join(th[i], &amp;ret);
+        printf(&quot;Joined thread %d, ret=%ld\n&quot;, ids[i], (long)ret);
+    }
+    return 0;
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Dùng <code>-pthread</code> (vừa compile vừa link) thay vì chỉ <code>-lpthread</code>, vì <code>-pthread</code> bật thêm các macro như <code>_REENTRANT</code> đảm bảo <code>errno</code> chuyển sang dạng TLS.</li>
+<li>Dùng TLS để lưu buffer tạm cho logger hoặc context kết nối riêng từng worker thread mà không cần khóa mutex.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy truyền con trỏ biến vòng lặp vào <code>pthread_create</code></strong>: Truyền <code>&amp;i</code> trong vòng <code>for (int i = 0; ...)</code> gây Race Condition (khi thread mới đọc <code>*arg</code>, <code>i</code> đã tăng sang giá trị khác). Phải truyền phần tử mảng riêng (<code>&amp;ids[i]</code>), ép kiểu giá trị (<code>(void *)(intptr_t)i</code>), hoặc <code>malloc</code> struct riêng.</li>
+<li><strong>Kích thước Stack mặc định</strong>: Trên glibc là ~8 MB (tốn virtual address space nếu tạo nhiều thread), nhưng trên <strong>musl libc</strong> (Alpine/OpenWrt) chỉ là <strong>128 KB</strong>! Khai báo mảng lớn trên stack trong thread dễ gây crash trên musl → cấu hình tường minh bằng <code>pthread_attr_setstacksize()</code>.</li>
+</ul>
+<hr />
+<h2>2. Race Condition, Critical Section, Mutex, Semaphore &amp; Spinlock</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Race Condition</strong>: Lỗi xảy ra khi kết quả chương trình phụ thuộc vào thứ tự xen kẽ không xác định của các luồng cùng truy cập dữ liệu dùng chung (ít nhất 1 luồng ghi). Ví dụ <code>cnt++</code> gồm 3 bước (Load → Add → Store) không nguyên tử.</li>
+<li><strong>Critical Section</strong>: Đoạn mã truy cập tài nguyên dùng chung, tại một thời điểm chỉ cho phép tối đa 1 luồng thực thi.</li>
+<li><strong>Mutex (<code>pthread_mutex_t</code>)</strong>: Khóa loại trừ lẫn nhau có khái niệm <strong>Ownership</strong> (chỉ luồng nào <code>lock</code> mới được quyền <code>unlock</code>).
+<ul>
+<li>Các loại Mutex (<code>pthread_mutexattr_settype</code>):
+<ul>
+<li><code>PTHREAD_MUTEX_NORMAL</code>: Nhanh nhất; khóa lại cùng mutex bởi chính luồng đang giữ sẽ <strong>deadlock</strong>.</li>
+<li><code>PTHREAD_MUTEX_ERRORCHECK</code>: Trả mã lỗi <code>EDEADLK</code> nếu tự khóa lại, trả <code>EPERM</code> nếu luồng khác mở khóa (cực hữu ích khi debug).</li>
+<li><code>PTHREAD_MUTEX_RECURSIVE</code>: Cho phép cùng 1 luồng khóa nhiều lần (đếm refcount, phải unlock đủ số lần).</li>
+</ul>
+</li>
+<li><strong>Cơ chế Futex (Fast Userspace Mutex)</strong>: Trên Linux, <code>pthread_mutex_lock()</code> không lập tức gọi syscall! Ở trường hợp không tranh chấp (uncontended), nó chỉ thực hiện 1 lệnh <strong>atomic CAS ở User Space</strong> (tốn vài ns). Chỉ khi mutex đang bị luồng khác giữ, nó mới gọi syscall <code>futex(FUTEX_WAIT)</code> để đưa luồng đi ngủ trong Kernel.</li>
+</ul>
+</li>
+<li><strong>Semaphore (<code>sem_t</code> — <code>&lt;semaphore.h&gt;</code>)</strong>: Bộ đếm nguyên tử hỗ trợ <code>sem_wait()</code> (giảm, ngủ nếu = 0) và <code>sem_post()</code> (tăng, đánh thức luồng chờ). <strong>Không có Ownership</strong>: luồng A có thể <code>wait</code>, luồng B (hoặc thậm chí Signal Handler — <code>sem_post</code> là async-signal-safe!) có thể <code>post</code>. Dùng để giới hạn số lượng truy cập (Counting Semaphore) hoặc báo hiệu sự kiện (Signaling).</li>
+<li><strong>Spinlock (<code>pthread_spinlock_t</code>)</strong>: Thay vì đi ngủ khi khóa bận, luồng lặp liên tục (<strong>busy-wait</strong>) đốt 100% CPU kiểm tra biến khóa.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Tiêu chí</th>
+<th>Mutex (Futex)</th>
+<th>Semaphore</th>
+<th>Spinlock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Ownership</td>
+<td>Có (luồng lock phải unlock)</td>
+<td>Không</td>
+<td>Có (quy ước)</td>
+</tr>
+<tr>
+<td>Khi bị chặn</td>
+<td>Ngủ (nhường CPU, tốn context switch)</td>
+<td>Ngủ</td>
+<td>Đốt 100% CPU (không context switch)</td>
+</tr>
+<tr>
+<td>Priority Inheritance</td>
+<td><strong>Hỗ trợ</strong> (<code>PTHREAD_PRIO_INHERIT</code>)</td>
+<td>Không</td>
+<td>Không</td>
+</tr>
+<tr>
+<td>Dùng ở User Space?</td>
+<td><strong>Mặc định ưu tiên số 1</strong></td>
+<td>Cho signaling / resource pool</td>
+<td><strong>Rất hạn chế</strong> (dễ tệ nếu luồng giữ lock bị preempt!)</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
+int shared_total = 0;
+
+void add_value(int v) {
+    pthread_mutex_lock(&amp;mtx);
+    shared_total += v;           /* Critical Section càng ngắn càng tốt */
+    pthread_mutex_unlock(&amp;mtx);
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Dùng <strong>Mutex</strong> để bảo vệ cấu trúc dữ liệu (linked list, ring buffer, trạng thái driver).</li>
+<li>Dùng <strong>Spinlock</strong> trong <strong>Linux Kernel</strong> (khi ở Interrupt Context không được phép sleep, hoặc giữ khóa vài chục ns kèm tắt preemption). Ở User Space, hiếm khi dùng Spinlock trừ các hệ thống Real-Time có <strong>CPU Isolation</strong> (pin 1 thread/1 core) vì nếu luồng đang giữ spinlock bị OS Scheduler đánh văng ra khỏi CPU, luồng chờ sẽ đốt trắng cả timeslice vô ích!</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Dùng Binary Semaphore thay Mutex</strong>: Sai lầm hay gặp từ người chuyển từ FreeRTOS. Binary Semaphore không hỗ trợ <strong>Priority Inheritance</strong> và không kiểm tra ownership (luồng khác có thể vô tình <code>sem_post</code> phá vỡ mutual exclusion). Bảo vệ dữ liệu hãy dùng <strong>Mutex</strong>.</li>
+</ul>
+<hr />
+<h2>3. Condition Variable, Read-Write Lock &amp; Barrier</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Condition Variable (<code>pthread_cond_t</code>)</strong>: Cho phép một luồng <strong>ngủ chờ</strong> một điều kiện logic trên dữ liệu dùng chung thay vì polling tốn CPU. Luôn đi cặp với một <code>pthread_mutex_t</code>:
+<ul>
+<li><code>pthread_cond_wait(&amp;cond, &amp;mtx)</code> thực hiện <strong>nguyên tử</strong> 2 việc: nhả <code>mtx</code> và đưa luồng vào hàng đợi ngủ. Khi được đánh thức bởi <code>pthread_cond_signal()</code> (1 luồng) hoặc <code>pthread_cond_broadcast()</code> (tất cả), nó tự khóa lại <code>mtx</code> trước khi trả về.</li>
+<li><strong>Spurious Wakeup (Đánh thức giả)</strong>: Trên Linux/POSIX, <code>pthread_cond_wait()</code> có thể tự thức dậy dù không ai gọi <code>signal</code> (hoặc luồng khác đã lấy mất dữ liệu trước khi luồng này kịp khóa lại <code>mtx</code>). <strong>QUY TẮC BẮT BUỘC</strong>: Luôn kiểm tra điều kiện bằng vòng <strong><code>while (!condition)</code></strong>, tuyệt đối không dùng <code>if (!condition)</code>.</li>
+</ul>
+</li>
+<li><strong>Read-Write Lock (<code>pthread_rwlock_t</code>)</strong>: Cho phép <strong>nhiều luồng Đọc (<code>rdlock</code>) đồng thời</strong>, nhưng khi có luồng <strong>Ghi (<code>wrlock</code>)</strong> thì độc quyền hoàn toàn (không có ai đọc hay ghi cùng lúc).</li>
+<li><strong>Barrier (<code>pthread_barrier_t</code>)</strong>: Điểm hẹn đồng bộ — bắt <code>N</code> luồng phải chạy đến cùng điểm <code>pthread_barrier_wait(&amp;bar)</code> rồi mới đồng loạt đi tiếp sang pha (phase) sau.</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<p>Mô hình Producer-Consumer chuẩn với Condition Variable (dùng <code>CLOCK_MONOTONIC</code> khi cần timeout):</p>
+<pre><code class="language-c">pthread_mutex_t q_mtx = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t  q_cv  = PTHREAD_COND_INITIALIZER;
+int item_count = 0;
+
+void producer(void) {
+    pthread_mutex_lock(&amp;q_mtx);
+    item_count++;
+    pthread_cond_signal(&amp;q_cv);     /* Có thể gọi trước hoặc sau unlock */
+    pthread_mutex_unlock(&amp;q_mtx);
+}
+
+void consumer(void) {
+    pthread_mutex_lock(&amp;q_mtx);
+    while (item_count == 0) {       /* BẮT BUỘC dùng while chống spurious wakeup! */
+        pthread_cond_wait(&amp;q_cv, &amp;q_mtx);
+    }
+    item_count--;
+    pthread_mutex_unlock(&amp;q_mtx);
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Condvar</strong>: Hàng đợi sự kiện (event queue), thread pool chờ tác vụ mới.</li>
+<li><strong>RWLock</strong>: Bảng định tuyến mạng (routing table), cache cấu hình thiết bị (99% đọc, 1% cập nhật cấu hình).</li>
+<li><strong>Barrier</strong>: Xử lý ảnh/DSP song song trên đa nhân ARM (mọi luồng hoàn thành bước lọc ảnh 1 trước khi bắt đầu bước 2), hoặc đồng bộ điểm xuất phát khi chạy stress-test/benchmark đa luồng.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy <code>pthread_cond_timedwait()</code> với đồng hồ mặc định</strong>: Mặc định dùng <code>CLOCK_REALTIME</code> — nếu NTP/người dùng chỉnh đồng hồ hệ thống lùi lại 1 năm, timeout sẽ bị treo 1 năm! Luôn cấu hình <code>pthread_condattr_setclock(&amp;attr, CLOCK_MONOTONIC)</code>.</li>
+<li><strong>Writer Starvation trên RWLock</strong>: Nếu luồng đọc đến liên tục, luồng ghi có thể bị bỏ đói mãi mãi (Linux hỗ trợ <code>PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP</code>). Ngoài ra, RWLock có overhead nội bộ lớn hơn Mutex; nếu critical section rất ngắn, Mutex thường nhanh hơn RWLock.</li>
+</ul>
+<hr />
+<h2>4. Atomic Operations, Memory Ordering, Thread Safety &amp; Reentrancy</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Atomic Operations (<code>&lt;stdatomic.h&gt;</code> trong C11 / <code>&lt;atomic&gt;</code> trong C++11)</strong>: Thao tác đọc/ghi/Read-Modify-Write (<code>fetch_add</code>, <code>compare_exchange_strong/weak</code> — CAS) thực hiện trọn vẹn ở mức phần cứng (vd lệnh <code>LDXR/STXR</code> hoặc LSE <code>LDADD</code> trên ARM64, <code>LOCK XADD</code> trên x86) mà không thể bị xé đôi bởi CPU khác.</li>
+<li><strong>Memory Ordering</strong>: Compiler và CPU hiện đại (đặc biệt <strong>ARM / RISC-V</strong> có <em>weak memory model</em>) tự do <strong>sắp xếp lại thứ tự lệnh đọc/ghi (reordering)</strong> để tăng tốc pipeline/cache. Memory Ordering tạo rào chắn (<strong>Memory Barrier / <code>dmb ish</code></strong> trên ARM) ép thứ tự nhìn thấy của bộ nhớ giữa các nhân CPU:
+<ul>
+<li><strong><code>memory_order_relaxed</code></strong>: Chỉ đảm bảo tính nguyên tử của riêng biến đó, <em>không</em> ràng buộc thứ tự với các biến khác (dùng cho biến đếm thống kê <code>pkt_rx_count</code>).</li>
+<li><strong><code>memory_order_release</code> (ghi) &amp; <code>memory_order_acquire</code> (đọc)</strong>: Tạo quan hệ <strong>Synchronizes-With / Happens-Before</strong>. Mọi thao tác ghi <em>trước</em> <code>store(release)</code> ở Thread A được đảm bảo nhìn thấy hoàn toàn bởi mọi thao tác đọc <em>sau</em> <code>load(acquire)</code> ở Thread B (dùng cho Lock-free SPSC Ring Buffer, publish con trỏ dữ liệu).</li>
+<li><strong><code>memory_order_seq_cst</code></strong> (mặc định): Nhất quán tuần tự toàn cục — dễ suy luận nhất nhưng tốn barrier nặng nhất trên ARM.</li>
+</ul>
+</li>
+<li><strong>Phân biệt rõ Thread Safety vs Reentrancy</strong> (câu hỏi phỏng vấn Senior kinh điển!):</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Khái niệm</th>
+<th>Định nghĩa chuẩn</th>
+<th>Liên hệ</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Thread-Safe</strong></td>
+<td>An toàn khi nhiều <strong>luồng khác nhau</strong> gọi đồng thời (thường bảo vệ dữ liệu dùng chung bằng <strong>Mutex</strong>).</td>
+<td>Một hàm dùng Mutex nội bộ là Thread-Safe nhưng <strong>KHÔNG Reentrant</strong> (nếu Signal ngắt chính luồng đang giữ Mutex rồi gọi lại hàm đó → <strong>Deadlock</strong>!).</td>
+</tr>
+<tr>
+<td><strong>Reentrant</strong></td>
+<td>Có thể bị ngắt giữa chừng (bởi Signal/ISR hoặc đệ quy) và được <strong>gọi lại (re-enter)</strong> trước khi lần gọi trước kết thúc mà vẫn đúng kết quả. Điều kiện: <em>không dùng dữ liệu static/global dùng chung, không gọi hàm non-reentrant (như <code>malloc</code>), không giữ lock tĩnh</em>.</td>
+<td>Mọi hàm thuần Reentrant đều mặc nhiên Thread-Safe (trên các tham số cục bộ), nhưng ngược lại <strong>KHÔNG đúng</strong>!</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa</h3>
+<p>Publish dữ liệu không cần Mutex bằng <strong>Acquire-Release</strong> (an toàn trên cả ARM64 weak memory model):</p>
+<pre><code class="language-c">#include &lt;stdatomic.h&gt;
+
+static int payload = 0;
+static atomic_int ready = 0;
+
+/* Thread Producer (Core 0) */
+void publish(int val) {
+    payload = val;                                      /* 1. Ghi dữ liệu trước */
+    atomic_store_explicit(&amp;ready, 1, memory_order_release); /* Barrier: cấm đẩy (1) xuống sau dòng này */
+}
+
+/* Thread Consumer (Core 1) */
+int consume(void) {
+    while (!atomic_load_explicit(&amp;ready, memory_order_acquire)) { /* Barrier: cấm đẩy (2) lên trước dòng này */
+        /* spin hoặc yield */
+    }
+    return payload;                                     /* 2. Chắc chắn thấy giá trị mới của payload */
+}
+</code></pre>
+<p>Ví dụ hàm C chuẩn không Thread-Safe/Reentrant và phiên bản thay thế an toàn:</p>
+<ul>
+<li><code>strtok()</code> (dùng con trỏ <code>static</code> nội bộ) → dùng <strong><code>strtok_r()</code></strong>.</li>
+<li><code>localtime()</code> / <code>gmtime()</code> → dùng <strong><code>localtime_r()</code></strong> / <strong><code>gmtime_r()</code></strong>.</li>
+<li><code>rand()</code> → dùng <strong><code>rand_r()</code></strong> hoặc <code>/dev/urandom</code> (<code>getrandom()</code>).</li>
+</ul>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Lock-free Single-Producer Single-Consumer (<strong>SPSC</strong>) Ring Buffer truyền frame audio/video/CAN tốc độ cao giữa 2 thread trên Embedded ARM mà không tốn syscall hay lock contention.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy <code>volatile</code> trong C/C++</strong>: <code>volatile</code> trên MCU dùng cho thanh ghi MMIO (ngăn compiler tối ưu xóa lệnh đọc/ghi). Trong đa luồng SMP trên Linux, <strong><code>volatile</code> KHÔNG đảm bảo Atomicity và KHÔNG sinh Memory Barrier phần cứng</strong>! Tuyệt đối dùng <code>stdatomic.h</code> / <code>std::atomic</code>, không dùng <code>volatile</code> để đồng bộ thread.</li>
+</ul>
+<hr />
+<h2>5. Deadlock, Livelock, Starvation, Priority Inversion &amp; Thread Pool</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Deadlock (Khóa chết)</strong>: Tập các luồng chờ lẫn nhau tạo thành chu trình kín, không ai chạy tiếp được. Xảy ra khi thỏa đủ <strong>4 điều kiện Coffman</strong>: (1) Mutual Exclusion, (2) Hold and Wait, (3) No Preemption, (4) Circular Wait.
+<ul>
+<li><em>Cách phá kinh điển nhất</em>: Phá Circular Wait bằng <strong>Lock Ordering</strong> — mọi luồng luôn khóa Mutex theo cùng một thứ tự cố định (luôn lock <code>A</code> trước <code>B</code>), hoặc dùng <code>pthread_mutex_trylock()</code> kèm backoff.</li>
+</ul>
+</li>
+<li><strong>Livelock</strong>: Các luồng không bị block (vẫn chạy tốn CPU) nhưng liên tục đổi trạng thái nhường nhau qua lại mà không ai tiến triển được (giống 2 người tránh nhau ở hành lang). Khắc phục: thêm <strong>random backoff</strong> trước khi thử lại.</li>
+<li><strong>Starvation (Bỏ đói)</strong>: Một luồng hợp lệ không bao giờ nhận được CPU hoặc khóa do các luồng ưu tiên cao hơn hoặc khóa không công bằng (unfair lock) chiếm dụng liên tục.</li>
+<li><strong>Priority Inversion (Đảo ngược độ ưu tiên — kinh điển trên RTOS &amp; RT Linux)</strong>:
+<ul>
+<li>Luồng ưu tiên thấp <strong>L</strong> đang giữ Mutex <code>M</code>.</li>
+<li>Luồng ưu tiên cao <strong>H</strong> cần Mutex <code>M</code> nên phải ngủ chờ <strong>L</strong>.</li>
+<li>Luồng ưu tiên trung bình <strong>M_mid</strong> (không liên quan tới <code>M</code>) xuất hiện và chiếm CPU của <strong>L</strong> → <strong>L</strong> không thể chạy xong để nhả khóa → <strong>H</strong> bị trì hoãn vô hạn bởi <strong>M_mid</strong>! (Nguyên nhân sự cố tàu Mars Pathfinder năm 1997).</li>
+<li><strong>Giải pháp trên Linux</strong>: Dùng <strong>Priority Inheritance (PI) Mutex</strong> (<code>PTHREAD_PRIO_INHERIT</code>). Khi <strong>H</strong> chờ khóa do <strong>L</strong> giữ, Kernel tạm thời nâng độ ưu tiên của <strong>L</strong> lên bằng <strong>H</strong> để <strong>L</strong> vượt mặt <strong>M_mid</strong>, chạy nhanh ra khỏi critical section rồi nhả khóa cho <strong>H</strong>.</li>
+</ul>
+</li>
+<li><strong>Thread Pool</strong>: Khởi tạo sẵn một số lượng cố định <code>N</code> worker thread (thường bằng số nhân CPU với tác vụ CPU-bound) lấy công việc từ một Task Queue chung (Mutex + Condvar). Tránh chi phí tạo/hủy thread liên tục khi request đến dồn dập và kiểm soát trần tiêu thụ RAM/CPU trên board nhúng.</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<p>Cấu hình <strong>Priority Inheritance Mutex</strong> trên Embedded Linux Real-Time:</p>
+<pre><code class="language-c">#include &lt;pthread.h&gt;
+
+void init_pi_mutex(pthread_mutex_t *mtx) {
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&amp;attr);
+    pthread_mutexattr_setprotocol(&amp;attr, PTHREAD_PRIO_INHERIT); /* Chống Priority Inversion */
+    pthread_mutex_init(mtx, &amp;attr);
+    pthread_mutexattr_destroy(&amp;attr);
+}
+</code></pre>
+<p>Kiến trúc <strong>Thread Pool</strong> tối giản:</p>
+<pre><code>[Client / epoll] ──push(task)──► [ Task Queue (Mutex + Condvar) ]
+                                    ├──► Worker Thread 1 (CPU 0)
+                                    ├──► Worker Thread 2 (CPU 1)
+                                    └──► Worker Thread N (CPU N-1)
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Gateway IoT / Edge AI Camera: <code>epoll</code> thread nhận gói tin hoặc frame từ V4L2, đẩy job vào Thread Pool (4 worker tương ứng 4 nhân Cortex-A53) để giải mã/xử lý song song mà không tạo hàng nghìn thread làm sập RAM.</li>
+<li>Robot / Automotive Linux (<code>SCHED_FIFO</code> + <code>PREEMPT_RT</code>): Mọi mutex chia sẻ giữa luồng điều khiển thời gian thực và luồng telemetry ưu tiên thấp bắt buộc bật <code>PTHREAD_PRIO_INHERIT</code>.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>False Sharing (Chia sẻ giả trên Cache Line)</strong>: Hai biến độc lập <code>counter_th0</code> và <code>counter_th1</code> khai báo cạnh nhau nằm trên cùng 1 <strong>Cache Line 64 byte</strong>. Dù 2 luồng không chạm vào biến của nhau, giao thức cache coherency (MESI) vẫn liên tục đẩy cache line qua lại giữa 2 nhân CPU làm giảm tốc độ 5–10 lần! Khắc phục: căn chỉnh <code>alignas(64)</code> (<code>__attribute__((aligned(64)))</code>).</li>
+<li><strong>Tự hủy Thread Pool không sạch</strong>: Khi shutdown, cần đặt <code>stop = true</code> dưới mutex, gọi <code>pthread_cond_broadcast()</code> (không phải <code>signal</code>!), rồi <code>pthread_join()</code> tất cả worker trước khi hủy mutex/queue.</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ul>
+<li><strong>Công cụ phát hiện lỗi Concurrency ngay trên Host trước khi đưa lên Board</strong>:
+<ul>
+<li>Biên dịch với <strong>ThreadSanitizer (<code>-fsanitize=thread -g</code>)</strong>: Phát hiện Data Race và Deadlock tiềm ẩn ngay lúc chạy test với độ chính xác cực cao (nhanh hơn nhiều so với Valgrind Helgrind).</li>
+<li>Dùng <code>gdb</code> gắn vào tiến trình bị treo Deadlock: chạy <code>thread apply all bt</code> để thấy ngay luồng nào đang chờ ở <code>__lll_lock_wait</code> (futex) và soi trường <code>mtx.__data.__owner</code> để chỉ mặt đặt tên đúng TID đang ôm khóa không chịu nhả!</li>
+</ul>
+</li>
+<li><strong>Giảm Lock Contention theo tư duy thiết kế</strong>: Trước khi tối ưu loại khóa (Mutex vs Spinlock vs Lock-free), hãy giảm <em>nhu cầu khóa</em>:
+<ol>
+<li>Thu nhỏ tối đa Critical Section (tuyệt đối không thực hiện I/O mạng/đĩa hay <code>sleep</code> khi đang giữ Mutex).</li>
+<li>Dùng <strong>Lock Striping / Sharding</strong> (chia 1 hash table lớn thành 16 bucket với 16 mutex độc lập) hoặc mô hình <strong>Actor / Message Passing</strong> (mỗi thread sở hữu dữ liệu riêng, giao tiếp qua queue).</li>
+</ol>
+</li>
+<li><strong>Tránh <code>pthread_cond_signal</code> trong khi giữ Mutex (Hurry up and wait)</strong>: Trên thực tế Linux Futex có tối ưu <strong>wait morphing</strong> (chuyển luồng từ hàng đợi condvar sang hàng đợi mutex mà không đánh thức sớm), nhưng gọi <code>pthread_cond_signal()</code> sau khi <code>unlock</code> đôi khi vẫn gọn và an toàn (miễn không có nguy cơ đối tượng <code>cond</code> bị hủy ngay sau unlock).</li>
+</ul>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li>Giải thích cách hoạt động của <strong>Futex</strong> bên dưới <code>pthread_mutex_lock()</code>. Tại sao Mutex trên Linux lại nhanh trong trường hợp không tranh chấp (uncontended)?</li>
+<li>Tại sao với <code>pthread_cond_wait()</code> bắt buộc phải kiểm tra điều kiện bằng vòng <code>while (!ready)</code> thay vì <code>if (!ready)</code>, và tại sao cần đặt <code>CLOCK_MONOTONIC</code> cho <code>pthread_cond_timedwait()</code>?</li>
+<li>Lấy một ví dụ cụ thể về một hàm <strong>Thread-Safe nhưng KHÔNG Reentrant</strong>. Tại sao dùng <code>volatile</code> không thể thay thế <code>stdatomic.h</code> trên CPU ARM đa nhân?</li>
+<li>Mô tả kịch bản xảy ra <strong>Priority Inversion</strong> với 3 luồng (H, M, L) và giải thích cách <code>PTHREAD_PRIO_INHERIT</code> hóa giải vấn đề này trong Linux Kernel.</li>
+<li>Hai luồng chạy trên 2 nhân CPU tăng hai biến đếm hoàn toàn độc lập <code>a[0]++</code> và <code>a[1]++</code> nhưng hiệu năng tụt thảm hại so với chạy đơn luồng. Hiện tượng gì đang xảy ra ở mức phần cứng và cách khắc phục trong C/C++?</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../03-process-management/README.html">← 03.03</a> · <a href="../05-ipc/README.html">03.05 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

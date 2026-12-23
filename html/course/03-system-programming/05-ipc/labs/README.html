@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lab · Khi nào pipe báo EOF?</title><link rel="stylesheet" href="../../../../assets/course.css">
+</head><body><nav><a href="../../../../index.html">Trang chính</a> <a href="../../../ROADMAP.html">59 bài học</a> <a href="../../../GLOSSARY.html">Thuật ngữ</a> <a href="../../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>Lab · Khi nào pipe báo EOF?</h1>
+<p><a href="../README.html">Quay lại bài IPC</a> · <a href="../examples/pipe.c">Mã nguồn pipe.c</a> · <a href="../exercises.html">Bài tập</a></p>
+<p>Cần Linux với trình biên dịch C, không cần sudo. Chạy từ thư mục chứa README của bài IPC. Nếu học qua HTML, tải pipe.c và thay examples/pipe.c bằng đường dẫn đã tải.</p>
+<pre><code class="language-sh">cc -std=c11 -Wall -Wextra -Werror examples/pipe.c -o pipe-lab
+timeout 5s ./pipe-lab
+echo &quot;$?&quot;
+</code></pre>
+<p>Dự đoán lần đọc thứ hai trước khi xem kết quả.</p>
+<pre><code class="language-text">Data: A
+EOF: 0, exit: 0
+0
+</code></pre>
+<ol>
+<li>Sau fork, cha và con đều có bản sao hai đầu pipe. Cha đóng đầu ghi. Con đóng đầu đọc.</li>
+<li>Con gửi một byte A rồi đóng đầu ghi. Nếu con kết thúc trước khi cha đọc, byte vẫn còn trong bộ đệm.</li>
+<li>Cha đọc byte A. Lần đọc tiếp theo trả 0 sau khi mọi đầu ghi đóng và bộ đệm rỗng. Nếu con chưa đóng, lần đọc này phải chờ.</li>
+<li>waitpid thu trạng thái của con. Số 0 ở dòng cuối là mã thoát của lệnh timeout khi chương trình hoàn tất bình thường.</li>
+</ol>
+<p>Nếu thấy mã 124, kiểm tra xem tiến trình nào còn giữ đầu ghi. Xóa tệp thực thi pipe-lab sau khi thử xong.</p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

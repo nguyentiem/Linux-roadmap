@@ -53,7 +53,15 @@ button:focus-visible,a:focus-visible{outline:3px solid #e8a94f;outline-offset:3p
 .small{font-size:13px;color:var(--muted)}
 @media(max-width:900px){.layout{display:block;padding:14px}.toc{position:relative;top:auto;max-height:220px;margin-bottom:16px}main{padding:26px 20px}.boxes{flex-direction:column}.arrow{transform:rotate(90deg)}}
 @media print{body{background:#fff;color:#111}.toc,.tools,.controls{display:none}main{max-width:none;padding:0;border:0;box-shadow:none}p,li,strong,h1,h2,h3{color:#111!important}pre{white-space:pre-wrap;background:#eee;color:#111}table{display:table}th,td{border-color:#999;color:#111}.visual{break-inside:avoid;background:#f8f8f8;color:#111}.node{background:#eee;color:#111}}
-</style><link rel="stylesheet" href="assets/lesson-theme.css"></head><body class="lesson-page" data-lesson="03"><header><p>LINUX SYSTEM & EMBEDDED LINUX • TÀI LIỆU TỰ HỌC OFFLINE</p><h1>Bài 03 — Kiến trúc Linux và vai trò các thành phần</h1><p>Bản độc lập gồm toàn văn tài liệu gốc, phần mở rộng chuyên sâu, code, bảng, sơ đồ và tương tác JavaScript. Không cần kết nối Internet.</p></header><div class="layout"><aside class="toc"><strong>Mục lục</strong><nav id="toc-links"></nav></aside><main><section class="section"><h1>Phần 1 — Toàn văn bài học gốc</h1><h1>Bài 03 — Kiến trúc Linux và vai trò các thành phần</h1>
+</style><link rel="stylesheet" href="assets/lesson-theme.css"></head><body class="lesson-page" data-lesson="03"><header><p>LINUX SYSTEM & EMBEDDED LINUX • TÀI LIỆU TỰ HỌC OFFLINE</p><h1>Bài 03 — Kiến trúc Linux và vai trò các thành phần</h1>
+<details class="linux-example" style="margin:16px auto;padding:16px;max-width:960px;background:#f1f5f9;color:#17253b;border-radius:12px;font:16px/1.6 system-ui;text-align:left">
+<summary style="cursor:pointer;font-weight:700">Ví dụ · Ai thực sự mở tệp khi chạy cat?</summary>
+<img src="assets/diagrams/03.drawio.svg" alt="cat yêu cầu mở → Nhân tra đường dẫn → Trả về số mô tả" style="width:100%;height:auto">
+<p><strong>Cơ chế.</strong> Shell khởi chạy cat. Khi cat yêu cầu mở tệp, nhân tra từng thành phần của đường dẫn và kiểm tra quyền. Số mô tả là tay cầm để đọc tiếp.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Chạy <code>strace -e openat cat /etc/hostname</code>. Tìm dòng chứa đúng tên tệp, bỏ qua các thư viện. Số nguyên không âm sau dấu bằng cho biết mở thành công.</p>
+
+<a href="assets/diagrams/03.drawio.svg" download>Tải SVG cho draw.io</a> · <a href="Bai_16_System_Call_Vong_Doi_Chuong_Trinh.html">Liên hệ bài 16</a>
+</details><p>Bản độc lập gồm toàn văn tài liệu gốc, phần mở rộng chuyên sâu, code, bảng, sơ đồ và tương tác JavaScript. Không cần kết nối Internet.</p></header><div class="layout"><aside class="toc"><strong>Mục lục</strong><nav id="toc-links"></nav></aside><main><section class="section"><h1>Phần 1 — Toàn văn bài học gốc</h1><h1>Bài 03 — Kiến trúc Linux và vai trò các thành phần</h1>
 <p><a href="../README.md">Mục lục</a> · <a href="02-linux-va-distro.md">← Bài 02</a> · <a href="04-linux-va-rtos.md">Bài 04 →</a></p>
 <h2>Mục tiêu và liên hệ</h2>
 <p>Dựa trên bài 01–02, vẽ được đường đi ứng dụng → kernel → phần cứng và xác định subsystem có thể gây lỗi. Không cần hiểu source kernel ở giai đoạn này.</p>

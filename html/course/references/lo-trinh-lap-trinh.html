@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Giáo trình Embedded Linux &amp; System Programming (Basic Core)</title><link rel="stylesheet" href="../../assets/course.css">
+</head><body><nav><a href="../../index.html">Trang chính</a> <a href="../ROADMAP.html">59 bài học</a> <a href="../GLOSSARY.html">Thuật ngữ</a> <a href="../DOI-CHIEU.html">Mã cũ</a> <a href="../../interactive.html">Bản tương tác cũ</a></nav><main><h1>Giáo trình Embedded Linux &amp; System Programming (Basic Core)</h1>
+<p><a href="../DOI-CHIEU.html">Đối chiếu hai lộ trình và cách sửa sơ đồ draw.io</a></p>
+<p>Bộ bài học chi tiết biên soạn trực tiếp từ lộ trình <a href="../Basic_core/embedded_linux_roadmap.html">embedded_linux_roadmap.md</a>, dành cho kỹ sư đã có nền tảng C/C++, MCU và FreeRTOS.</p>
+<p>Mỗi bài học được thiết kế súc tích, giàu mật độ thông tin và bao quát trọn vẹn từ khóa trong roadmap với cấu trúc thống nhất:</p>
+<ul>
+<li><strong>Định nghĩa &amp; Cơ chế</strong> (bản chất, sơ đồ, bảng đối chiếu).</li>
+<li><strong>Ví dụ minh họa</strong> (C/C++, lệnh Linux, Makefile, Device Tree, Kernel Module sát thực tế).</li>
+<li><strong>Ngữ cảnh dùng trong thực tế</strong> (dùng ở đâu trong sản phẩm Embedded / System / Networking).</li>
+<li><strong>Lưu ý &amp; Bẫy thường gặp</strong> (những lỗi hay gặp khi làm dự án và phỏng vấn).</li>
+<li><strong>Kinh nghiệm nâng cao &amp; Đào sâu</strong> (góc nhìn Senior, nội tại kernel/phần cứng, trade-offs, tuning &amp; debug).</li>
+<li><strong>Tự kiểm tra nhanh</strong> (câu hỏi chốt trước khi tick <code>[x]</code> trong roadmap).</li>
+<li><strong>Sơ đồ trực quan (<code>.drawio.svg</code>)</strong> trong thư mục <code>diagrams/</code> của từng bài — vừa hiển thị sắc nét ngay trong Markdown/trình duyệt, vừa mở chỉnh sửa trực tiếp từng khối và mũi tên trên <a href="https://app.diagrams.net/">draw.io</a> hoặc extension <em>Draw.io Integration</em> (VS Code).</li>
+</ul>
+<blockquote>
+<p>Xem <a href="../02-linux-fundamentals/02-linux-fundamentals/README.html#phan-cung">cấu hình phần cứng tham khảo</a>. Dung lượng RAM và flash phụ thuộc ảnh hệ thống, bộ ứng dụng và tải thực tế.</p>
+</blockquote>
+<hr />
+<h2>Thứ tự học đề xuất</h2>
+<ol>
+<li><strong>Nền tảng</strong>: Bài <a href="../02-linux-fundamentals/02-linux-fundamentals/README.html">01</a> → <a href="../03-system-programming/01-compilation-execution/README.html">02</a></li>
+<li><strong>Chương trình đang chạy</strong>: Bài <a href="../03-system-programming/03-process-management/README.html">03</a> → <a href="../03-system-programming/04-thread-concurrency/README.html">04</a> → <a href="../03-system-programming/06-memory-management/README.html">06</a></li>
+<li><strong>Trao đổi dữ liệu</strong>: Bài <a href="../03-system-programming/07-filesystem-file-io/README.html">07</a> → <a href="../03-system-programming/05-ipc/README.html">05</a> → <a href="../03-system-programming/08-signal-timer/README.html">08</a></li>
+<li><strong>Xử lý sự kiện</strong>: Bài <a href="../03-system-programming/09-io-multiplexing-event-driven/README.html">10</a> → <a href="../07-linux-networking/02-linux-networking/README.html">11</a> → <a href="../04-kernel-internals/06-cpu-scheduling-realtime/README.html">09</a></li>
+<li><strong>Làm việc với phần cứng</strong>: Bài <a href="../04-kernel-internals/01-linux-kernel-architecture/README.html">12</a> → <a href="../06-embedded-linux/02-linux-device-driver/README.html">13</a> → <a href="../06-embedded-linux/03-embedded-linux/README.html">14</a></li>
+<li><strong>Xuyên suốt mọi giai đoạn</strong>: Bài <a href="../05-debugging-performance/02-debugging-performance/README.html">15 (Debugging &amp; Performance)</a> và <a href="../08-system-administration/04-linux-security-isolation/README.html">16 (Security &amp; Isolation)</a></li>
+</ol>
+<blockquote>
+<p><strong>Chọn nhánh theo công việc:</strong></p>
+<ul>
+<li><strong>Linux Networking</strong>: <code>01 → 02 → 03 → 07 → 11 → 10 → 08 → 15</code> → <a href="../07-linux-networking/04-track-a-linux-networking/README.html">Bài 17 · Nhánh A</a></li>
+<li><strong>Embedded Linux BSP</strong>: <code>02 → 14 → 12 → 13 → 15</code> → <a href="../06-embedded-linux/04-track-b-embedded-linux-bsp/README.html">Bài 18 · Nhánh B</a></li>
+<li><strong>Cầu nối MCU/FreeRTOS &amp; Dự án tổng hợp</strong>: <a href="../09-projects/01-capstone-freertos-bridge/README.html">Bài 19 · Đối chiếu FreeRTOS, 5 câu hỏi cốt lõi &amp; Dự án kết hợp</a></li>
+</ul>
+</blockquote>
+<hr />
+<h2>Danh sách đầy đủ 19 bài học</h2>
+<h3>Phần I · 16 chuyên đề nền tảng cốt lõi</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Chủ đề</th>
+<th>Trọng tâm chính</th>
+<th>Bài học</th>
+<th>Sơ đồ (draw.io SVG)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>01</td>
+<td><strong>Linux Fundamentals</strong></td>
+<td>Yêu cầu phần cứng chạy Linux (CPU/MMU/RAM/Flash/Timer/GIC/Boot ROM), Kiến trúc User/Kernel, Syscall, Shell/Bash, FHS, Permissions, Pipe/Redirect, Package</td>
+<td><a href="../02-linux-fundamentals/02-linux-fundamentals/README.html">01-linux-fundamentals.md</a></td>
+<td><a href="../02-linux-fundamentals/02-linux-fundamentals/diagrams/01-linux-architecture-hw.drawio.svg">Sơ đồ 01</a></td>
+</tr>
+<tr>
+<td>02</td>
+<td><strong>Compilation &amp; Execution</strong></td>
+<td>GCC/G++, Makefile/CMake, Cross-Compile, ABI, Static/Shared Lib, ELF, Dynamic Loader, <code>readelf</code>/<code>objdump</code></td>
+<td><a href="../03-system-programming/01-compilation-execution/README.html">02-compilation-execution.md</a></td>
+<td><a href="../03-system-programming/01-compilation-execution/diagrams/02-compilation-elf-linking.drawio.svg">Sơ đồ 02</a></td>
+</tr>
+<tr>
+<td>03</td>
+<td><strong>Process Management</strong></td>
+<td><code>task_struct</code>, States, Context Switch, <code>fork</code>/<code>vfork</code>/<code>clone</code>/<code>exec</code>, CoW, Zombie/Orphan, Daemon/Session</td>
+<td><a href="../03-system-programming/03-process-management/README.html">03-process-management.md</a></td>
+<td><a href="../03-system-programming/03-process-management/diagrams/03-process-lifecycle-cow.drawio.svg">Sơ đồ 03</a></td>
+</tr>
+<tr>
+<td>04</td>
+<td><strong>Thread &amp; Concurrency</strong></td>
+<td>Pthreads, TLS, Mutex/Semaphore/Spinlock, Condvar/RWLock/Barrier, Atomic &amp; Memory Ordering, Deadlock/PI</td>
+<td><a href="../03-system-programming/04-thread-concurrency/README.html">04-thread-concurrency.md</a></td>
+<td><a href="../03-system-programming/04-thread-concurrency/diagrams/04-thread-sync-priority-inversion.drawio.svg">Sơ đồ 04</a></td>
+</tr>
+<tr>
+<td>05</td>
+<td><strong>Inter-Process Communication (IPC)</strong></td>
+<td>Pipe/FIFO, Message Queue, Shared Memory, Zero-copy, <code>eventfd</code>, Unix Socket, POSIX vs SysV IPC</td>
+<td><a href="../03-system-programming/05-ipc/README.html">05-ipc.md</a></td>
+<td><a href="../03-system-programming/05-ipc/diagrams/05-ipc-comparison-zerocopy.drawio.svg">Sơ đồ 05</a></td>
+</tr>
+<tr>
+<td>06</td>
+<td><strong>Memory Management</strong></td>
+<td>MMU/Page Table/TLB, Page Fault/CoW/OOM, Layout, <code>malloc</code>/<code>brk</code>/<code>mmap</code>, Alignment/Coherency, Buddy/SLUB</td>
+<td><a href="../03-system-programming/06-memory-management/README.html">06-memory-management.md</a></td>
+<td><a href="../03-system-programming/06-memory-management/diagrams/06-virtual-memory-mmu-layout.drawio.svg">Sơ đồ 06</a></td>
+</tr>
+<tr>
+<td>07</td>
+<td><strong>File System &amp; File I/O</strong></td>
+<td>FD/Open File Description/Inode/Dentry/VFS, Buffered/Non-blocking/Async I/O, Page Cache, <code>fsync</code>, ext4/SquashFS/UBIFS</td>
+<td><a href="../03-system-programming/07-filesystem-file-io/README.html">07-filesystem-file-io.md</a></td>
+<td><a href="../03-system-programming/07-filesystem-file-io/diagrams/07-filesystem-file-io.drawio.svg">Sơ đồ 07</a></td>
+</tr>
+<tr>
+<td>08</td>
+<td><strong>Signal &amp; Timer</strong></td>
+<td><code>sigaction</code>, Signal Mask, RT Signal, Async-Signal Safety, <code>signalfd</code>, POSIX Timer, <code>timerfd</code>, <code>CLOCK_MONOTONIC</code></td>
+<td><a href="../03-system-programming/08-signal-timer/README.html">08-signal-timer.md</a></td>
+<td><a href="../03-system-programming/08-signal-timer/diagrams/08-signal-timer-eventloop.drawio.svg">Sơ đồ 08</a></td>
+</tr>
+<tr>
+<td>09</td>
+<td><strong>CPU Scheduling &amp; Real-time Linux</strong></td>
+<td>CFS/EEVDF, <code>SCHED_FIFO</code>/<code>RR</code>/<code>DEADLINE</code>, Nice/Affinity/SMP, Latency, <code>PREEMPT_RT</code>, Tickless, CPU Isolation</td>
+<td><a href="../04-kernel-internals/06-cpu-scheduling-realtime/README.html">09-cpu-scheduling-realtime.md</a></td>
+<td><a href="../04-kernel-internals/06-cpu-scheduling-realtime/diagrams/09-scheduler-realtime-preempt.drawio.svg">Sơ đồ 09</a></td>
+</tr>
+<tr>
+<td>10</td>
+<td><strong>I/O Multiplexing &amp; Event Driven</strong></td>
+<td><code>select</code>/<code>poll</code>/<code>epoll</code> (LT vs ET), Reactor/Proactor, <code>eventfd</code>/<code>timerfd</code>/<code>signalfd</code>/<code>inotify</code>, <code>io_uring</code></td>
+<td><a href="../03-system-programming/09-io-multiplexing-event-driven/README.html">10-io-multiplexing-event-driven.md</a></td>
+<td><a href="../03-system-programming/09-io-multiplexing-event-driven/diagrams/10-epoll-reactor-iouring.drawio.svg">Sơ đồ 10</a></td>
+</tr>
+<tr>
+<td>11</td>
+<td><strong>Linux Networking</strong></td>
+<td>OSI/TCP-IP, Socket API, Byte Order, TCP State/Keepalive, Multicast/DHCP/DNS/Routing/NAT, HTTP/MQTT/TLS, <code>tcpdump</code></td>
+<td><a href="../07-linux-networking/02-linux-networking/README.html">11-linux-networking.md</a></td>
+<td><a href="../07-linux-networking/02-linux-networking/diagrams/11-tcp-socket-lifecycle-stack.drawio.svg">Sơ đồ 11</a></td>
+</tr>
+<tr>
+<td>12</td>
+<td><strong>Linux Kernel Architecture</strong></td>
+<td>Monolithic Kernel, Syscall Interface, Kernel Thread/Preemption, Interrupt vs Process Context, SoftIRQ/Workqueue, RCU, Oops/Panic</td>
+<td><a href="../04-kernel-internals/01-linux-kernel-architecture/README.html">12-linux-kernel-architecture.md</a></td>
+<td><a href="../04-kernel-internals/01-linux-kernel-architecture/diagrams/12-kernel-interrupt-bottomhalf.drawio.svg">Sơ đồ 12</a></td>
+</tr>
+<tr>
+<td>13</td>
+<td><strong>Linux Device Driver</strong></td>
+<td>LKM, Char/Block/Net, <code>file_operations</code>, <code>copy_to/from_user</code>, Platform Driver, Device Tree, GPIO/I2C/SPI/UART, IRQ/DMA/MMIO, Sysfs/PM</td>
+<td><a href="../06-embedded-linux/02-linux-device-driver/README.html">13-linux-device-driver.md</a></td>
+<td><a href="../06-embedded-linux/02-linux-device-driver/diagrams/13-driver-device-model-dt.drawio.svg">Sơ đồ 13</a></td>
+</tr>
+<tr>
+<td>14</td>
+<td><strong>Embedded Linux</strong></td>
+<td>Boot ROM → SPL → U-Boot → Kernel → DTB → RootFS/Initramfs, BusyBox/systemd, Buildroot/Yocto, MTD/UBI/UBIFS, OTA A/B, Secure Boot, Watchdog</td>
+<td><a href="../06-embedded-linux/03-embedded-linux/README.html">14-embedded-linux.md</a></td>
+<td><a href="../06-embedded-linux/03-embedded-linux/diagrams/14-embedded-boot-sequence-ota.drawio.svg">Sơ đồ 14</a></td>
+</tr>
+<tr>
+<td>15</td>
+<td><strong>Debugging &amp; Performance</strong></td>
+<td>GDB/gdbserver, Core Dump, <code>strace</code>/<code>ltrace</code>, Valgrind/ASan/TSan, <code>perf</code>/<code>ftrace</code>/<code>eBPF</code>, <code>dmesg</code>/<code>vmstat</code>/<code>/proc/PID/maps</code></td>
+<td><a href="../05-debugging-performance/02-debugging-performance/README.html">15-debugging-performance.md</a></td>
+<td><a href="../05-debugging-performance/02-debugging-performance/diagrams/15-debug-perf-methodology.drawio.svg">Sơ đồ 15</a></td>
+</tr>
+<tr>
+<td>16</td>
+<td><strong>Linux Security &amp; Isolation</strong></td>
+<td>UID/GID, Capabilities, ASLR/NX/Canary, SELinux/AppArmor/Seccomp, Namespace, Cgroups v2, <code>chroot</code>, Container/Docker</td>
+<td><a href="../08-system-administration/04-linux-security-isolation/README.html">16-linux-security-isolation.md</a></td>
+<td><a href="../08-system-administration/04-linux-security-isolation/diagrams/16-security-defense-in-depth.drawio.svg">Sơ đồ 16</a></td>
+</tr>
+</tbody>
+</table>
+<h3>Phần II · Chuyên sâu theo nhánh nghề nghiệp &amp; Dự án kết hợp</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Chủ đề</th>
+<th>Trọng tâm chính</th>
+<th>Bài học</th>
+<th>Sơ đồ (draw.io SVG)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>17</td>
+<td><strong>Nhánh A · Linux Networking</strong></td>
+<td>Junior → Mid → Senior: C/C++ FD RAII, Diagnostics 6 bước, Netlink/rtnetlink, Netfilter/nftables/conntrack, State Machine, eBPF/XDP &amp; <code>tc</code></td>
+<td><a href="../07-linux-networking/04-track-a-linux-networking/README.html">17-track-a-linux-networking.md</a></td>
+<td><a href="../07-linux-networking/04-track-a-linux-networking/diagrams/17-networking-packet-flow-fsm.drawio.svg">Sơ đồ 17</a></td>
+</tr>
+<tr>
+<td>18</td>
+<td><strong>Nhánh B · Embedded Linux BSP &amp; Board Bring-up</strong></td>
+<td>Junior → Mid → Senior: Embedded C/MMIO, Kconfig/Kbuild, UART Boot Debug 4 mốc, DT/PHY/MDIO/DSA, 10 mốc First Boot trên board mới, JTAG/DMA/Secure Boot</td>
+<td><a href="../06-embedded-linux/04-track-b-embedded-linux-bsp/README.html">18-track-b-embedded-linux-bsp.md</a></td>
+<td><a href="../06-embedded-linux/04-track-b-embedded-linux-bsp/diagrams/18-bsp-ethernet-bringup-flow.drawio.svg">Sơ đồ 18</a></td>
+</tr>
+<tr>
+<td>19</td>
+<td><strong>FreeRTOS ↔ Linux, 5 Câu hỏi cốt lõi &amp; Dự án kết hợp</strong></td>
+<td>Đối chiếu 15 cặp FreeRTOS–Linux, giải đáp sâu 5 câu hỏi trước khi học driver, thiết kế dự án Board Linux tự phục hồi Ethernet</td>
+<td><a href="../09-projects/01-capstone-freertos-bridge/README.html">19-capstone-freertos-bridge.md</a></td>
+<td><a href="../09-projects/01-capstone-freertos-bridge/diagrams/19-capstone-self-healing-arch.drawio.svg">Sơ đồ 19</a></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>Thư viện 19 Sơ đồ Trực quan (Xem trực tiếp trong Markdown Preview)</h2>
+<blockquote>
+<p>Bấm trực tiếp vào bất kỳ sơ đồ nào bên dưới để mở file <code>.drawio.svg</code> chỉnh sửa trên <strong>draw.io</strong> (hoặc VS Code extension <em>Draw.io Integration</em>).</p>
+</blockquote>
+<h3>01 · Kiến trúc Linux &amp; Yêu cầu phần cứng — <a href="../02-linux-fundamentals/02-linux-fundamentals/README.html">Đọc Bài 01</a></h3>
+<p><img src="../02-linux-fundamentals/02-linux-fundamentals/diagrams/01-linux-architecture-hw.drawio.svg" alt="01 · Kiến trúc Linux &amp; Yêu cầu phần cứng" /></p>
+<h3>02 · Chuỗi biên dịch GCC, ELF &amp; Dynamic Linking — <a href="../03-system-programming/01-compilation-execution/README.html">Đọc Bài 02</a></h3>
+<p><img src="../03-system-programming/01-compilation-execution/diagrams/02-compilation-elf-linking.drawio.svg" alt="02 · Chuỗi biên dịch GCC, ELF &amp; Dynamic Linking" /></p>
+<h3>03 · Vòng đời Tiến trình &amp; Copy-on-Write — <a href="../03-system-programming/03-process-management/README.html">Đọc Bài 03</a></h3>
+<p><img src="../03-system-programming/03-process-management/diagrams/03-process-lifecycle-cow.drawio.svg" alt="03 · Vòng đời Tiến trình &amp; Copy-on-Write" /></p>
+<h3>04 · Process vs Thread &amp; Priority Inheritance — <a href="../03-system-programming/04-thread-concurrency/README.html">Đọc Bài 04</a></h3>
+<p><img src="../03-system-programming/04-thread-concurrency/diagrams/04-thread-sync-priority-inversion.drawio.svg" alt="04 · Process vs Thread &amp; Priority Inheritance" /></p>
+<h3>05 · Bản đồ IPC &amp; Copy vs Zero-Copy — <a href="../03-system-programming/05-ipc/README.html">Đọc Bài 05</a></h3>
+<p><img src="../03-system-programming/05-ipc/diagrams/05-ipc-comparison-zerocopy.drawio.svg" alt="05 · Bản đồ IPC &amp; Copy vs Zero-Copy" /></p>
+<h3>06 · MMU, Page Table, TLB &amp; Memory Layout — <a href="../03-system-programming/06-memory-management/README.html">Đọc Bài 06</a></h3>
+<p><img src="../03-system-programming/06-memory-management/diagrams/06-virtual-memory-mmu-layout.drawio.svg" alt="06 · MMU, Page Table, TLB &amp; Memory Layout" /></p>
+<h3>07 · Kiến trúc VFS 3 tầng &amp; Page Cache — <a href="../03-system-programming/07-filesystem-file-io/README.html">Đọc Bài 07</a></h3>
+<p><img src="../03-system-programming/07-filesystem-file-io/diagrams/07-filesystem-file-io.drawio.svg" alt="07 · Kiến trúc VFS 3 tầng &amp; Page Cache" /></p>
+<h3>08 · Signal &amp; Kiến trúc signalfd/timerfd — <a href="../03-system-programming/08-signal-timer/README.html">Đọc Bài 08</a></h3>
+<p><img src="../03-system-programming/08-signal-timer/diagrams/08-signal-timer-eventloop.drawio.svg" alt="08 · Signal &amp; Kiến trúc signalfd/timerfd" /></p>
+<h3>09 · Linux Scheduler &amp; PREEMPT_RT — <a href="../04-kernel-internals/06-cpu-scheduling-realtime/README.html">Đọc Bài 09</a></h3>
+<p><img src="../04-kernel-internals/06-cpu-scheduling-realtime/diagrams/09-scheduler-realtime-preempt.drawio.svg" alt="09 · Linux Scheduler &amp; PREEMPT_RT" /></p>
+<h3>10 · epoll Reactor vs io_uring Proactor — <a href="../03-system-programming/09-io-multiplexing-event-driven/README.html">Đọc Bài 10</a></h3>
+<p><img src="../03-system-programming/09-io-multiplexing-event-driven/diagrams/10-epoll-reactor-iouring.drawio.svg" alt="10 · epoll Reactor vs io_uring Proactor" /></p>
+<h3>11 · Vòng đời TCP Socket &amp; TCP/IP Stack — <a href="../07-linux-networking/02-linux-networking/README.html">Đọc Bài 11</a></h3>
+<p><img src="../07-linux-networking/02-linux-networking/diagrams/11-tcp-socket-lifecycle-stack.drawio.svg" alt="11 · Vòng đời TCP Socket &amp; TCP/IP Stack" /></p>
+<h3>12 · Top Half, Bottom Half &amp; Interrupt vs Process Context — <a href="../04-kernel-internals/01-linux-kernel-architecture/README.html">Đọc Bài 12</a></h3>
+<p><img src="../04-kernel-internals/01-linux-kernel-architecture/diagrams/12-kernel-interrupt-bottomhalf.drawio.svg" alt="12 · Top Half, Bottom Half &amp; Interrupt vs Process Context" /></p>
+<h3>13 · Device Model, Device Tree &amp; Luồng Syscall xuống Phần cứng — <a href="../06-embedded-linux/02-linux-device-driver/README.html">Đọc Bài 13</a></h3>
+<p><img src="../06-embedded-linux/02-linux-device-driver/diagrams/13-driver-device-model-dt.drawio.svg" alt="13 · Device Model, Device Tree &amp; Luồng Syscall xuống Phần cứng" /></p>
+<h3>14 · Chuỗi Boot Embedded Linux &amp; OTA A/B — <a href="../06-embedded-linux/03-embedded-linux/README.html">Đọc Bài 14</a></h3>
+<p><img src="../06-embedded-linux/03-embedded-linux/diagrams/14-embedded-boot-sequence-ota.drawio.svg" alt="14 · Chuỗi Boot Embedded Linux &amp; OTA A/B" /></p>
+<h3>15 · Bản đồ Công cụ Debug &amp; Profiling — <a href="../05-debugging-performance/02-debugging-performance/README.html">Đọc Bài 15</a></h3>
+<p><img src="../05-debugging-performance/02-debugging-performance/diagrams/15-debug-perf-methodology.drawio.svg" alt="15 · Bản đồ Công cụ Debug &amp; Profiling" /></p>
+<h3>16 · Phòng thủ Đa tầng &amp; Container Isolation — <a href="../08-system-administration/04-linux-security-isolation/README.html">Đọc Bài 16</a></h3>
+<p><img src="../08-system-administration/04-linux-security-isolation/diagrams/16-security-defense-in-depth.drawio.svg" alt="16 · Phòng thủ Đa tầng &amp; Container Isolation" /></p>
+<h3>17 · Nhánh A: Netfilter 5 Hooks &amp; FSM Tự phục hồi — <a href="../07-linux-networking/04-track-a-linux-networking/README.html">Đọc Bài 17</a></h3>
+<p><img src="../07-linux-networking/04-track-a-linux-networking/diagrams/17-networking-packet-flow-fsm.drawio.svg" alt="17 · Nhánh A: Netfilter 5 Hooks &amp; FSM Tự phục hồi" /></p>
+<h3>18 · Nhánh B: Bring-up Ethernet &amp; 10 Mốc First-Boot — <a href="../06-embedded-linux/04-track-b-embedded-linux-bsp/README.html">Đọc Bài 18</a></h3>
+<p><img src="../06-embedded-linux/04-track-b-embedded-linux-bsp/diagrams/18-bsp-ethernet-bringup-flow.drawio.svg" alt="18 · Nhánh B: Bring-up Ethernet &amp; 10 Mốc First-Boot" /></p>
+<h3>19 · Dự án kết hợp: Board Linux Tự phục hồi Ethernet — <a href="../09-projects/01-capstone-freertos-bridge/README.html">Đọc Bài 19</a></h3>
+<p><img src="../09-projects/01-capstone-freertos-bridge/diagrams/19-capstone-self-healing-arch.drawio.svg" alt="19 · Dự án kết hợp: Board Linux Tự phục hồi Ethernet" /></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

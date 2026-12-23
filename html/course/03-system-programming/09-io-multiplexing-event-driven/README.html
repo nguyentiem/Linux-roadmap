@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03.09 · I/O Multiplexing &amp; Event Driven</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>03.09 · I/O Multiplexing &amp; Event Driven</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../08-signal-timer/README.html">← 03.08</a> · <a href="../../ROADMAP.html">Chọn phần tiếp theo</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B10</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · I/O và thời gian chờ (bài <a href="../../02-linux-fundamentals/05-file-va-luong-du-lieu/README.html">08</a>, <a href="../../04-kernel-internals/08-driver-va-io/README.html">23</a>, <a href="../../05-debugging-performance/04-io-network-performance/README.html">33</a>). <strong>Trọng tâm thực hành</strong> · Epoll và xử lý bất đồng bộ.</p>
+<h2>Vì sao epoll báo một lần rồi im dù còn dữ liệu?</h2>
+<p>Với EPOLLET, nếu nhận 100 byte nhưng chỉ đọc 40, 60 byte còn lại có thể không tạo cạnh mới. Dùng socket không chặn và đọc tiếp đến EAGAIN, EOF hoặc lỗi. Thử gửi đúng một đợt để lộ tình huống này.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Nắm vững cơ chế giám sát hàng chục nghìn nguồn I/O trên 1 luồng duy nhất (<code>select</code>/<code>poll</code>/<code>epoll</code>), kiến trúc hướng sự kiện (Reactor/Proactor), cách thống nhất mọi tín hiệu hệ thống vào <code>epoll</code> (<code>eventfd</code>/<code>timerfd</code>/<code>signalfd</code>/<code>inotify</code>) và đột phá hiệu năng của <code>io_uring</code>.
+<strong>Liên hệ FreeRTOS</strong>: Trên MCU/FreeRTOS bạn thường dùng 1 task chặn trên <code>xQueueReceive</code> (hoặc <code>xQueueSelectFromSet</code>) nhận sự kiện từ ISR/timer/UART; trên Linux, <code>epoll</code> + <code>eventfd</code>/<code>timerfd</code>/<code>signalfd</code> chính là cơ chế &quot;QueueSet siêu tốc&quot; ở quy mô hàng trăm nghìn kết nối.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: Kiến trúc epoll (Reactor · LT vs ET) &amp; So sánh với Proactor (io_uring)</h2>
+<p><img src="diagrams/10-epoll-reactor-iouring.drawio.svg" alt="Kiến trúc epoll (Reactor · LT vs ET) &amp; So sánh với Proactor (io_uring)" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/10-epoll-reactor-iouring.drawio.svg"><code>diagrams/10-epoll-reactor-iouring.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Nửa trái (Reactor Pattern với <code>epoll</code>)</strong>: Mọi nguồn sự kiện (Socket, Netlink, <code>timerfd</code>, <code>signalfd</code>, <code>eventfd</code>, <code>inotify</code>) đều đăng ký vào cây Red-Black của <code>epoll</code>. Khi có sự kiện, driver đẩy vào Ready List để <code>epoll_wait()</code> trả về chỉ <code>k</code> FD sẵn sàng trong <code>O(k)</code>. Chọn <strong>Level Triggered</strong> cho an toàn mặc định, hoặc <strong>Edge Triggered</strong> (<code>O_NONBLOCK</code> + loop đọc cạn đến <code>EAGAIN</code>) khi tối ưu tải lớn.</li>
+<li><strong>Nửa phải (Proactor Pattern với <code>io_uring</code>)</strong>: User và Kernel dùng chung 2 Ring Buffer (SQ và CQ) qua <code>mmap</code>. Ứng dụng nộp hàng loạt yêu cầu I/O (kể cả File I/O đĩa) rồi lấy kết quả hoàn tất từ CQ mà gần như không tốn chi phí syscall (đặc biệt ở chế độ <code>SQPOLL</code>).</li>
+</ul>
+<hr />
+<h2>1. <code>select()</code>, <code>poll()</code>, <code>epoll</code> — Level Triggered (LT) vs Edge Triggered (ET)</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Thay vì tạo 1 thread cho mỗi kết nối (tốn RAM stack + chi phí context switch → bài toán <strong>C10K</strong>), <strong>I/O Multiplexing</strong> cho phép 1 thread theo dõi tập hợp nhiều File Descriptor (FD) và chỉ thức dậy khi ít nhất 1 FD sẵn sàng đọc/ghi/lỗi.</p>
+<table>
+<thead>
+<tr>
+<th>Tiêu chí</th>
+<th><code>select()</code></th>
+<th><code>poll()</code></th>
+<th><code>epoll</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Giới hạn FD</td>
+<td><strong><code>FD_SETSIZE = 1024</code></strong> (cố định trong bitmap <code>fd_set</code>)</td>
+<td>Không giới hạn cứng (mảng <code>struct pollfd</code>)</td>
+<td>Không giới hạn cứng (giới hạn bởi <code>ulimit -n</code>)</td>
+</tr>
+<tr>
+<td>Cơ chế truyền tập FD</td>
+<td>Copy toàn bộ bitmap user ↔ kernel <strong>mỗi lần gọi</strong></td>
+<td>Copy toàn bộ mảng <code>pollfd</code> user ↔ kernel <strong>mỗi lần gọi</strong></td>
+<td>Đăng ký 1 lần vào kernel qua <code>epoll_ctl()</code></td>
+</tr>
+<tr>
+<td>Cấu trúc dữ liệu kernel</td>
+<td>Mảng/bitmap duyệt tuần tự</td>
+<td>Mảng duyệt tuần tự</td>
+<td><strong>Red-Black Tree</strong> (quản lý tập FD đăng ký, O(log N)) + <strong>Ready List</strong> (doubly-linked list chứa FD sẵn sàng)</td>
+</tr>
+<tr>
+<td>Độ phức tạp kiểm tra kết quả</td>
+<td><strong>O(max_fd)</strong> mỗi lần thức dậy</td>
+<td><strong>O(N)</strong> duyệt toàn bộ N FD</td>
+<td><strong>O(K)</strong> chỉ duyệt K FD thực sự có sự kiện</td>
+</tr>
+<tr>
+<td>Hiệu năng khi N lớn (10k+ FD, ít FD active)</td>
+<td>Rất kém</td>
+<td>Kém</td>
+<td><strong>O(1)</strong> chờ &amp; trả về, cực nhanh</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>
+<p><strong>3 hàm cốt lõi của <code>epoll</code></strong>:</p>
+<ol>
+<li><code>epoll_create1(EPOLL_CLOEXEC)</code>: Tạo thực thể epoll (trả về <code>epfd</code>).</li>
+<li><code>epoll_ctl(epfd, op, fd, &amp;ev)</code>: Thêm (<code>EPOLL_CTL_ADD</code>), sửa (<code>MOD</code>), xóa (<code>DEL</code>) một FD vào Red-Black Tree của <code>epfd</code>, đồng thời đăng ký callback <code>ep_poll_callback</code> vào wait queue của FD đó. Khi phần cứng/kernel có dữ liệu, callback tự đẩy FD vào <strong>Ready List</strong>.</li>
+<li><code>epoll_wait(epfd, events, maxevents, timeout)</code>: Chỉ kiểm tra Ready List; nếu có thì copy K phần tử ra user space.</li>
+</ol>
+</li>
+<li>
+<p><strong>Level Triggered (LT) vs Edge Triggered (ET)</strong>:</p>
+<ul>
+<li><strong>LT (mặc định)</strong>: Miễn là buffer còn dữ liệu chưa đọc (hoặc còn chỗ trống để ghi), <code>epoll_wait()</code> <strong>vẫn tiếp tục báo</strong> sự kiện ở lần gọi tiếp theo. An toàn, dễ code (giống <code>select</code>/<code>poll</code>).</li>
+<li><strong>ET (<code>EPOLLET</code>)</strong>: Chỉ báo <strong>đúng 1 lần</strong> khi trạng thái chuyển tiếp (ví dụ buffer từ rỗng → có dữ liệu mới đến).
+<ul>
+<li><strong>Quy tắc bắt buộc với ET</strong>: FD <strong>phải</strong> đặt ở chế độ <strong>non-blocking (<code>O_NONBLOCK</code>)</strong> và mỗi lần nhận sự kiện <strong>phải lặp <code>read()</code>/<code>write()</code> đến khi cạn sạch</strong> (hàm trả về <code>-1</code> với <code>errno == EAGAIN</code> hoặc <code>EWOULDBLOCK</code>). Nếu chỉ đọc 1 phần rồi quay lại <code>epoll_wait()</code>, dữ liệu còn thừa sẽ bị kẹt vĩnh viễn cho tới khi có gói mới đến!</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa — Vòng lặp <code>epoll</code> Edge-Triggered chuẩn</h3>
+<pre><code class="language-c">#include &lt;sys/epoll.h&gt;
+#include &lt;fcntl.h&gt;
+#include &lt;errno.h&gt;
+#include &lt;unistd.h&gt;
+#include &lt;stdio.h&gt;
+
+static int set_nonblocking(int fd) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+void epoll_et_loop(int listen_fd) {
+    int epfd = epoll_create1(EPOLL_CLOEXEC);
+    set_nonblocking(listen_fd);
+
+    struct epoll_event ev = { .events = EPOLLIN | EPOLLET, .data.fd = listen_fd };
+    epoll_ctl(epfd, EPOLL_CTL_ADD, listen_fd, &amp;ev);
+
+    struct epoll_event events[64];
+    for (;;) {
+        int n = epoll_wait(epfd, events, 64, -1);
+        if (n &lt; 0) {
+            if (errno == EINTR) continue; // Bị ngắt bởi signal -&gt; gọi lại
+            perror(&quot;epoll_wait&quot;); break;
+        }
+        for (int i = 0; i &lt; n; i++) {
+            int fd = events[i].data.fd;
+            if (events[i].events &amp; (EPOLLERR | EPOLLHUP)) {
+                close(fd); continue;
+            }
+            // Với ET: BẮT BUỘC vòng lặp đọc cạn đến EAGAIN
+            char buf[4096];
+            for (;;) {
+                ssize_t r = read(fd, buf, sizeof(buf));
+                if (r &gt; 0) {
+                    /* xử lý r bytes */
+                } else if (r == 0) {
+                    close(fd); break; // EOF: peer đã đóng kết nối
+                } else {
+                    if (errno == EAGAIN || errno == EWOULDBLOCK) break; // Đã đọc cạn
+                    if (errno == EINTR) continue;
+                    perror(&quot;read&quot;); close(fd); break;
+                }
+            }
+        }
+    }
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Gateway IoT / MQTT Broker / Nginx / Redis: 1 process xử lý hàng chục nghìn socket TCP + UART + Netlink mà dùng &lt; 10 MB RAM.</li>
+<li><code>poll()</code> vẫn rất hữu ích cho daemon nhỏ (&lt; 20 FD) cần tính khả chuyển POSIX cao (chạy cả Linux, BSD, QNX).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Regular file không hoạt động với <code>epoll</code></strong>: <code>epoll_ctl</code> trên file thường (ext4) trả về <code>EPERM</code> vì file trên đĩa luôn được coi là &quot;sẵn sàng&quot; (read/write trên regular file vẫn có thể block chờ disk I/O). Muốn async disk I/O thực sự, phải dùng thread pool hoặc <strong><code>io_uring</code></strong>.</li>
+<li><strong>Bẫy <code>EPOLLOUT</code> ở chế độ LT</strong>: Socket mới mở hầu như lúc nào cũng ghi được. Nếu đăng ký <code>EPOLLOUT</code> liên tục ở LT, <code>epoll_wait</code> sẽ quay vòng 100% CPU (<strong>busy loop</strong>). Chỉ đăng ký <code>EPOLLOUT</code> khi <code>write()</code> gặp <code>EAGAIN</code>, và gỡ bỏ ngay khi đã gửi hết hàng đợi.</li>
+<li><strong>Starvation trong ET</strong>: Nếu 1 socket gửi dữ liệu liên tục không ngừng, vòng lặp &quot;đọc cạn đến <code>EAGAIN</code>&quot; có thể chiếm trọn Event Loop, làm đói các FD khác → nên đặt giới hạn số byte/lượt đọc mỗi tick rồi tự đánh dấu xử lý tiếp.</li>
+</ul>
+<hr />
+<h2>2. Event Loop, Reactor Pattern &amp; Proactor Pattern</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Event Loop</strong>: Vòng lặp trung tâm (thường 1 thread/core) chạy vô hạn: <em>Chờ sự kiện → Phân phối tới handler → Xử lý non-blocking nhanh → Quay lại chờ</em>.</li>
+<li><strong>Reactor Pattern (Synchronous I/O Multiplexing — Readiness-based)</strong>:
+<ul>
+<li>Dùng <code>epoll</code> / <code>kqueue</code> (<code>libevent</code>, <code>libuv</code>, <code>Boost.Asio</code> trên Linux cũ, Nginx).</li>
+<li>Kernel chỉ báo <strong>&quot;FD đã SẴN SÀNG để đọc/ghi&quot;</strong>. Ứng dụng vẫn phải tự gọi syscall <code>read()</code>/<code>write()</code> đồng bộ để copy dữ liệu giữa kernel và user buffer.</li>
+</ul>
+<pre><code>[App] --register(fd)--&gt; [Demultiplexer (epoll)]
+                            │ (fd readable)
+                            ▼
+                        [Dispatcher] --&gt; [Handler: tự gọi read() / write()]
+</code></pre>
+</li>
+<li><strong>Proactor Pattern (Asynchronous I/O — Completion-based)</strong>:
+<ul>
+<li>Dùng <strong><code>io_uring</code></strong> (Linux), Windows IOCP.</li>
+<li>Ứng dụng gửi sẵn yêu cầu <strong>&quot;Hãy đọc N byte vào buffer X&quot;</strong> xuống kernel rồi làm việc khác. Kernel tự thực hiện toàn bộ thao tác I/O + copy vào buffer X, sau đó chỉ báo <strong>&quot;Thao tác đã HOÀN TẤT (completion) với kết quả R bytes&quot;</strong>.</li>
+</ul>
+<pre><code>[App] --submit(READ, fd, buf)--&gt; [Kernel Async Engine (io_uring)]
+                                       │ (DMA / copy xong vào buf)
+                                       ▼
+[App] &lt;--completion(result=R)--- [Completion Queue] --&gt; [Handler xử lý dữ liệu đã nằm sẵn trong buf]
+</code></pre>
+</li>
+</ul>
+<h3>Ví dụ minh họa — Cấu trúc Event Loop theo Reactor với Dispatcher</h3>
+<pre><code class="language-c">typedef void (*io_cb_t)(int fd, uint32_t events, void *ctx);
+
+struct watcher {
+    int fd;
+    io_cb_t cb;
+    void *ctx;
+};
+
+// Đăng ký watcher vào epoll qua ev.data.ptr (thay vì ev.data.fd)
+void reactor_add(int epfd, struct watcher *w, uint32_t mask) {
+    struct epoll_event ev = { .events = mask, .data.ptr = w };
+    epoll_ctl(epfd, EPOLL_CTL_ADD, w-&gt;fd, &amp;ev);
+}
+
+// Trong event loop:
+// struct watcher *w = (struct watcher *)events[i].data.ptr;
+// w-&gt;cb(w-&gt;fd, events[i].events, w-&gt;ctx);
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Multi-Reactor (One Loop Per Thread)</strong>: Kiến trúc chuẩn cho server hiệu năng cao (Nginx, Envoy, Netty): mở N thread = số CPU core, mỗi thread chạy 1 <code>epoll</code> loop riêng, chia kết nối bằng <code>SO_REUSEPORT</code> hoặc round-robin từ acceptor → không cần mutex khóa giữa các luồng I/O.</li>
+<li><strong>Embedded System Daemon</strong>: Kiến trúc đơn luồng (single-threaded Event Loop) loại bỏ hoàn toàn race condition và deadlock; tác vụ nặng (như giải mã ảnh, flash firmware) đẩy sang Worker Thread Pool và báo kết quả ngược về Event Loop qua <code>eventfd</code>.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Tội lỗi số 1 trong Event Loop</strong>: Gọi hàm blocking (<code>sleep()</code>, <code>getaddrinfo()</code>, <code>fsync()</code>, <code>mutex</code> bị giữ lâu) bên trong callback → đóng băng toàn bộ hàng nghìn kết nối khác đang chờ trên cùng loop!</li>
+<li><strong>Use-after-free với <code>ev.data.ptr</code></strong>: Trong 1 batch <code>epoll_wait()</code> trả về nhiều sự kiện, callback của sự kiện <code>i</code> có thể đóng và <code>free(watcher_j)</code> của sự kiện <code>j</code> nằm sau trong cùng mảng <code>events[]</code> → khi vòng lặp chạy tới <code>j</code> sẽ truy cập bộ nhớ đã giải phóng! Giải pháp: đánh dấu xóa trì hoãn (deferred free cuối vòng lặp).</li>
+</ul>
+<hr />
+<h2>3. Thống nhất mọi sự kiện về <code>epoll</code>: <code>eventfd</code>, <code>timerfd</code>, <code>signalfd</code>, <code>inotify</code></h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Triết lý <strong>&quot;Everything is a File&quot;</strong> cho phép Linux biến mọi nguồn sự kiện phi-socket thành File Descriptor để đưa chung vào <strong>một <code>epoll_wait()</code> duy nhất</strong> — tránh race condition khi trộn lẫn signal handler, timer callback và socket I/O:</p>
+<table>
+<thead>
+<tr>
+<th>API</th>
+<th>Mục đích</th>
+<th>Cơ chế dữ liệu khi đọc (<code>read</code>)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong><code>eventfd()</code></strong></td>
+<td>Đánh thức Event Loop từ thread/process khác (tương tự Task Notification trong FreeRTOS)</td>
+<td>Bộ đếm <code>uint64_t</code> (8 byte). <code>write()</code> cộng dồn giá trị; <code>read()</code> lấy tổng và reset về 0 (hoặc trừ 1 nếu có cờ <code>EFD_SEMAPHORE</code>). Nhẹ hơn <code>pipe()</code> nhiều lần (chỉ 1 FD).</td>
+</tr>
+<tr>
+<td><strong><code>timerfd_create()</code></strong></td>
+<td>Timer định kỳ hoặc one-shot chính xác theo <code>CLOCK_MONOTONIC</code></td>
+<td>Cài đặt bằng <code>timerfd_settime()</code>. Khi hết hạn, FD trở nên readable; <code>read()</code> trả về <code>uint64_t</code> số lần timer đã hết hạn (expiration count).</td>
+</tr>
+<tr>
+<td><strong><code>signalfd()</code></strong></td>
+<td>Nhận tín hiệu (<code>SIGINT</code>, <code>SIGTERM</code>, <code>SIGCHLD</code>) <strong>đồng bộ</strong> trong Event Loop, loại bỏ bẫy Async-Signal Safety</td>
+<td>Phải <strong>block signal trước</strong> bằng <code>sigprocmask(SIG_BLOCK)</code>. Khi signal tới, <code>read()</code> trả về <code>struct signalfd_siginfo</code>.</td>
+</tr>
+<tr>
+<td><strong><code>inotify_init1()</code></strong></td>
+<td>Giám sát thay đổi filesystem (sửa file config, tạo/xóa thiết bị/file trong thư mục)</td>
+<td>Thêm đích bằng <code>inotify_add_watch()</code>. <code>read()</code> trả về chuỗi <code>struct inotify_event</code> có độ dài thay đổi (kèm tên file).</td>
+</tr>
+</tbody>
+</table>
+<h3>Ví dụ minh họa — Gom 4 nguồn sự kiện vào 1 <code>epoll</code> loop</h3>
+<pre><code class="language-c">#include &lt;sys/epoll.h&gt;
+#include &lt;sys/eventfd.h&gt;
+#include &lt;sys/timerfd.h&gt;
+#include &lt;sys/signalfd.h&gt;
+#include &lt;sys/inotify.h&gt;
+#include &lt;signal.h&gt;
+#include &lt;unistd.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+
+int main(void) {
+    int epfd = epoll_create1(EPOLL_CLOEXEC);
+
+    // 1. eventfd: dùng để worker thread báo xong việc (write uint64_t = 1)
+    int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+
+    // 2. timerfd: nhịp heartbeat mỗi 1 giây
+    int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    struct itimerspec ts = { .it_interval = {1, 0}, .it_value = {1, 0} };
+    timerfd_settime(tfd, 0, &amp;ts, NULL);
+
+    // 3. signalfd: bắt SIGINT/SIGTERM an toàn trong event loop
+    sigset_t mask;
+    sigemptyset(&amp;mask);
+    sigaddset(&amp;mask, SIGINT);
+    sigaddset(&amp;mask, SIGTERM);
+    sigprocmask(SIG_BLOCK, &amp;mask, NULL); // BẮT BUỘC block trước!
+    int sfd = signalfd(-1, &amp;mask, SFD_NONBLOCK | SFD_CLOEXEC);
+
+    // 4. inotify: theo dõi file cấu hình thay đổi để hot-reload
+    int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    inotify_add_watch(ifd, &quot;/etc/myapp.conf&quot;, IN_CLOSE_WRITE | IN_MOVE_SELF);
+
+    int fds[] = { efd, tfd, sfd, ifd };
+    for (int i = 0; i &lt; 4; i++) {
+        struct epoll_event ev = { .events = EPOLLIN, .data.fd = fds[i] };
+        epoll_ctl(epfd, EPOLL_CTL_ADD, fds[i], &amp;ev);
+    }
+
+    struct epoll_event evs[8];
+    for (;;) {
+        int n = epoll_wait(epfd, evs, 8, -1);
+        for (int i = 0; i &lt; n; i++) {
+            int fd = evs[i].data.fd;
+            if (fd == tfd) {
+                uint64_t exp; read(tfd, &amp;exp, sizeof(exp));
+                puts(&quot;[timerfd] Heartbeat 1s&quot;);
+            } else if (fd == sfd) {
+                struct signalfd_siginfo si; read(sfd, &amp;si, sizeof(si));
+                printf(&quot;[signalfd] Nhận signal %u -&gt; thoát sạch!\n&quot;, si.ssi_signo);
+                return 0;
+            } else if (fd == efd) {
+                uint64_t cnt; read(efd, &amp;cnt, sizeof(cnt));
+            } else if (fd == ifd) {
+                char buf[1024] __attribute__((aligned(__alignof__(struct inotify_event))));
+                read(ifd, buf, sizeof(buf));
+                puts(&quot;[inotify] Config thay đổi -&gt; reload!&quot;);
+            }
+        }
+    }
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Daemon quản lý thiết bị nhúng (<code>systemd</code>, <code>connman</code>, Network Manager)</strong>: Dùng đúng mẫu trên — <code>timerfd</code> cho watchdog/retry backoff, <code>signalfd</code> cho graceful shutdown, <code>inotify</code> cho hot-reload <code>/etc/*.conf</code>, <code>eventfd</code> để nhận thông báo từ luồng phụ, cùng <code>Netlink</code> socket theo dõi link Ethernet.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy <code>inotify</code> với editor (<code>vim</code>, <code>sed -i</code>)</strong>: Các trình soạn thảo thường lưu file bằng cách ghi ra file tạm rồi <code>rename()</code> đè lên file cũ → <strong>inode thay đổi</strong>, watch trên file cũ bị vô hiệu! Giải pháp thực tế: watch <strong>thư mục cha</strong> (<code>/etc</code>) và lọc theo tên file trong <code>ev-&gt;name</code>.</li>
+<li><strong>Quên <code>sigprocmask(SIG_BLOCK)</code> trước <code>signalfd()</code></strong>: Signal vẫn kích hoạt default handler và giết tiến trình trước khi <code>signalfd</code> kịp nhận. Đặc biệt trong chương trình đa luồng, phải block signal ở <strong>main thread trước khi gọi <code>pthread_create()</code></strong> để mọi thread con đều thừa hưởng mask.</li>
+<li><strong>Quên <code>read()</code> trên <code>timerfd</code> ở chế độ LT</strong>: Nếu không đọc 8 byte từ <code>timerfd</code>, nó sẽ liên tục báo <code>EPOLLIN</code> làm CPU 100%.</li>
+</ul>
+<hr />
+<h2>4. <code>io_uring</code>: Thế hệ Async I/O mới của Linux</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p><code>epoll</code> vẫn có 2 điểm nghẽn lớn: (1) vẫn cần nhiều syscall (<code>epoll_wait</code> + hàng loạt <code>read</code>/<code>write</code> — tốn chi phí chuyển mode và Spectre/Meltdown mitigations); (2) không hỗ trợ async cho regular file I/O. <strong><code>io_uring</code></strong> (từ Linux 5.1) giải quyết triệt để bằng mô hình <strong>Proactor thực thụ</strong> dựa trên 2 <strong>Ring Buffer chia sẻ qua <code>mmap()</code></strong> giữa User Space và Kernel Space:</p>
+<pre><code>User Space                                       Kernel Space
+  │                                                   │
+  ├─ ghi SQE (Submission Queue Entry) ──► [ SQ Ring ] ──► tiêu thụ &amp; thực thi async
+  │                                       (lock-free)      (socket, disk, timer...)
+  │                                                           │
+  ◄── đọc CQE (Completion Queue Entry) ◄─ [ CQ Ring ] ◄───────┘ ghi kết quả (res, user_data)
+</code></pre>
+<ul>
+<li><strong>Giảm Syscall mạnh mẽ</strong>:
+<ul>
+<li><strong>Batching</strong>: User đẩy hàng chục/hàng trăm SQE (read, write, accept, sendmsg, openat, fsync...) vào SQ Ring rồi chỉ gọi <strong>1 syscall duy nhất</strong> <code>io_uring_enter()</code> để submit tất cả và chờ completion.</li>
+<li><strong><code>IORING_SETUP_SQPOLL</code> (Zero-Syscall I/O)</strong>: Kernel tạo sẵn một kernel thread polling liên tục SQ Ring. Ứng dụng chỉ cần ghi SQE và cập nhật tail pointer bằng memory barrier — <strong>không cần gọi bất kỳ syscall nào</strong> khi hệ thống bận!</li>
+</ul>
+</li>
+<li><strong>Tối ưu bộ nhớ nâng cao</strong>:
+<ul>
+<li><strong>Fixed Buffers (<code>io_uring_register_buffers</code>)</strong>: Pin sẵn vùng nhớ vào kernel 1 lần, tránh chi phí map/unmap và kiểm tra page table mỗi lần I/O.</li>
+<li><strong>Fixed Files (<code>io_uring_register_files</code>)</strong>: Tham chiếu FD qua index mảng đã đăng ký, bỏ qua chi phí atomic refcount (<code>fget</code>/<code>fput</code>) trên FD table.</li>
+<li><strong>Multishot (<code>IORING_ACCEPT_MULTISHOT</code>, <code>IORING_RECV_MULTISHOT</code>) + Provided Buffer Rings</strong>: Gửi 1 SQE duy nhất để nhận liên tiếp nhiều kết nối/gói tin mà không cần re-arm.</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa — Đọc file bất đồng bộ bằng <code>liburing</code></h3>
+<pre><code class="language-c">// Biên dịch: gcc demo_uring.c -luring -o demo_uring
+#include &lt;liburing.h&gt;
+#include &lt;fcntl.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+
+int main(void) {
+    struct io_uring ring;
+    io_uring_queue_init(32, &amp;ring, 0); // Tạo SQ/CQ 32 entries
+
+    int fd = open(&quot;/etc/hostname&quot;, O_RDONLY);
+    char buf[128] = {0};
+
+    // 1. Lấy 1 SQE và điền yêu cầu đọc (chưa có syscall)
+    struct io_uring_sqe *sqe = io_uring_get_sqe(&amp;ring);
+    io_uring_prep_read(sqe, fd, buf, sizeof(buf) - 1, 0);
+    io_uring_sqe_set_data(sqe, (void *)0x1234); // Tag định danh request
+
+    // 2. Submit toàn bộ batch và chờ ít nhất 1 CQE (1 syscall duy nhất)
+    io_uring_submit_and_wait(&amp;ring, 1);
+
+    // 3. Thu hoạch kết quả từ CQ Ring (không cần syscall)
+    struct io_uring_cqe *cqe;
+    io_uring_wait_cqe(&amp;ring, &amp;cqe);
+    if (cqe-&gt;res &gt;= 0) {
+        printf(&quot;Đọc %d bytes (tag=%p): %s&quot;, cqe-&gt;res, io_uring_cqe_get_data(cqe), buf);
+    }
+    io_uring_cqe_seen(&amp;ring, cqe); // Advance CQ head pointer
+
+    close(fd);
+    io_uring_queue_exit(&amp;ring);
+    return 0;
+}
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Cơ sở dữ liệu hiệu năng cao (RocksDB, ScyllaDB), storage NVMe, proxy/networking tốc độ cao (10G/100G), và thiết bị ghi hình/telemetry tốc độ cao (NVMe logging trên hệ thống tự hành/công nghiệp) cần thông lượng IOPS cực đại với CPU thấp.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bảo mật &amp; Container</strong>: <code>io_uring</code> có bề mặt tấn công kernel rộng nên Docker/Android/một số kernel distro chặn syscall <code>io_uring_setup</code> qua <code>seccomp</code> hoặc <code>sysctl kernel.io_uring_disabled</code>. Hãy kiểm tra kernel version (nên dùng <strong>Linux 5.15+ / 6.1+</strong>) và policy bảo mật của sản phẩm trước khi chọn.</li>
+<li><strong>Vòng đời Buffer trong Proactor</strong>: Vì kernel ghi vào <code>buf</code> <em>bất đồng bộ</em> sau khi <code>submit()</code>, <code>buf</code> <strong>tuyệt đối không được giải phóng hoặc ra khỏi scope stack</strong> trước khi nhận CQE tương ứng (hoặc hủy xong bằng <code>IORING_OP_ASYNC_CANCEL</code>).</li>
+<li><strong><code>SQPOLL</code> tốn 100% 1 lõi CPU</strong> trong khoảng <code>sq_thread_idle</code> nếu liên tục có request — không phù hợp cho thiết bị nhúng dùng pin hoặc SoC ít lõi.</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ol>
+<li><strong>Vấn đề &quot;Thundering Herd&quot; với <code>epoll</code> trên nhiều thread/process</strong>:
+<ul>
+<li>Nếu nhiều worker cùng gọi <code>epoll_wait()</code> trên chung 1 <code>listen_fd</code>, khi có 1 kết nối mới, kernel có thể đánh thức hàng loạt worker nhưng chỉ 1 worker <code>accept()</code> thành công.</li>
+<li>Cách xử lý chuẩn: dùng cờ <strong><code>EPOLLEXCLUSIVE</code></strong> (chỉ đánh thức 1 waiter) khi đăng ký <code>listen_fd</code>, hoặc tốt hơn là mở mỗi worker 1 socket riêng với <strong><code>SO_REUSEPORT</code></strong> để kernel tự băm phân tải ngay từ tầng TCP/IP.</li>
+</ul>
+</li>
+<li><strong>Tránh <code>EPOLLONESHOT</code> bị quên re-arm</strong>:
+<ul>
+<li>Khi nhiều worker thread chia sẻ <strong>cùng 1 <code>epfd</code></strong>, ngay cả ở chế độ ET, 2 thread có thể cùng lúc xử lý 1 socket nếu dữ liệu mới đến trong lúc thread 1 chưa đọc xong. Bắt buộc dùng <strong><code>EPOLLONESHOT</code></strong>: kernel tự vô hiệu hóa FD sau khi giao cho 1 thread; thread đó xử lý xong phải gọi <code>epoll_ctl(MOD)</code> để kích hoạt lại.</li>
+</ul>
+</li>
+<li><strong>Đo độ trễ Event Loop thực chiến</strong>:
+<ul>
+<li>Ghi lại timestamp <code>clock_gettime(CLOCK_MONOTONIC)</code> ngay trước và sau khi xử lý batch trong Event Loop để theo dõi <strong>loop lag</strong>. Nếu <code>loop_lag &gt; 10 ms</code>, kiểm tra ngay bằng <code>strace -T</code> hoặc <code>perf record -g</code> xem callback nào đang gây block hoặc tốn CPU bất thường.</li>
+</ul>
+</li>
+</ol>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li><strong>Hiệu năng nội tại</strong>: Tại sao <code>epoll_wait()</code> đạt độ phức tạp O(K) còn <code>poll()</code> là O(N), và cấu trúc dữ liệu nào trong kernel giúp <code>epoll</code> làm được điều này?</li>
+<li><strong>Edge Triggered</strong>: Điều gì xảy ra nếu dùng <code>EPOLLET</code> trên socket ở chế độ blocking và bạn chỉ gọi <code>read()</code> 1 lần duy nhất (1024 byte) khi trong socket buffer đang có 4096 byte?</li>
+<li><strong>So sánh kiến trúc</strong>: Phân biệt điểm khác nhau bản chất giữa <strong>Reactor (<code>epoll</code>)</strong> và <strong>Proactor (<code>io_uring</code>)</strong> về thời điểm dữ liệu được copy vào user buffer và quy tắc quản lý vòng đời buffer.</li>
+<li><strong>Thống nhất sự kiện</strong>: Tại sao dùng <code>signalfd</code> trong <code>epoll</code> loop lại an toàn hơn signal handler truyền thống, và bước bắt buộc nào phải làm trước khi tạo <code>signalfd</code>?</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../08-signal-timer/README.html">← 03.08</a> · <a href="../../ROADMAP.html">Chọn phần tiếp theo</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

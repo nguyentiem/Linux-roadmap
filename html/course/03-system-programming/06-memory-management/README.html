@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03.06 · Memory Management</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>03.06 · Memory Management</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../05-ipc/README.html">← 03.05</a> · <a href="../07-filesystem-file-io/README.html">03.07 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>B06</strong>. Số bài trong nội dung gốc thuộc bộ Basic_core. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<p><strong>Ôn nhanh</strong> · Trang nhớ, MMU và lỗi trang (bài <a href="../../04-kernel-internals/02-quan-ly-bo-nho/README.html">17</a>, <a href="../../05-debugging-performance/03-cpu-memory-performance/README.html">32</a>). <strong>Trọng tâm thực hành</strong> · Quản lý vùng nhớ trong C.</p>
+<h2>Hai con trỏ in cùng địa chỉ có dùng chung dữ liệu?</h2>
+<p>Sau fork, một biến riêng có cùng địa chỉ ảo ở cha và con. Khi con ghi, cơ chế copy-on-write tách trang nếu cần. Đặt biến bằng 4, cho con đổi thành 9 rồi để cha đọc sau waitpid. Cha vẫn thấy 4.</p>
+<p><a href="../../DOI-CHIEU.html">Đối chiếu hai lộ trình</a></p>
+<blockquote>
+<p><strong>Mục tiêu &amp; Bức tranh tổng thể</strong>: Trên MCU bare-metal/FreeRTOS, con trỏ <code>0x20001000</code> trỏ thẳng tới địa chỉ vật lý trên SRAM (cùng lắm có MPU bảo vệ vùng thô). Trên Linux có MMU, mọi process đều sống trong ảo giác rằng mình sở hữu toàn bộ không gian địa chỉ liên tục — phần cứng <strong>MMU</strong> cùng <strong>Kernel</strong> dịch địa chỉ ảo sang RAM vật lý theo từng trang (page). Hiểu sâu cơ chế này là chìa khóa để giải quyết memory leak, tối ưu cache, debug <code>SIGSEGV</code>/OOM và viết DMA driver.</p>
+</blockquote>
+<hr />
+<h2>Sơ đồ trực quan: MMU Dịch Địa chỉ Ảo (Page Table + TLB) &amp; Memory Layout Tiến trình</h2>
+<p><img src="diagrams/06-virtual-memory-mmu-layout.drawio.svg" alt="MMU Dịch Địa chỉ Ảo (Page Table + TLB) &amp; Memory Layout Tiến trình" /></p>
+<blockquote>
+<p><em>Mẹo sử dụng</em>: File <a href="diagrams/06-virtual-memory-mmu-layout.drawio.svg"><code>diagrams/06-virtual-memory-mmu-layout.drawio.svg</code></a> là <strong>SVG nhúng sẵn dữ liệu draw.io</strong> — hiển thị trực tiếp trong Markdown/trình duyệt và có thể mở chỉnh sửa từng khối, mũi tên trên <a href="https://app.diagrams.net/">app.diagrams.net</a>, draw.io Desktop hoặc extension <em>Draw.io Integration</em> trên VS Code.</p>
+</blockquote>
+<p><strong>Giải thích luồng trực quan:</strong></p>
+<ul>
+<li><strong>Cột trái (Virtual Address Space)</strong>: Bản đồ chuẩn từ thấp lên cao của một tiến trình: <code>0x0</code> (unmapped bắt lỗi <code>NULL</code>) → <code>.text</code> → <code>.data/.bss</code> → <strong>Heap</strong> (tăng lên qua <code>brk</code>) ↔ <strong>mmap</strong> (thư viện <code>.so</code>, <code>malloc</code> lớn) ↔ <strong>Stack</strong> (giảm xuống) → vùng Kernel bảo vệ.</li>
+<li><strong>Góc trên phải (MMU + TLB + Page Fault)</strong>: CPU phát địa chỉ ảo → tra nhanh <strong>TLB</strong> (~1 ns); nếu miss mới đi qua <strong>Multi-level Page Table</strong> (<code>TTBR0/CR3</code>). Nếu PTE chưa hợp lệ sẽ kích hoạt <strong>Page Fault</strong> (Minor: cấp RAM ngay; Major: đọc từ đĩa/swap cực chậm; Invalid: gửi <code>SIGSEGV</code>).</li>
+<li><strong>Góc dưới phải (Hiệu năng &amp; Kernel)</strong>: Phân biệt Fragmentation, tránh <strong>False Sharing</strong> trên Cache Line 64B (<code>alignas(64)</code>), và cách Kernel cấp phát bằng <strong>Buddy Allocator</strong> (theo trang) + <strong>SLUB</strong> (theo object nhỏ).</li>
+</ul>
+<hr />
+<details>
+<summary>Ôn lại kiến thức nền nếu cần</summary>
+<h2>1. Virtual Memory, MMU, Page Table, Paging và TLB</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Physical Memory</strong>: RAM thật (DRAM) đánh địa chỉ vật lý do kernel quản lý trực tiếp; user process không bao giờ truy cập trực tiếp địa chỉ vật lý.</li>
+<li><strong>Virtual Address Space (VAS)</strong>: Không gian địa chỉ ảo riêng biệt của mỗi process (32-bit: thường 3GB user / 1GB kernel; 64-bit ARM64/x86_64: 48-bit virtual address → 128TB/256TB user space). Nhờ đó hai process có thể cùng truy cập địa chỉ ảo <code>0x55a01234</code> nhưng ánh xạ tới hai trang vật lý hoàn toàn khác nhau.</li>
+<li><strong>Paging</strong>: Chia bộ nhớ thành các đơn vị cố định gọi là <strong>Page</strong> (chuẩn 4 KB; hỗ trợ HugePage 2 MB / 1 GB để giảm số mục bảng trang).</li>
+<li><strong>MMU (Memory Management Unit)</strong>: Khối phần cứng trong CPU làm nhiệm vụ dịch <code>Virtual Address (VA) → Physical Address (PA)</code> và kiểm tra quyền (<code>R/W/X</code>, User/Supervisor) trên mọi lệnh load/store/fetch.</li>
+<li><strong>Multi-Level Page Table</strong>: Thay vì 1 mảng khổng lồ tốn hàng GB RAM cho bảng dịch, Linux dùng cây bảng trang 4–5 tầng (<code>PGD → P4D → PUD → PMD → PTE</code>). Những vùng địa chỉ ảo chưa dùng không cần cấp phát nhánh con. Thanh ghi phần cứng (<code>CR3</code> trên x86, <code>TTBR0_EL1</code> trên ARM64) trỏ đến gốc bảng trang của process hiện tại và được nạp lại khi context switch giữa các process khác nhau.</li>
+<li><strong>TLB (Translation Lookaside Buffer)</strong>: Bộ nhớ cache siêu nhanh bên trong MMU lưu các cặp dịch <code>VA → PA</code> gần nhất. Nếu <strong>TLB hit</strong> (tỷ lệ &gt;99%), dịch địa chỉ tốn ~1 chu kỳ; nếu <strong>TLB miss</strong>, phần cứng thực hiện <strong>Page Table Walk</strong> đọc RAM nhiều lần (rất chậm).
+<ul>
+<li><strong>TLB Shootdown</strong>: Trên hệ thống đa nhân (SMP), khi 1 core thay đổi/gỡ bỏ mapping (<code>munmap</code>, <code>mprotect</code>), nó phải gửi ngắt liên nhân <strong>IPI (Inter-Processor Interrupt)</strong> bắt các core khác đang chạy cùng process phải xóa (flush/invalidate) mục TLB cũ. TLB shootdown quá dày gây nghẽn hiệu năng nghiêm trọng trên SMP.</li>
+</ul>
+</li>
+</ul>
+<pre><code>Virtual Address (48-bit, 4KB page):
++--------+--------+--------+--------+-------------+
+| PGD(9) | PUD(9) | PMD(9) | PTE(9) | Offset (12) |
++--------+--------+--------+--------+-------------+
+    |        |        |        |           |
+    +--- Page Table Walk (nếu TLB miss) ---+--&gt; Physical Page Frame + Offset
+</code></pre>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Kiểm tra kích thước page, thông tin TLB / HugePages trên Linux
+getconf PAGESIZE                    # Thường là 4096
+cat /proc/meminfo | grep -i huge
+perf stat -e dTLB-loads,dTLB-load-misses,iTLB-load-misses ./my_app
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Cách ly lỗi</strong>: Một process dereference <code>NULL</code> chỉ chết mình nó, không kéo sập kernel hay daemon mạng khác (khác hoàn toàn MCU không có MMU).</li>
+<li><strong>ASID (ARM64) / PCID (x86)</strong>: Phần cứng gắn ID cho từng process trong TLB để tránh xóa sạch toàn bộ TLB mỗi lần context switch.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Context switch giữa 2 thread cùng process rẻ hơn 2 process khác nhau</strong>: Hai thread dùng chung Page Table (<code>mm_struct</code>) nên <strong>không phải đổi <code>CR3</code>/<code>TTBR0</code></strong> và không làm lạnh TLB.</li>
+</ul>
+<hr />
+<h2>2. Page Fault, Demand Paging, Copy-on-Write, Swap và OOM Killer</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Page Fault</strong>: Exception do MMU phát ra khi CPU truy cập một địa chỉ ảo mà PTE chưa hợp lệ hoặc vi phạm quyền. Kernel xử lý trong <code>do_page_fault()</code> chia thành 3 loại:
+<ol>
+<li><strong>Minor (Soft) Page Fault</strong>: Trang vật lý đã có sẵn trong RAM (hoặc cần cấp phát 1 zero-page mới), chỉ cần cập nhật PTE — không tốn I/O đĩa (tốn vài µs).</li>
+<li><strong>Major (Hard) Page Fault</strong>: Dữ liệu nằm trên đĩa/flash (file <code>mmap</code>, binary, swap) → kernel phải đọc I/O đĩa (tốn hàng ms, cực kỳ kỵ trong hệ thống Real-time!).</li>
+<li><strong>Invalid Page Fault</strong>: Địa chỉ không thuộc bất kỳ VMA hợp lệ nào hoặc ghi vào vùng chỉ đọc (<code>PROT_READ</code>) → kernel gửi tín hiệu <strong><code>SIGSEGV</code></strong> (Segmentation Fault).</li>
+</ol>
+</li>
+<li><strong>Demand Paging (Lazy Allocation)</strong>: Khi gọi <code>malloc()</code> hoặc <code>mmap()</code> xin 100 MB, kernel chỉ ghi nhận vùng địa chỉ ảo (<strong>VMA</strong>), <strong>chưa cấp phát RAM vật lý ngay</strong>. Chỉ khi chương trình thực sự chạm vào từng page 4KB thì Minor Page Fault mới nổ ra để gắn RAM thật.</li>
+<li><strong>Copy-on-Write (CoW)</strong>: Sau <code>fork()</code>, tiến trình cha và con dùng chung các trang vật lý nhưng PTE đều bị đánh dấu <strong>Read-Only</strong>. Khi một bên ghi vào trang bất kỳ, Page Fault kích hoạt: kernel mới copy riêng 1 trang 4KB cho bên ghi và bật lại quyền Write. Giúp <code>fork()</code> + <code>exec()</code> cực nhanh và tiết kiệm RAM.</li>
+<li><strong>Swap</strong>: Đẩy các trang RAM ít dùng (anonymous pages) ra phân vùng đĩa hoặc file để nhường RAM. Trên Embedded Linux, <strong>tránh swap lên Flash (eMMC/NAND)</strong> vì chậm và giết tuổi thọ flash — thay vào đó thường tắt swap hoặc dùng <strong>zram</strong> (nén trang ngay trên RAM).</li>
+<li><strong>Overcommit &amp; OOM Killer</strong>:
+<ul>
+<li>Linux mặc định cho phép <strong>Memory Overcommit</strong> (<code>/proc/sys/vm/overcommit_memory = 0</code> heuristic, <code>1</code> luôn cho phép, <code>2</code> cấm vượt <code>Swap + RAM * overcommit_ratio</code>): <code>malloc()</code> có thể trả về con trỏ khác <code>NULL</code> dù RAM vật lý không đủ, vì tin rằng app không dùng hết ngay.</li>
+<li>Khi tổng RAM thực dùng cạn kiệt, <strong>OOM (Out-Of-Memory) Killer</strong> kích hoạt, tính điểm <code>oom_score</code> cho từng process và gửi <code>SIGKILL</code> giết process &quot;xấu nhất&quot; để cứu kernel. Có thể bảo vệ daemon quan trọng bằng <code>/proc/&lt;pid&gt;/oom_score_adj</code> từ <code>-1000</code> (bất tử với OOM) đến <code>+1000</code> (ưu tiên giết đầu tiên).</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Bảo vệ watchdog/networking daemon khỏi OOM Killer
+echo -1000 &gt; /proc/$(pidof net_daemon)/oom_score_adj
+
+# Xem số lần Minor/Major Page Fault của một tiến trình
+ps -o pid,min_flt,maj_flt,rss,vsz,comm -p $(pidof net_daemon)
+</code></pre>
+<pre><code class="language-c">/* Tránh Page Fault giữa lúc chạy Real-time: khóa toàn bộ trang vào RAM */
+#include &lt;sys/mman.h&gt;
+mlockall(MCL_CURRENT | MCL_FUTURE); /* Pre-fault stack/heap trước vòng lặp RT */
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Embedded Real-time / Audio / Motor Control</strong>: Demand paging gây latency spike bất ngờ hàng trăm µs. Luôn gọi <code>mlockall()</code> và pre-touch buffer lúc khởi động.</li>
+<li><strong>Chống OOM sập thiết bị</strong>: Cấu hình <code>OOMScoreAdjust=-900</code> trong systemd unit cho dịch vụ thiết yếu (SSH, watchdog, OTA client) để thiết bị không bao giờ mất khả năng cứu hộ từ xa.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy kiểm tra <code>if (!malloc(big_size))</code></strong>: Với <code>overcommit_memory=0</code>, <code>malloc()</code> thành công nhưng tiến trình bị OOM Killer bắn <code>SIGKILL</code> khi bắt đầu ghi dữ liệu vào mảng!</li>
+<li><strong>RSS vs VSZ</strong>: <code>VSZ</code> (Virtual Size) có thể hàng trăm MB do thư viện share và demand paging, nhưng bộ nhớ RAM thật chiếm dụng nằm ở <strong><code>RSS</code> (Resident Set Size)</strong> — chính xác hơn là <strong><code>PSS</code> (Proportional Set Size)</strong> trong <code>/proc/&lt;pid&gt;/smaps_rollup</code> khi tính chia đều thư viện dùng chung.</li>
+</ul>
+<hr />
+</details>
+<h2>3. Process Memory Layout: Text, Data, BSS, Heap và Stack</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Mỗi tiến trình Linux có bố cục không gian địa chỉ ảo tiêu chuẩn (từ địa chỉ thấp lên cao; trên hệ thống bật ASLR các base address sẽ được dịch ngẫu nhiên để chống tấn công):</p>
+<pre><code>High Address  0xFFFF_FFFF_FFFF_FFFF
+              +---------------------------+
+              |       Kernel Space        |  (Không truy cập được từ User Mode)
+              +---------------------------+  ~0x0000_7FFF_FFFF_FFFF (64-bit)
+              |  argv, envp, auxv         |
+              |  Stack  (↓ phát triển xuống)  [RW, mặc định ~8MB, ulimit -s]
+              |            ...            |
+              |  mmap Region (↑↓)         |  Shared libs (.so), mmap(), shm,
+              |                           |  malloc lớn (&gt;= mmap threshold)
+              |            ...            |
+              |  Heap   (↑ phát triển lên)|  brk()/sbrk(), malloc nhỏ
+              +---------------------------+
+              |  .bss   (RW, zero-init)   |  Biến global/static chưa khởi tạo hoặc = 0
+              |  .data  (RW, initialized) |  Biến global/static có giá trị != 0
+              |  .rodata (R)              |  Chuỗi hằng, biến const
+              |  .text  (RX, shared)      |  Mã máy thực thi (Read-Only + Exec)
+Low Address   +---------------------------+  0x0000_0000_0000_0000 (Unmapped NULL guard)
+</code></pre>
+<ul>
+<li><strong><code>.text</code></strong>: Mã lệnh biên dịch, quyền <code>r-x</code>. Nhiều tiến trình chạy cùng binary sẽ <strong>chia sẻ chung</strong> các trang vật lý <code>.text</code>.</li>
+<li><strong><code>.data</code></strong>: Biến toàn cục/static có giá trị khởi tạo khác 0 (<code>int x = 5;</code>), chiếm dung lượng thật trong file ELF.</li>
+<li><strong><code>.bss</code></strong>: Biến toàn cục/static chưa khởi tạo hoặc bằng 0 (<code>static char buf[65536];</code>). <strong>Không chiếm dung lượng trên file ELF</strong> (chỉ ghi kích thước trong header), khi chạy kernel map tới trang zero theo Demand Paging.</li>
+<li><strong>Heap</strong>: Vùng cấp phát động tăng từ thấp lên cao qua <code>brk()</code>/<code>sbrk()</code>.</li>
+<li><strong>Stack</strong>: Lưu stack frame (biến cục bộ, địa chỉ trả về, thanh ghi lưu tạm), tăng từ cao xuống thấp. Mỗi thread trong process có một stack riêng (nằm trong vùng <code>mmap</code>).</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Quan sát kích thước Text / Data / BSS của file thực thi và bản đồ VA lúc chạy
+size ./my_app
+cat /proc/self/maps
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li>Kiểm tra <code>/proc/&lt;pid&gt;/maps</code> để xác định một địa chỉ crash thuộc stack, heap hay thư viện <code>.so</code> nào; phân tích dung lượng ROM/flash (<code>.text</code> + <code>.data</code>) vs RAM (<code>.data</code> + <code>.bss</code> + heap + stack).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Stack overflow trong thread</strong>: Stack của thread tạo bởi <code>pthread_create()</code> trên musl libc (Alpine/OpenWrt) mặc định rất nhỏ (chỉ <strong>128 KB</strong>, khác glibc 8 MB) — khai báo mảng lớn trên stack (<code>char buf[200000]</code>) sẽ gây <code>SIGSEGV</code> ngay lập tức!</li>
+</ul>
+<hr />
+<h2>4. <code>malloc()</code>, <code>calloc()</code>, <code>realloc()</code>, <code>free()</code>, <code>brk()</code> và <code>sbrk()</code></h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong><code>brk()</code> / <code>sbrk()</code></strong>: System call nguyên thủy dịch chuyển <strong>program break</strong> (đỉnh của vùng Heap). Tốn syscall nên ứng dụng không gọi trực tiếp mà đi qua allocator của libc.</li>
+<li><strong>Cơ chế glibc <code>ptmalloc2</code></strong>:
+<ul>
+<li>Quản lý vùng nhớ bằng các <strong>Arena</strong> (main arena dùng <code>brk()</code>, thread arenas dùng <code>mmap()</code> để giảm tranh chấp lock đa luồng), chia thành các <strong>Chunk</strong> (có header 8–16 byte lưu kích thước &amp; cờ trạng thái) và quản lý chunk đã giải phóng trong các danh sách <strong>Bins</strong> (<code>tcache</code> per-thread không lock, <code>fastbins</code>, <code>unsorted</code>, <code>small</code>, <code>large</code>).</li>
+<li><strong>Mmap Threshold</strong>: Yêu cầu cấp phát nhỏ (<code>&lt; 128 KB</code> mặc định, tự điều chỉnh động) lấy từ Heap qua <code>brk()</code>. Yêu cầu lớn (<code>&gt;= M_MMAP_THRESHOLD</code>) gọi trực tiếp <code>mmap(MAP_ANONYMOUS)</code> để khi <code>free()</code> có thể trả RAM ngay lập tức về OS bằng <code>munmap()</code>.</li>
+</ul>
+</li>
+<li><strong>Hàm tiêu chuẩn</strong>:
+<ul>
+<li><code>malloc(sz)</code>: Cấp phát <code>sz</code> byte, nội dung <strong>rác (uninitialized)</strong>.</li>
+<li><code>calloc(n, sz)</code>: Cấp phát <code>n * sz</code> byte (có kiểm tra tràn số <code>n * sz</code>) và <strong>điền 0</strong> (nếu lấy từ <code>mmap</code> mới thì kernel đã cấp zero-page sẵn, không cần <code>memset</code>!).</li>
+<li><code>realloc(ptr, new_sz)</code>: Co giãn vùng nhớ; có thể mở rộng tại chỗ hoặc cấp phát mới + copy + giải phóng vùng cũ.</li>
+<li><code>free(ptr)</code>: Trả chunk về bins của allocator (thường <strong>chưa trả ngay về OS</strong> nếu không nằm ở đỉnh heap hoặc không phải vùng <code>mmap</code>).</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* Pattern realloc an toàn: KHÔNG ghi đè trực tiếp con trỏ gốc! */
+char *tmp = realloc(buf, new_cap);
+if (!tmp) {
+    /* buf cũ vẫn hợp lệ, không bị leak */
+    free(buf);
+    return -1;
+}
+buf = tmp;
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Embedded Linux đa luồng bị &quot;phình&quot; VSZ</strong>: <code>ptmalloc</code> tạo tối đa <code>8 * CPU_cores</code> arena (mỗi arena reserve 64MB VA trên 64-bit). Đặt biến môi trường <code>MALLOC_ARENA_MAX=2</code> hoặc gọi <code>mallopt(M_ARENA_MAX, 2)</code> giúp giảm mạnh tiêu thụ RAM và phân mảnh.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong><code>free()</code> xong nhưng <code>top</code> thấy RSS không giảm</strong>: Rất phổ biến! Nếu có 1 chunk nhỏ vẫn đang sống nằm ở đỉnh Heap, <code>ptmalloc</code> không thể hạ <code>brk()</code> trả RAM cho kernel. Có thể gọi <code>malloc_trim(0)</code> hoặc chuyển sang <strong>jemalloc / musl mallocng</strong> cho daemon chạy dài ngày.</li>
+<li><strong>Double-free &amp; Use-After-Free (UAF)</strong>: Làm hỏng metadata của bin dẫn đến crash muộn ở chỗ không liên quan hoặc lỗ hổng bảo mật thực thi mã từ xa.</li>
+</ul>
+<hr />
+<h2>5. <code>mmap()</code>, <code>munmap()</code> và <code>mprotect()</code></h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong><code>mmap(addr, length, prot, flags, fd, offset)</code></strong>: Tạo một vùng ánh xạ (VMA) mới trong Virtual Address Space của process.
+<ul>
+<li><strong>File-backed vs Anonymous</strong>:
+<ul>
+<li>File-backed (<code>fd &gt;= 0</code>): Ánh xạ nội dung file (hoặc thiết bị như <code>/dev/fb0</code>, <code>/dev/mem</code>, <code>/dev/video0</code>) vào không gian địa chỉ.</li>
+<li>Anonymous (<code>MAP_ANONYMOUS</code>, <code>fd = -1</code>): Vùng RAM thuần điền 0, dùng làm backing cho allocator lớn, stack thread, hoặc shared memory giữa cha-con.</li>
+</ul>
+</li>
+<li><strong><code>MAP_SHARED</code> vs <code>MAP_PRIVATE</code></strong>:
+<ul>
+<li><code>MAP_SHARED</code>: Mọi thay đổi thấy được bởi process khác map cùng đối tượng và được ghi ngược xuống file gốc.</li>
+<li><code>MAP_PRIVATE</code>: Áp dụng <strong>Copy-on-Write</strong> — đọc từ file gốc, nhưng khi ghi sẽ tạo bản sao riêng tư trong RAM, <strong>không làm thay đổi file gốc</strong> (cơ chế nạp segment <code>.data</code> của file ELF/<code>.so</code>).</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong><code>munmap(addr, length)</code></strong>: Hủy ánh xạ vùng nhớ (căn theo bội số page size 4KB) và giải phóng PTE (kích hoạt TLB shootdown nếu đa luồng).</li>
+<li><strong><code>mprotect(addr, length, prot)</code></strong>: Thay đổi quyền truy cập (<code>PROT_NONE</code>, <code>PROT_READ</code>, <code>PROT_WRITE</code>, <code>PROT_EXEC</code>) trên vùng đã map theo ranh giới page.</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">/* Tạo Guard Page bằng mprotect(PROT_NONE) để bắt tràn bộ đệm ngay tại chỗ */
+#include &lt;sys/mman.h&gt;
+#include &lt;unistd.h&gt;
+
+size_t pg = (size_t)sysconf(_SC_PAGESIZE);
+char *mem = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+mprotect(mem + pg, pg, PROT_NONE); /* Chạm byte vượt 1 page -&gt; SIGSEGV ngay! */
+/* ... sử dụng mem[0..pg-1] ... */
+munmap(mem, 2 * pg);
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Truy cập phần cứng từ userspace (UIO / Framebuffer / V4L2)</strong>: Driver cài <code>mmap()</code> để user truy cập buffer DMA hoặc thanh ghi MMIO không cần <code>read</code>/<code>write</code> copy.</li>
+<li><strong>W^X (Write XOR Execute)</strong>: JIT compiler (V8, eBPF) tạo vùng <code>PROT_READ|PROT_WRITE</code> để sinh mã máy, sau đó chuyển sang <code>PROT_READ|PROT_EXEC</code> bằng <code>mprotect()</code> để bảo mật.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><code>offset</code> trong <code>mmap()</code> <strong>bắt buộc là bội số của <code>PAGE_SIZE</code> (4096)</strong>, nếu không sẽ lỗi <code>EINVAL</code>.</li>
+<li>Luôn kiểm tra lỗi bằng <code>ptr == MAP_FAILED</code> (<code>(void *)-1</code>), <strong>KHÔNG kiểm tra <code>ptr == NULL</code></strong>!</li>
+</ul>
+<hr />
+<h2>6. Fragmentation, Alignment, Memory Leak và Cache Coherency</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<ul>
+<li><strong>Memory Fragmentation (Phân mảnh)</strong>:
+<ul>
+<li><em>Internal Fragmentation</em>: Cấp phát khối lớn hơn nhu cầu thực (ví dụ xin 100 byte nhưng cấp 1 page 4KB, hoặc padding trong struct/slab) → lãng phí bên trong khối đã cấp.</li>
+<li><em>External Fragmentation</em>: Tổng RAM trống còn nhiều nhưng bị xé lẻ thành nhiều mảnh nhỏ không liền kề → không thể đáp ứng yêu cầu cấp phát khối liên tục lớn (rất chí mạng cho <strong>DMA buffer</strong> vật lý).</li>
+</ul>
+</li>
+<li><strong>Alignment (Căn chỉnh bộ nhớ)</strong>:
+<ul>
+<li>CPU truy cập kiểu $N$-byte nhanh nhất (hoặc bắt buộc trên một số kiến trúc ARM cũ, nếu không gây <code>SIGBUS</code> alignment fault) tại địa chỉ chia hết cho $N$. Compiler tự chèn <strong>struct padding</strong> để căn chỉnh các trường.</li>
+<li><strong>Cache Line Alignment</strong>: Kích thước 1 cache line thường là <strong>64 byte</strong> (x86_64, ARM Cortex-A). Sắp xếp trường struct từ lớn đến nhỏ giảm kích thước struct và tăng mật độ cache.</li>
+</ul>
+</li>
+<li><strong>Memory Leak</strong>: Cấp phát bộ nhớ (hoặc <code>mmap</code>) nhưng làm mất con trỏ/quên <code>free()</code> khiến RSS tăng dần theo thời gian cho đến khi dính OOM Killer.</li>
+<li><strong>Cache Coherency (Tính nhất quán Cache)</strong>:
+<ul>
+<li><em>SMP Cache Coherency</em>: Các nhân CPU có L1/L2 cache riêng, đồng bộ tự động bằng phần cứng (giao thức <strong>MESI/MOESI</strong>).</li>
+<li><em>False Sharing</em>: Hai thread trên 2 core ghi vào <strong>2 biến độc lập nhưng vô tình nằm chung một Cache Line 64 byte</strong> → cache line bị ping-pong invalidate liên tục giữa các core, làm hiệu năng tụt giảm 5–10 lần! Khắc phục bằng <code>alignas(64)</code> (C11/C++11).</li>
+<li><em>DMA Coherency</em>: Trên nhiều SoC ARM nhúng, bộ điều khiển DMA truy cập <strong>trực tiếp DRAM bỏ qua CPU cache</strong> (non-coherent DMA). Trước khi DMA đọc từ RAM, CPU phải <strong>Cache Clean (Flush)</strong>; trước khi CPU đọc dữ liệu DMA vừa ghi vào RAM, CPU phải <strong>Cache Invalidate</strong>. Nếu quên → đọc phải dữ liệu cũ (stale data) hoặc ghi đè hỏng buffer DMA!</li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-c">#include &lt;stdalign.h&gt;
+#include &lt;stdint.h&gt;
+
+/* Tránh False Sharing giữa 2 counter cập nhật bởi 2 thread khác core */
+struct WorkerCounters {
+    alignas(64) uint64_t rx_packets;
+    alignas(64) uint64_t tx_packets;
+};
+
+/* Tối ưu Struct Padding: Bad = 24 bytes, Good = 16 bytes */
+struct Bad  { uint8_t a; uint64_t b; uint8_t c; }; /* 1 + 7pad + 8 + 1 + 7pad = 24 */
+struct Good { uint64_t b; uint8_t a; uint8_t c; }; /* 8 + 1 + 1 + 6pad = 16 */
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>Packet Processing / Telemetry</strong>: Đặt bộ đếm per-core căn chỉnh 64B (<code>__cacheline_aligned</code>) để đạt hàng triệu gói tin/giây.</li>
+<li><strong>Driver Ethernet/SPI DMA</strong>: Dùng Linux DMA API (<code>dma_alloc_coherent()</code> hoặc <code>dma_map_single()</code> + <code>dma_sync_single_for_cpu/device()</code>) thay vì tự quản lý cache bằng tay.</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Bẫy Cache Line &amp; DMA buffer</strong>: Không bao giờ nhúng 1 DMA buffer nhỏ nằm chung cache line 64B với biến khác của CPU; khi invalidate cache line để đọc DMA, biến bên cạnh có thể bị mất dữ liệu vừa ghi!</li>
+</ul>
+<hr />
+<h2>7. Kernel Memory Allocators: Buddy Allocator, SLAB và SLUB</h2>
+<h3>Định nghĩa &amp; Cơ chế</h3>
+<p>Bên trong Linux Kernel, việc cấp phát RAM vật lý chia thành 2 tầng phối hợp chặt chẽ:</p>
+<pre><code>[ Hardware RAM ]
+       |
+  [ Buddy Allocator ]  --&gt; Quản lý trang liên tục kích thước 2^order pages (4KB..4MB)
+       |                   (alloc_pages / __get_free_pages)
+       v
+  [ SLAB / SLUB ]      --&gt; Chia nhỏ page thành object kích thước nhỏ (8B..8KB)
+                           (kmalloc, kmem_cache_alloc: task_struct, inode, sk_buff...)
+</code></pre>
+<ul>
+<li><strong>Buddy Allocator</strong>:
+<ul>
+<li>Quản lý các khối trang vật lý liên tục theo lũy thừa bậc 2: <code>order 0</code> (1 page = 4KB), <code>order 1</code> (8KB), ..., <code>order 10</code> (4MB).</li>
+<li>Khi cần khối nhỏ, tách khối lớn thành 2 nửa &quot;anh em&quot; (<strong>buddies</strong>). Khi giải phóng, nếu buddy kề cạnh cũng đang trống thì tự động <strong>gộp (coalesce)</strong> ngược lên bậc cao hơn → chống <strong>external fragmentation</strong> rất hiệu quả.</li>
+<li>Phục vụ trực tiếp yêu cầu cấp phát nguyên trang (DMA liên tục, page table, backing cho SLUB).</li>
+</ul>
+</li>
+<li><strong>SLAB Allocator (Cổ điển)</strong>:
+<ul>
+<li>Giải quyết <strong>internal fragmentation</strong> của Buddy (xin 64 byte không thể cấp nguyên 4KB) và tăng tốc cấp phát các đối tượng kernel lặp đi lặp lại (<code>task_struct</code>, <code>dentry</code>, <code>sk_buff</code>) bằng cách giữ sẵn các đối tượng trong cache theo từng loại.</li>
+<li>Nhược điểm: nhiều tầng queue (per-CPU + per-node) và metadata phức tạp, tốn RAM trên hệ thống nhiều core hoặc thiết bị nhúng RAM nhỏ.</li>
+</ul>
+</li>
+<li><strong>SLUB Allocator (Mặc định trên Linux hiện đại)</strong>:
+<ul>
+<li>Thiết kế đơn giản hóa triệt để từ SLAB: bỏ các mảng queue phức tạp, quản lý trực tiếp danh sách liên kết freelist ngay trong các object trống trên page, giữ 1 slab đang hoạt động mỗi CPU (<strong>per-CPU partial/active slab</strong>), hỗ trợ hợp nhất các cache cùng kích thước (<strong>slab merging</strong>).</li>
+<li>Tốn ít RAM metadata hơn, tốc độ nhanh hơn và tích hợp công cụ debug (<code>slub_debug=FZP</code> phát hiện redzone/use-after-free trong kernel).</li>
+<li><em>(Lưu ý phụ: <code>kmalloc()</code> lấy từ SLUB đảm bảo <strong>liên tục vật lý</strong> và <strong>liên tục ảo</strong>; còn <code>vmalloc()</code> ghép các page rời rạc từ Buddy thành vùng <strong>chỉ liên tục ảo</strong>, không dùng trực tiếp cho DMA thông thường).</em></li>
+</ul>
+</li>
+</ul>
+<h3>Ví dụ minh họa</h3>
+<pre><code class="language-bash"># Quan sát mức phân mảnh Buddy Allocator (số khối trống theo từng order 0..10)
+cat /proc/buddyinfo
+
+# Theo dõi các object cache của SLUB trong thời gian thực (tìm kernel memory leak)
+slabtop -o | head -n 20
+cat /proc/slabinfo | grep -E &quot;dentry|inode_cache|kmalloc-64&quot;
+</code></pre>
+<h3>Ngữ cảnh dùng trong thực tế</h3>
+<ul>
+<li><strong>CMA (Contiguous Memory Allocator)</strong>: Trên Embedded SoC cần DMA buffer hàng chục MB cho camera/codec mà Buddy (<code>max order</code> ~4MB) không đáp ứng được → kernel dành sẵn vùng CMA (cho phép dùng làm trang di chuyển được khi rảnh, và migrate ra chỗ khác khi driver cần khối vật lý lớn liên tục).</li>
+<li><strong>Truy vết Kernel Leak</strong>: Nếu <code>SUnreclaim</code> trong <code>/proc/meminfo</code> tăng liên tục sau nhiều ngày chạy, dùng <code>slabtop</code> hoặc <code>kmemleak</code> xác định ngay slab cache nào bị rò rỉ (ví dụ quên <code>kfree_skb()</code> trong network driver).</li>
+</ul>
+<h3>Lưu ý &amp; Bẫy thường gặp</h3>
+<ul>
+<li><strong>Cấp phát trong Interrupt Context</strong>: Trong ISR/SoftIRQ tuyệt đối không được ngủ → phải dùng cờ <code>GFP_ATOMIC</code> thay vì <code>GFP_KERNEL</code> khi gọi <code>kmalloc()</code>, và luôn kiểm tra trả về <code>NULL</code> vì pool <code>GFP_ATOMIC</code> rất hạn chế.</li>
+</ul>
+<hr />
+<h2>Kinh nghiệm nâng cao &amp; Đào sâu</h2>
+<ol>
+<li><strong>Chẩn đoán Memory Leak trên thiết bị Embedded không có Valgrind</strong>:
+<ul>
+<li>Dùng <strong>AddressSanitizer + LeakSanitizer</strong> (<code>-fsanitize=address -g</code>) trong giai đoạn test PC/board có dư RAM (~2x RAM).</li>
+<li>Trên board production ít RAM: theo dõi <code>/proc/&lt;pid&gt;/smaps_rollup</code> (<code>Anonymous</code> tăng đều = leak heap/mmap; <code>Rss</code> tăng nhưng <code>Anonymous</code> đứng yên = page cache/file mmap), dùng <strong>eBPF <code>memleak</code></strong> (bcc/bpftrace) gắn trace vào <code>malloc</code>/<code>free</code> trực tiếp không cần compile lại.</li>
+</ul>
+</li>
+<li><strong>Tinh chỉnh bộ nhớ cho hệ thống nhúng ít RAM (128MB–512MB)</strong>:
+<ul>
+<li>Theo dõi <code>MemAvailable</code> trong <code>/proc/meminfo</code> (đừng hoang mang khi thấy <code>MemFree</code> thấp vì Linux chủ động dùng RAM trống làm Page Cache).</li>
+<li>Bật <strong>zram</strong> nếu cần chống OOM tạm thời; đặt <code>vm.min_free_kbytes</code> đủ lớn để tránh fail cấp phát <code>GFP_ATOMIC</code> cho driver mạng khi tải cao.</li>
+</ul>
+</li>
+<li><strong>Transparent Huge Pages (THP)</strong>: Mặc dù giảm TLB miss cho database lớn, THP có thể gây <strong>latency spike</strong> (hàng chục ms) khi kernel thực hiện memory compaction — trên hệ thống Embedded Real-time thường nên tắt (<code>echo never &gt; /sys/kernel/mm/transparent_hugepage/enabled</code>).</li>
+</ol>
+<hr />
+<h2>Tự kiểm tra nhanh</h2>
+<ol>
+<li>Vì sao hai tiến trình có thể truy cập cùng một địa chỉ ảo <code>0x40001000</code> mà đọc ra dữ liệu khác nhau? Điều gì xảy ra với TLB khi chuyển ngữ cảnh giữa 2 tiến trình so với 2 luồng cùng tiến trình?</li>
+<li>Phân biệt <strong>Minor Page Fault</strong>, <strong>Major Page Fault</strong> và <strong>Invalid Page Fault</strong>. Cơ chế nào giúp một ứng dụng Real-time tránh bị Page Fault đột ngột giữa vòng lặp điều khiển?</li>
+<li>Tại sao sau khi gọi <code>free()</code> cho hàng nghìn khối nhỏ, chỉ số <code>RSS</code> của tiến trình trong <code>top</code> thường không giảm ngay lập tức?</li>
+<li>Giải thích hiện tượng <strong>False Sharing</strong> trên hệ thống đa nhân và lỗi <strong>DMA Cache Coherency</strong> trên SoC ARM nhúng; nêu cách khắc phục tương ứng.</li>
+<li>Vì sao Linux Kernel cần cả <strong>Buddy Allocator</strong> lẫn <strong>SLUB</strong>, thay vì chỉ dùng một bộ cấp phát duy nhất?</li>
+</ol>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình hệ thống</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../05-ipc/README.html">← 03.05</a> · <a href="../07-filesystem-file-io/README.html">03.07 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

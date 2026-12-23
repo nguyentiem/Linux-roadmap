@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09.02 · Đồ án tổng hợp và bảo vệ quyết định kỹ thuật</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>09.02 · Đồ án tổng hợp và bảo vệ quyết định kỹ thuật</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Đồ án</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../01-capstone-freertos-bridge/README.html">← 09.01</a> · <a href="../../ROADMAP.html">Chọn phần tiếp theo</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L40</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Mất phản hồi có đồng nghĩa ghi thất bại?</h2>
+<p><img src="diagrams/40.drawio.svg" alt="Máy chủ đã ghi → Phản hồi bị mất → Client gửi lại" /></p>
+<p><strong>Cơ chế.</strong> Máy khách chỉ biết mình chưa nhận xác nhận. Để tránh ghi trùng, dịch vụ có thể lưu mã yêu cầu duy nhất cùng kết quả trong một giao dịch và đối chiếu nội dung khi nhận lại.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Trong lab, gửi hai lần cùng mã và nội dung. Kiểm tra chỉ một bản ghi và cùng kết quả, rồi thử lại sau khi khởi động dịch vụ. Nếu chỉ lần cuối tạo trùng, xem mã đã được lưu bền vững chưa.</p>
+<p><a href="diagrams/40.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../08-system-administration/08-backup-recovery/README.html">Liên hệ bài 30 — Backup, recovery và quản lý thay đổi</a></p>
+<h2>Mục tiêu: từ biết lệnh đến dựng một hệ thống có thể bàn giao</h2>
+<p>Bạn đã biết xem tiến trình, đọc mạng, đo CPU, viết cấu hình và phục hồi file. Đồ án nối các kiến thức ấy bằng một dịch vụ lưu đơn hàng: người dùng tạo đơn, đọc lại, hệ thống có thể khởi động lại, chịu các lỗi thử có kiểm soát và được dựng lại từ tài liệu.</p>
+<p>Mục tiêu không chỉ là “curl trả 200”. Bạn cần biết yêu cầu đi qua đâu, dữ liệu nằm ở đâu, ai có quyền truy cập, điều gì giới hạn hiệu năng, và khi máy dữ liệu mất thì lấy lại dịch vụ bằng cách nào. Kết quả phải do bạn đo; mọi con số minh họa trong bài là đầu vào thiết kế, không phải thành tích đã đạt.</p>
+<p>Cần hoàn thành các lab cốt lõi bài 01–39, đặc biệt 15, 24–30 và 31–39. Những khái niệm dùng để quyết định vẫn được nhắc tại đây. Bài là hướng dẫn thực hiện đồ án trong môi trường lab riêng; chưa chạy đồ án thì ghi rõ mốc nào mới là kế hoạch.</p>
+<h2>1. Dịch vụ cần làm gì trước khi chọn công nghệ?</h2>
+<p><strong>Service — dịch vụ</strong> là chức năng được chương trình cung cấp cho người dùng hoặc chương trình khác. <strong>Client — bên yêu cầu</strong> gửi yêu cầu; <strong>server — bên phục vụ</strong> xử lý và trả kết quả. <strong>Request/response — yêu cầu/phản hồi</strong> là một lần trao đổi có đầu vào và kết quả cụ thể.</p>
+<p><strong>HTTP — giao thức trao đổi web</strong> quy định phương thức, đường dẫn, trạng thái và nội dung. <strong>API — giao diện để chương trình gọi chức năng</strong> trong đồ án dùng HTTP, như tạo đơn qua <code>POST /orders</code>. <strong>Endpoint — điểm gọi cụ thể</strong> gồm phương thức và đường dẫn. <strong>JSON — định dạng dữ liệu có cấu trúc</strong> biểu diễn trường tên/giá trị, ví dụ <code>{&quot;id&quot;:1,&quot;amount&quot;:100}</code>. Trước khi viết chương trình, xác định các bên phải hiểu chung những gì.</p>
+<p>Chọn một ứng dụng đơn hàng nhỏ; nếu thích ghi chú có thể đổi dữ liệu nhưng phải giữ chức năng tạo/đọc và phục hồi được. Hợp đồng API mẫu dưới đây là <strong>thiết kế của bài</strong>, cần triển khai theo nó hoặc ghi rõ phiên bản hợp đồng khác của bạn:</p>
+<table>
+<thead>
+<tr>
+<th>Điểm gọi</th>
+<th>Đầu vào</th>
+<th>Kết quả cần có</th>
+<th>Điều phải kiểm tra</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /health/live</code></td>
+<td>Không</td>
+<td>HTTP 200 khi bản ứng dụng còn hoạt động phù hợp</td>
+<td>Không giả vờ kiểm tra database nếu chỉ trả chuỗi cố định</td>
+</tr>
+<tr>
+<td><code>GET /health/ready</code></td>
+<td>Không</td>
+<td>200 khi có thể phục vụ chức năng đã định, 503 khi chưa sẵn sàng</td>
+<td>Kiểm tra khả năng cần thiết, có giới hạn thời gian</td>
+</tr>
+<tr>
+<td><code>POST /orders</code></td>
+<td>JSON có <code>amount</code> là số nguyên không âm</td>
+<td>201 cùng JSON chứa <code>id</code> đã tạo và <code>amount</code></td>
+<td>Dữ liệu hợp lệ đã được ghi nhận trước khi trả thành công</td>
+</tr>
+<tr>
+<td><code>GET /orders/ID</code></td>
+<td>ID hợp lệ</td>
+<td>200 và đơn tương ứng; 404 nếu không có</td>
+<td>Đọc thật từ dữ liệu, không chỉ trả giá trị đã ghi nhớ trong process</td>
+</tr>
+<tr>
+<td><code>POST /orders</code> với dữ liệu sai</td>
+<td>Sai JSON, thiếu trường, số âm/sai kiểu</td>
+<td>400 và thông báo lỗi có cấu trúc</td>
+<td>Không tạo thêm đơn, không lộ secret hoặc chi tiết kết nối</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Status — mã trạng thái HTTP</strong> như 201 cho tạo thành công, 400 cho yêu cầu không hợp lệ, 404 cho không tìm thấy, 503 cho dịch vụ chưa cung cấp được chức năng. Quy tắc xử lý lỗi là hợp đồng của ứng dụng; lỗi database không được chuyển thành “đơn không tồn tại” để che vấn đề.</p>
+<p><strong>Database — cơ sở dữ liệu</strong> tổ chức dữ liệu và điều khiển cập nhật/truy vấn. <strong>Transaction — giao dịch</strong> là đơn vị cập nhật được database quản lý theo cơ chế của nó; <strong>commit — chấp nhận giao dịch</strong> là mốc database thông báo đã hoàn tất theo cấu hình độ bền. App trả 201 trước khi commit rồi commit thất bại sẽ khiến client tưởng đơn tồn tại. Cần xử lý thất bại và xác định mốc trả thành công. Độ bền còn phụ thuộc cấu hình database/lưu trữ; bài 23 và 30 giải thích các lớp ấy.</p>
+<p>Ứng dụng Python chỉ phục vụ file tĩnh ở bài 15/25 giúp thử mạng nhưng không đáp ứng yêu cầu lưu dữ liệu. Bạn có thể viết app bằng ngôn ngữ quen thuộc; không cần framework lớn. <strong>Framework — bộ khung phần mềm</strong> cung cấp cấu trúc/hàm dùng lại, không tự giải quyết quyền, backup hay tính đúng của giao dịch.</p>
+<h3>1.1. Khi client gửi lại yêu cầu thì sao?</h3>
+<p><strong>Retry — thử lại yêu cầu</strong> có thể xảy ra khi client không nhận phản hồi dù server đã commit. Gửi lại POST không có cơ chế nhận diện có thể tạo hai đơn. Với bản đầu của đồ án, ghi rõ POST tạo đơn không tự bảo đảm chống trùng và không tự động retry thao tác này trong công cụ đo.</p>
+<p>Nhánh nâng cao: thiết kế <strong>idempotency key — khóa nhận diện một thao tác để gửi lại không tạo thêm kết quả</strong> và lưu quan hệ khóa/kết quả theo giao dịch phù hợp. Phải xét cạnh tranh, thời gian giữ khóa, nội dung khác với cùng khóa và thử lỗi sau commit/trước phản hồi. Chỉ thêm header chưa tạo ra tính idempotent; nếu không làm nhánh này, trình bày giới hạn trung thực.</p>
+<h2>2. Ba máy chia trách nhiệm thế nào?</h2>
+<p><strong>VM — máy ảo</strong> có hệ điều hành khách riêng. <strong>Host — máy chạy các VM</strong> vẫn cung cấp CPU, bộ nhớ và lưu trữ vật lý; ba VM cùng host chưa độc lập trước host hỏng. <strong>Kernel — nhân hệ điều hành</strong> của mỗi guest quản lý tài nguyên mà VM nhìn thấy. <strong>Process — tiến trình</strong> là một lần chạy chương trình; có PID, mã số nhận diện, và danh tính/quyền của nó.</p>
+<p><strong>Proxy — chương trình trung gian đứng trước app</strong> nhận yêu cầu rồi tạo trao đổi đến app. <strong>Backend — bên phục vụ phía sau</strong> ở đây là app. <strong>Control machine — máy điều khiển cấu hình</strong> chạy công cụ quản trị/tự động hóa; có thể là host lab. <strong>Monitoring — phần giám sát</strong> thu tín hiệu và thực hiện kiểm tra; có thể đặt cùng control machine để giảm nhu cầu máy, nhưng phải ghi ranh giới đó.</p>
+<pre><code class="language-text">Client lab ─HTTP→ Proxy VM ─HTTP→ App VM ─giao thức DB→ Database VM
+                     |              |                       |
+                     +──── log/metric/probe ────────────────+
+                                      |
+                                      v
+                              Nơi quan sát của lab
+
+Database + config ─backup nhất quán→ kho ngoài miền lỗi đã chọn
+                                              |
+                                              v
+                                    VM/database restore mới
+Control machine ─cấu hình có phiên bản→ các VM đích
+</code></pre>
+<p>Đọc hàng đầu là đường nghiệp vụ; hàng giữa là đường quan sát; hàng dưới là đường phục hồi và điều khiển. Proxy không dùng kết nối client nguyên xi làm kết nối database. Mất đường giám sát khác mất đường request, nhưng có thể làm chậm phát hiện sự cố.</p>
+<p><strong>CPU — bộ xử lý thực thi lệnh</strong> và <strong>RAM — bộ nhớ làm việc</strong> là tài nguyên host phải chia cho guest. <strong>vCPU — CPU logic guest thấy</strong> cần được host lập lịch. Tổng RAM cấp cho VM cộng RAM host và công cụ đo phải phù hợp máy thực. Một kế hoạch minh họa có proxy nhỏ hơn app/database; đừng coi số VM là tiêu chí mạnh hơn khả năng chạy ổn định.</p>
+<p>Nếu không đủ tài nguyên, gộp vai trò hoặc dùng ít VM hơn và ghi rõ: app/database cùng VM chia sẻ miền lỗi, không thử được mất máy độc lập theo sơ đồ ba VM. Không tuyên bố đã thử ba máy chỉ vì có ba process. Chương 37 giúp đọc các lớp host/guest và giới hạn số đo.</p>
+<h3>2.1. Vẽ đường mạng và đường quản trị trước khi mở cổng</h3>
+<p><strong>IP — địa chỉ lớp mạng</strong> giúp tìm đường đến máy. <strong>Port — số cổng giao tiếp</strong> giúp chọn ứng dụng trên địa chỉ. <strong>Socket — đối tượng giao tiếp ứng dụng mở để trao đổi dữ liệu</strong> được kernel quản lý. <strong>Bind — gắn socket vào địa chỉ/cổng cục bộ</strong> chọn nơi nhận; <strong>listener — điểm chờ kết nối</strong> thể hiện bằng <code>ss -lnt</code>. <strong>Route — đường định tuyến</strong> chọn cách đến IP; <strong>firewall — bộ lọc lưu lượng</strong> quyết định những gói được phép theo quy tắc.</p>
+<p>Bảng mẫu cho mạng lab riêng, địa chỉ thực phải lấy từ môi trường của bạn:</p>
+<table>
+<thead>
+<tr>
+<th>Vai trò</th>
+<th>Địa chỉ minh họa</th>
+<th>Điểm dịch vụ</th>
+<th>Bên được phép kết nối</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Proxy</td>
+<td>192.168.56.10</td>
+<td>HTTP 8081</td>
+<td>Client lab đã chọn</td>
+</tr>
+<tr>
+<td>App</td>
+<td>192.168.56.11</td>
+<td>HTTP 8080</td>
+<td>Proxy và đường kiểm tra quản trị đã định</td>
+</tr>
+<tr>
+<td>Database PostgreSQL</td>
+<td>192.168.56.12</td>
+<td>TCP 5432</td>
+<td>App và đường backup/restore quản trị đã định</td>
+</tr>
+<tr>
+<td>Control machine</td>
+<td>Theo mạng thực</td>
+<td>SSH đến VM</td>
+<td>Chỉ đường quản trị phù hợp</td>
+</tr>
+</tbody>
+</table>
+<p>Đây là ví dụ mạng riêng, không yêu cầu thay IP host. <strong>SSH — giao thức quản trị từ xa có mã hóa</strong> cần xác minh khóa máy chủ và quyền đăng nhập như bài 27. Có thể dùng mạng nội bộ/host-only theo hypervisor — bộ quản lý VM — để giới hạn lab; phân biệt với bridge đưa VM vào mạng ngoài. Ghi đường client→proxy, proxy→app, app→database, control→các VM và đường về; không chỉ một danh sách cổng.</p>
+<p>App/database nên nghe đúng địa chỉ lab cần thiết. <code>127.0.0.1</code> trong App VM chỉ quay về chính VM đó: Proxy VM không vào được listener loopback của app bằng IP app. Ngược lại, <code>0.0.0.0</code> không tự vượt firewall; cần kiểm tra từ máy đúng nguồn. Không áp ruleset chặn toàn bộ lên máy đang cần quản trị.</p>
+<p><strong>TLS — cơ chế bảo vệ kết nối bằng mã hóa/xác minh theo cấu hình</strong> dùng với HTTPS, tức HTTP qua TLS. Nếu lab dùng HTTP trên mạng riêng, ghi rõ chưa mã hóa/chứng thực chặng ấy. Nhánh TLS phải kiểm tra tên máy, chuỗi tin cậy, hạn chứng chỉ và đồng hồ; không dùng <code>curl -k</code> làm điều kiện nghiệm thu. HTTPS tại proxy chưa chứng minh app/database được bảo vệ cùng cách. <a href="https://nginx.org/en/docs/http/ngx_http_proxy_module.html">Nginx proxy module</a>.</p>
+<h2>3. Dữ liệu, danh tính và phiên bản cần được quản lý ra sao?</h2>
+<p><strong>SQL — ngôn ngữ truy vấn/cập nhật dữ liệu</strong> được app gửi database. <strong>Schema — cấu trúc dữ liệu của ứng dụng</strong> mô tả bảng, cột và ràng buộc; trong PostgreSQL schema còn có nghĩa không gian tên chứa đối tượng. <strong>Constraint — ràng buộc</strong> giúp database từ chối dữ liệu không hợp lệ, chẳng hạn ID trùng hoặc số tiền âm.</p>
+<p>Một bảng PostgreSQL mẫu để viết vào migration của đồ án, chỉ áp lên database lab mới đã xác nhận:</p>
+<pre><code class="language-sql">CREATE TABLE orders (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    amount integer NOT NULL CHECK (amount &gt;= 0),
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+</code></pre>
+<p><code>IDENTITY</code> tạo mã theo cơ chế database; <code>PRIMARY KEY</code> bảo đảm khóa chính nhận diện hàng; <code>NOT NULL</code> không chấp nhận thiếu giá trị; <code>CHECK</code> kiểm tra số tiền không âm. <code>timestamptz</code> lưu mốc thời gian có quy tắc biểu diễn theo timezone — múi giờ — của phiên; không mặc định chuỗi in ở mọi máy giống nhau. ID có thể có khoảng trống, không dùng tính liên tục của ID để chứng minh không mất đơn. Đối chiếu <a href="https://www.postgresql.org/docs/current/sql-createtable.html">PostgreSQL CREATE TABLE</a> với phiên bản đang dùng.</p>
+<p><strong>Parameterized query — truy vấn có tham số tách khỏi câu lệnh</strong> giúp thư viện/database xử lý dữ liệu đầu vào như giá trị, không ghép thành mã SQL bằng chuỗi. <strong>SQL injection — đưa đầu vào thành lệnh SQL ngoài ý muốn</strong> có thể xảy ra khi ghép chuỗi sai. Dùng cơ chế tham số đúng driver, kiểm tra kiểu/giới hạn đầu vào và giới hạn kích thước request; không chỉ thay vài dấu nháy bằng tay. <a href="https://www.postgresql.org/docs/current/libpq-exec.html">Ví dụ tách tham số trong libpq của PostgreSQL</a> minh họa nguyên tắc; cú pháp placeholder phải theo thư viện mà app thật dùng.</p>
+<p><strong>User/role — danh tính và tập quyền</strong> trong database khác user Linux chạy process. <strong>Permission — quyền thao tác</strong> quyết định danh tính được làm gì. App nên dùng user hệ điều hành riêng và quyền database cần cho tạo/đọc đơn; không dùng tài khoản quản trị database chỉ vì kết nối dễ hơn. Quyền migrate và quyền chạy app có thể tách riêng.</p>
+<p><strong>Secret — dữ liệu bí mật</strong> như mật khẩu hoặc khóa riêng phải ở cơ chế cấu hình được bảo vệ phù hợp, không nằm trong Git, log, command line hoặc hồ sơ bằng chứng. <strong>Git — công cụ quản lý lịch sử thay đổi</strong> giữ phiên bản cấu hình/mã; <strong>commit — mốc phiên bản Git</strong> khác commit database ở mục 1. Ghi loại commit bạn nói đến để tránh nhập nhằng.</p>
+<p><strong>Artifact — sản phẩm triển khai</strong> gồm gói/file chương trình đúng phiên bản; <strong>release — lần phát hành</strong> kết hợp artifact, cấu hình và phiên bản schema. Một nhãn “v2” chưa đủ nếu mỗi máy cài file khác. Ghi checksum — dấu kiểm tra byte — hoặc mốc nguồn cùng cách build và các phụ thuộc. <strong>Migration — bước đổi cấu trúc/nội dung dữ liệu</strong> cần có điều kiện chạy và kiểm tra; rollback chương trình không tự đảo dữ liệu.</p>
+<h2>4. Các mốc thực hiện: biết khi nào được đi tiếp</h2>
+<h3>Mốc A — thiết kế và chuẩn bị đường phục hồi</h3>
+<p>Viết sơ đồ, bảng IP/port, dependency — các thành phần phụ thuộc — và <strong>failure domain — phạm vi có thể hỏng cùng nhau</strong>, như một host hoặc một ổ. Ghi tài nguyên máy thật và VM, dữ liệu sẽ nằm ở đâu, người quản trị lấy secret ở đâu và cách vào console — đường điều khiển VM không phụ thuộc SSH — khi mạng lỗi.</p>
+<p><strong>Acceptance criteria — điều kiện nghiệm thu</strong> là dấu hiệu cụ thể để kết luận mốc đạt. Mốc A đạt khi người khác đọc tài liệu biết client gọi đâu, app dùng database nào, nơi backup và cách kiểm chứng từng đường. Không coi một sơ đồ đẹp là kiểm tra mạng đã hoạt động.</p>
+<h3>Mốc B — dựng baseline có lưu dữ liệu</h3>
+<p><strong>Baseline — trạng thái mốc được chấp nhận</strong> là phiên bản/cấu hình/workload trước các thay đổi thử. Dựng app/database rồi proxy, theo đường dữ liệu trước khi thêm đo tải. Với <strong>systemd — bộ quản lý dịch vụ</strong> trên distro dùng nó, <strong>unit — mô tả đối tượng quản lý</strong> khai user, thư mục, lệnh chạy và vòng đời. Distro — bản phân phối — khác có thể dùng manager khác; ghi rõ công cụ thực tế.</p>
+<p>Nghiệm thu theo thứ tự: tạo một đơn → đọc đúng ID/amount → khởi động lại app → đọc lại cùng đơn → khởi động lại VM theo kế hoạch lab → kiểm tra dịch vụ và dữ liệu. <code>enabled</code> của unit là cấu hình kích hoạt; <code>active</code> là trạng thái manager, cả hai không thay yêu cầu đọc đơn thật. <strong>Graceful shutdown — dừng có phối hợp</strong> cần ngừng nhận việc mới và xử lý việc dở trong thời hạn đã chọn; báo process thoát bình thường chưa chứng minh không mất request đang chạy.</p>
+<h3>Mốc C — tự động hóa có thể dựng lại</h3>
+<p><strong>Automation — tự động hóa thao tác</strong> biểu diễn cấu hình thành công việc có thể chạy lại. <strong>Ansible inventory — danh sách máy đích/cách kết nối</strong> chọn đúng VM; <strong>playbook — mô tả tác vụ</strong> dùng module — công cụ thực hiện loại việc — để đưa máy đến trạng thái mong muốn.</p>
+<p><strong>Idempotency — áp dụng lại không tạo thay đổi vô nghĩa khi trạng thái đã đúng</strong> phải được kiểm tra bằng lần chạy thứ hai và trạng thái thực. <strong>Drift — sai lệch khỏi cấu hình chuẩn</strong> được tạo bằng sửa một file lab rồi chạy lại để thấy công cụ đưa về đúng. <code>--check</code> dự báo theo hỗ trợ module; không tự thử chức năng hay bảo đảm mọi tác vụ đều không thực hiện. <a href="https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_checkmode.html">Ansible check/diff mode</a>.</p>
+<p>Nghiệm thu: dựng từ VM sạch hoặc bản clone đã biết trạng thái, không phụ thuộc file đã chép tay trước; chạy lại đúng cấu hình; kiểm tra API; tạo drift có kiểm soát rồi sửa; ghi phiên bản công cụ. Không cần ép <code>changed=0</code> nếu task đọc/khởi tạo thật có lý do riêng, nhưng phải giải thích và loại restart vô điều kiện không cần thiết.</p>
+<h3>Mốc D — nhìn dịch vụ từ người dùng rồi đến thành phần</h3>
+<p><strong>Probe — yêu cầu kiểm tra chủ động</strong> từ client lab gọi chức năng. <strong>Log — nhật ký sự kiện</strong> có timestamp — mốc ngày giờ — và ngữ cảnh. <strong>Metric — số đo theo thời gian</strong> cho mức dùng/xu hướng, như request/error/duration; <strong>trace — dấu vết nối các đoạn xử lý của một request</strong> giúp tìm chặng chậm nếu bạn triển khai nó.</p>
+<p>Giữ log có thời gian và ID request khi phù hợp; metric dùng nhãn có số loại giới hạn, không tạo một chuỗi cho mọi ID đơn/người dùng. Đồ án cơ bản có thể dùng probe và log có cấu trúc để tính request/error/duration; nếu chưa triển khai trace, ghi rõ thay vì đặt mục “trace” rỗng như đã đo.</p>
+<p><strong>SLI — chỉ số đo mức phục vụ</strong> có định nghĩa tử/mẫu số; <strong>SLO — mục tiêu SLI trên cửa sổ</strong> được tự đặt cho đồ án. Ví dụ minh họa: mọi yêu cầu đọc hợp lệ được tính, tốt khi dữ liệu đúng, HTTP 200 và thời gian≤ngưỡng đã chọn. <strong>Latency — thời gian từ mốc bắt đầu đến mốc phản hồi</strong> cần cùng ranh giới; <strong>p99 — phân vị 99%</strong> phải ghi cách tính và số mẫu. 20 probe chỉ giúp thử cách tính, không chứng minh SLO tháng.</p>
+<p>Nghiệm thu: probe ngoài app nhìn được lỗi backend, log có thể liên hệ đúng mốc/cấu hình, và bạn tính được số tốt/tổng từ dữ liệu thô. Một mẫu alert — cảnh báo — phải nêu triệu chứng, phạm vi, ngưỡng/cửa sổ, nơi xem bằng chứng và bước xử lý. Chưa thử đường nhận thông báo thì ghi rõ; không cần gửi thông báo tới hệ thật.</p>
+<h3>Mốc E — backup và recovery thật sang đích mới</h3>
+<p><strong>Backup — bản sao phục vụ khôi phục</strong> phải nhất quán theo phương pháp database. <strong>Restore — dựng lại dữ liệu từ bản sao</strong> là một bước của <strong>recovery — phục hồi chức năng dịch vụ</strong>. <strong>RPO — mục tiêu mức dữ liệu có thể mất theo thời gian</strong> và <strong>RTO — mục tiêu thời gian phục hồi</strong> phải có mốc đo/phạm vi rõ.</p>
+<p>Chọn phương án PostgreSQL theo phiên bản và yêu cầu: dump logic bằng <code>pg_dump</code> hay quy trình vật lý/nhật ký phù hợp. Định dạng custom dùng <code>pg_restore</code>, SQL thuần dùng <code>psql</code>; dump một database không tự giữ mọi role/đối tượng chung. Không copy thư mục dữ liệu đang chạy như thay thế phương pháp được hỗ trợ. <a href="https://www.postgresql.org/docs/current/backup.html">PostgreSQL Backup and Restore</a>, <a href="https://www.postgresql.org/docs/current/app-pgdump.html">pg_dump</a>.</p>
+<p>Nghiệm thu: tạo các bản ghi đã biết → backup → lưu bản cùng thông tin phục hồi ngoài miền lỗi đã chọn → dựng VM/database đích mới → restore và dựng app trỏ đích mới → đọc các bản ghi, kiểm tra số lượng/tổng tiền/quyền. Đừng ghi đè database nguồn để “thử restore”. Điểm backup có thể thiếu các đơn tạo sau nó; đo và đối chiếu RPO, không đổi mục tiêu sau khi thấy thiếu dữ liệu.</p>
+<p>Mục tiêu minh họa “phục hồi chức năng đọc đơn trong 30 phút” chỉ có nghĩa khi tính cả lấy bản sao/khóa, chuẩn bị đích, restore, cấu hình và kiểm tra. Thời gian <code>pg_restore</code> riêng không phải RTO toàn dịch vụ. Nếu kho nằm trên cùng host, ghi chưa bảo vệ trước mất host; cần một đích phù hợp miền lỗi muốn thử.</p>
+<h3>Mốc F — đo hiệu năng và kiểm tra một thay đổi</h3>
+<p><strong>Workload — kiểu/lượng công việc</strong> gồm dữ liệu, tỷ lệ đọc/ghi, số client và tốc độ gửi. <strong>Concurrency — số công việc đang thực hiện đồng thời</strong> khác request/giây. <strong>Throughput — lượng công việc hoàn tất mỗi giây</strong> khác tốc độ gửi khi lỗi/hàng đợi tăng. <strong>Bottleneck — thành phần giới hạn mục tiêu đang đo</strong> phải có bằng chứng, không chỉ tài nguyên trông bận nhất.</p>
+<p>Ghi dataset — tập dữ liệu —, số bản ghi/kích thước, phiên bản, tài nguyên, thời lượng, warm-up — giai đoạn làm ổn định cache/kết nối nếu thiết kế có — và điểm đo. Thử tải nhỏ trước, tăng có hạn và theo dõi client lẫn server; công cụ tạo tải cũng có thể là nút thắt. Không tự retry POST khi đo nếu app chưa chống trùng.</p>
+<p>Nghiệm thu: baseline lặp được → giả thuyết có thể bác bỏ → thay một biến → đo lại cùng workload → kiểm tra tính đúng dữ liệu → ghi kết luận và giới hạn. Ví dụ tăng worker — process/luồng xử lý — có thể giúp khi CPU còn chỗ nhưng cũng tăng kết nối database. Nếu kết quả không tốt hơn, giữ kết quả đó trong báo cáo; không xóa lượt bất lợi để chọn một con số đẹp.</p>
+<h3>Mốc G — diễn tập lỗi, phục hồi và bàn giao</h3>
+<p><strong>Failure drill — diễn tập một lỗi được chủ động tạo trong lab</strong> gồm trạng thái trước, thao tác gây lỗi, bằng chứng và phục hồi. <strong>Runbook — hướng dẫn thao tác vận hành</strong> ghi thứ tự, điều kiện, dấu đạt/lỗi và cách dừng. <strong>Postmortem — báo cáo học từ sự cố</strong> phân tích ảnh hưởng, bằng chứng, nguyên nhân/yếu tố góp phần và hành động cải thiện.</p>
+<p>Thử một lỗi mỗi lượt trên VM/bản sao riêng, ghi timeline — chuỗi mốc thời gian — rồi đưa hệ về baseline có kiểm chứng. Bằng chứng không đủ thì kết luận chưa xác định, kèm phép đo tiếp; đừng gán nguyên nhân cho thay đổi gần nhất chỉ vì xảy ra gần nhau. <a href="https://sre.google/workbook/incident-response/">Google SRE: incident response</a>.</p>
+<h2>5. Lab nghiệm thu API: lệnh phải chứng minh được chức năng nào?</h2>
+<p>Phần này chỉ chạy <strong>sau khi bạn đã triển khai hợp đồng ở mục 1</strong> trên lab và có curl/Python 3. Nó không tự dựng ứng dụng/database. Dùng Bash, thay URL bằng proxy lab thật, chỉ tạo đơn giả; không dùng endpoint sản phẩm thật.</p>
+<pre><code class="language-bash">acceptance_dir=$(mktemp -d)
+cd &quot;$acceptance_dir&quot; || exit 1
+base_url='http://192.168.56.10:8081'
+curl --noproxy '*' --silent --show-error --max-time 5 --fail \
+    &quot;$base_url/health/ready&quot;
+</code></pre>
+<p><code>mktemp -d</code> tạo thư mục mới tránh đè kết quả cũ; <code>--noproxy '*'</code> thử trực tiếp bỏ proxy từ biến môi trường của curl. <code>--max-time</code> giới hạn tổng thời gian; <code>--fail</code> làm nhiều lỗi HTTP thành mã lỗi công cụ. Chỉ đi tiếp khi đúng dịch vụ lab đã sẵn sàng. IP trong bài là minh họa; nếu khác hoặc chưa dựng được, dừng để sửa tiền đề. Đối chiếu tùy chọn qua <a href="https://curl.se/docs/manpage.html">manual curl</a> của bản đang cài.</p>
+<p>Tạo đơn, giữ body/mã HTTP và đọc ID từ JSON:</p>
+<pre><code class="language-bash">if http_code=$(curl --noproxy '*' --silent --show-error --max-time 5 \
+    --output created.json --write-out '%{http_code}' \
+    -H 'Content-Type: application/json' \
+    --data '{&quot;amount&quot;:100}' &quot;$base_url/orders&quot;); then
+    transport_status=0
+else
+    transport_status=$?
+fi
+printf 'transport=%s HTTP=%s\n' &quot;$transport_status&quot; &quot;$http_code&quot;
+cat created.json
+</code></pre>
+<p><strong>Header — trường thông tin đầu thông điệp</strong> <code>Content-Type</code> nói body là JSON. <code>--data</code> gửi body và curl chọn POST trong trường hợp này. Mã thoát curl nói trao đổi đã hoàn tất theo công cụ, mã HTTP nói ứng dụng trả loại kết quả nào. Không dùng <code>--fail</code> ở bước này để giữ riêng hai lớp; cần <code>transport=0</code> và HTTP 201 mới đi tiếp. Timeout sau POST không chứng minh đơn chưa được tạo; đối chiếu dữ liệu trước khi gửi lại.</p>
+<pre><code class="language-bash">order_id=$(python3 - &lt;&lt;'PY'
+import json
+with open('created.json') as source:
+    result = json.load(source)
+value = result['id']
+if not isinstance(value, int) or isinstance(value, bool) or value &lt;= 0:
+    raise SystemExit('Expected a positive integer id according to the lab contract')
+if result.get('amount') != 100:
+    raise SystemExit('Unexpected amount')
+print(value)
+PY
+) || exit 1
+curl --noproxy '*' --silent --show-error --max-time 5 --fail \
+    --output read.json &quot;$base_url/orders/$order_id&quot;
+python3 - &lt;&lt;'PY'
+import json
+with open('created.json') as source:
+    created = json.load(source)
+with open('read.json') as source:
+    read = json.load(source)
+if read['id'] != created['id'] or read['amount'] != 100:
+    raise SystemExit('Read result does not match the created order')
+print('create/read content verified')
+PY
+</code></pre>
+<p>Kiểm tra ID/amount mới chứng minh đọc lại đúng một đơn theo hợp đồng; HTTP 200 một mình có thể chứa nội dung sai. Sau khởi động lại app/VM theo runbook, dùng <strong>cùng ID đã lưu</strong> để đọc lại. Tạo đơn khác rồi đọc nó không kiểm tra dữ liệu cũ còn tồn tại.</p>
+<p>Thử dữ liệu sai:</p>
+<pre><code class="language-bash">bad_code=$(curl --noproxy '*' --silent --show-error --max-time 5 \
+    --output rejected.json --write-out '%{http_code}' \
+    -H 'Content-Type: application/json' \
+    --data '{&quot;amount&quot;:-1}' &quot;$base_url/orders&quot;)
+printf 'invalid request HTTP=%s\n' &quot;$bad_code&quot;
+cat rejected.json
+</code></pre>
+<p>Kỳ vọng 400 và nội dung lỗi theo hợp đồng. Kiểm tra thêm số bản ghi/nhật ký truy vấn phù hợp để xác nhận không tạo đơn cho yêu cầu bị từ chối. Lệnh chỉ kiểm tra một trường hợp, chưa bao phủ JSON hỏng, sai kiểu, giới hạn kích thước hay cạnh tranh; thêm các trường hợp ấy vào bài nộp.</p>
+<p>Nếu chưa có app, bạn có thể kiểm tra cú pháp lệnh và bộ phân tích JSON với fixture — dữ liệu mẫu cố định — nhưng phải ghi chưa nghiệm thu API thật. Các kết quả kỳ vọng trong bài không được điền vào <code>evidence/</code> như số đo đã chạy.</p>
+<h2>6. Ma trận sự cố bắt buộc: tạo lỗi nào và nhìn vào đâu?</h2>
+<p>Trước mỗi lượt, ghi baseline, người thao tác, giới hạn thời gian, cách phục hồi, nơi console và tiêu chí dừng. Các bước tác động bên dưới là bài tập <strong>trên VM đồ án riêng</strong>, không áp dụng host đang dùng. Sau mỗi lượt, xác minh đọc đơn đúng qua proxy rồi mới thử lỗi tiếp.</p>
+<p>Các thuật ngữ dưới đây giúp đọc ma trận và chọn đúng lớp bằng chứng:</p>
+<p><strong>Drop-in — file bổ sung cấu hình một unit</strong> phải có tên/đường dẫn riêng để gỡ đúng phần vừa thêm. <strong>Journal — nhật ký manager thu</strong> không tự chứa mọi log ứng dụng nếu chương trình ghi nơi khác. <strong>Quota — hạn mức CPU</strong> có thể làm app bị trì hoãn dù host còn rảnh; <strong>throttle — tạm ngăn dùng CPU khi hết ngân sách</strong> cần được đo bằng counter thay đổi trong đúng cgroup. <strong>Cgroup — nhóm tiến trình được tính/điều khiển tài nguyên</strong> có giới hạn cha cũng ảnh hưởng con. <a href="https://docs.kernel.org/admin-guide/cgroup-v2.html">Kernel cgroups v2</a>.</p>
+<p><strong>DAC — quyền truy cập theo danh tính/chủ sở hữu</strong>, <strong>ACL — quyền bổ sung</strong>, <strong>MAC — chính sách truy cập bắt buộc</strong> là các lớp khác nhau; lỗi DAC rõ không cần tắt SELinux/AppArmor. <strong>FD — số nhận diện file đang mở của process</strong> còn giữ đối tượng sau <strong>unlink — xóa entry tên</strong>; <strong>filesystem — hệ tổ chức tệp</strong> vẫn có thể giữ block dù <code>du</code> không thấy tên. <strong>Inode — đối tượng thông tin file</strong> có thể là tài nguyên hữu hạn, nên đọc cả <code>df -h</code> và <code>df -i</code> khi điều tra đầy.</p>
+<table>
+<thead>
+<tr>
+<th>Tình huống</th>
+<th>Tạo lỗi có giới hạn trong lab</th>
+<th>Bằng chứng để phân biệt</th>
+<th>Điều kiện phục hồi</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Service không start</td>
+<td>Thay WorkingDirectory của unit app bằng drop-in riêng</td>
+<td>File cấu hình, <code>systemctl status</code>, journal, đường dẫn/permission</td>
+<td>Gỡ đúng drop-in lab, đọc lại unit, start, đọc đơn qua proxy</td>
+</tr>
+<tr>
+<td>Backend mất</td>
+<td>Dừng app theo manager, không dừng database cùng lượt</td>
+<td>Proxy còn listener, probe lỗi, error log kết nối upstream</td>
+<td>Start app, readiness và đọc đúng đơn đã có</td>
+</tr>
+<tr>
+<td>CPU throttle</td>
+<td>Hạn quota của unit app thử theo bài 36</td>
+<td><code>cpu.max</code>, delta <code>cpu.stat</code>, throughput/latency và host</td>
+<td>Trả quota về baseline, đo lại cùng workload</td>
+</tr>
+<tr>
+<td>Lỗi truy cập fixture</td>
+<td>Bỏ quyền đọc một file thử mà app thật sự cần</td>
+<td>UID/GID, đường dẫn, DAC/ACL, MAC nếu liên quan, log</td>
+<td>Trả đúng mode đã ghi, thử bằng process/danh tính thật</td>
+</tr>
+<tr>
+<td>Dung lượng khó giải thích</td>
+<td>File 32 MiB đã unlink nhưng còn mở theo bài 39</td>
+<td><code>/proc/PID/fd</code> hoặc lsof, delta df/du, link count</td>
+<td>Process lab đóng FD, kiểm tra phần lưu trữ được giải phóng theo FS</td>
+</tr>
+<tr>
+<td>Upstream/địa chỉ sai</td>
+<td>Sửa một địa chỉ/hostname trong bản config proxy lab</td>
+<td>Diff config, giải tên/route/listener, lỗi từng chặng</td>
+<td>Quay file config đúng, kiểm tra cú pháp rồi áp lại, đọc đơn</td>
+</tr>
+<tr>
+<td>Mất máy dữ liệu</td>
+<td>Ngừng dùng DB VM nguồn trong lượt đã backup; dựng đích mới</td>
+<td>Archive/chuỗi hợp lệ, bản ghi/tổng tiền, quyền và thời gian toàn tuyến</td>
+<td>App trỏ đúng đích phục hồi, kiểm chứng chức năng, báo RPO/RTO</td>
+</tr>
+</tbody>
+</table>
+<p>Không tạo đầy filesystem root; nếu muốn thử đầy đĩa, dùng volume — vùng lưu trữ — lab riêng có hạn dung lượng và dữ liệu bỏ được. Không gây <strong>kernel panic — lỗi khiến nhân không thể tiếp tục bình thường</strong> trên host. Nhánh crash kernel chỉ ở VM chuyên dụng đã có console/kdump — cơ chế lưu ảnh nhớ nhân để điều tra — và quy trình bài 34; không bắt buộc cho đồ án cơ bản.</p>
+<h2>7. Đo thay đổi và rollback bằng bằng chứng nào?</h2>
+<p><strong>Rollback — quay về trạng thái trước thay đổi</strong> cần chỉ rõ artifact, config và dữ liệu. <strong>Abort — dừng mở rộng thay đổi</strong> là quyết định khi điều kiện không đạt, chưa đồng nghĩa hệ đã quay lại. <strong>Canary — triển khai một phần nhỏ để đánh giá trước mở rộng</strong> cần đo riêng bản mới/cũ nếu có; nhìn số chung có thể che lỗi của phần nhỏ. <a href="https://sre.google/workbook/canarying-releases/">Google SRE: canarying releases</a>.</p>
+<p>Đồ án chỉ có một App VM có thể dùng clone độc lập để thử phiên bản mới; ghi rõ đây là thử trước trên môi trường khác, chưa phải canary traffic của cùng hệ. Sau thử, áp release có kiểm soát và kiểm tra. Với hai bản app, ghi cách chia traffic và cách gỡ bản mới, cùng khả năng đọc/ghi dữ liệu chung.</p>
+<p>Một runbook thay đổi phải chứa:</p>
+<ol>
+<li>Release cũ/mới, cấu hình và schema; kết quả health/nghiệp vụ mốc trước.</li>
+<li>Điểm backup đã restore thử, nơi lấy khóa/quyền; phạm vi mất dữ liệu nếu dùng điểm đó.</li>
+<li>Thao tác triển khai, tiêu chí dừng theo lỗi/latency/dữ liệu và thời lượng quan sát.</li>
+<li>Thao tác quay lại cụ thể, ai làm và cách xác nhận phục hồi.</li>
+<li>Dữ liệu tạo trong lúc bản mới hoạt động được xử lý thế nào.</li>
+</ol>
+<p>Ví dụ thay đổi chỉ cổng proxy có thể quay config cũ rồi nạp lại sau kiểm tra. Migration xóa cột mà bản cũ cần thì không thể hứa quay chương trình cũ là đủ. Thiết kế <strong>expand/contract — thêm phần tương thích trước, thu gọn sau</strong> có thể giữ một giai đoạn hai bản cùng đọc được, nhưng cần kiểm tra theo app; đừng restore backup cũ rồi lờ đi các đơn mới bị mất.</p>
+<h2>8. Hồ sơ bàn giao phải khiến người khác tự dựng được</h2>
+<p>Tạo bộ hồ sơ của đồ án; đây là cấu trúc <strong>người học cần làm</strong>, không phải các file đã có sẵn sau khi đọc bài:</p>
+<pre><code class="language-text">project/
+  README.md                 # điều kiện, dựng/chạy, kiểm tra nhanh
+  architecture.md           # vai trò, IP/port, đường dữ liệu, miền lỗi
+  automation/               # playbook, template, inventory mẫu không secret
+  app/                      # mã nguồn/phiên bản, API contract, migration
+  runbooks/                 # deploy, rollback, restore, xử lý sự cố
+  evidence/                 # log/số liệu thô đã loại secret, mốc phiên bản
+  reports/                  # benchmark, restore drill, postmortem
+</code></pre>
+<p><strong>Evidence — bằng chứng</strong> phải cho biết lệnh/đường đo, mốc thời gian, máy nào, phiên bản nào, workload nào và kết quả gốc. <strong>Report — báo cáo phân tích</strong> nối bằng chứng với kết luận; không thay dữ liệu gốc bằng một ảnh cắt mất dòng lỗi. Loại secret/dữ liệu nhạy cảm trước khi chia sẻ, nhưng ghi rõ phần bị loại để người đọc biết giới hạn đối chiếu.</p>
+<p>Một bảng báo cáo tối thiểu:</p>
+<table>
+<thead>
+<tr>
+<th>Báo cáo</th>
+<th>Cần ghi</th>
+<th>Điều không được suy ra từ một phép thử</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Benchmark</td>
+<td>Dataset, concurrency, thời lượng, client/server, p50/p99/max, lỗi, thay đổi</td>
+<td>Một lần nhanh chứng minh mọi tải đều nhanh</td>
+</tr>
+<tr>
+<td>Restore drill</td>
+<td>Điểm dữ liệu, nơi bản sao, thao tác, đích mới, truy vấn nghiệp vụ, thời gian</td>
+<td>Giải nén thành công chứng minh RTO dịch vụ</td>
+</tr>
+<tr>
+<td>Incident/postmortem</td>
+<td>Ảnh hưởng, timeline, giả thuyết, bằng chứng, giảm ảnh hưởng, điều chưa biết</td>
+<td>Restart hết lỗi chứng minh nguyên nhân đã xác định</td>
+</tr>
+<tr>
+<td>Deploy/rollback</td>
+<td>Artifact/config/schema trước/sau, gate và dữ liệu mới</td>
+<td>File cấu hình quay lại chứng minh mọi trạng thái quay lại</td>
+</tr>
+</tbody>
+</table>
+<p><strong>p50 — phân vị 50%</strong> là mốc giữa theo phương pháp chọn mẫu, còn <strong>max</strong> là mẫu lớn nhất quan sát, không là cận tuyệt đối. Ghi đủ số mẫu và cách tính; nếu không đủ dữ liệu cho kết luận, viết rõ và đề xuất phép đo tiếp.</p>
+<h2>9. Rubric đánh giá: điểm số phải gắn với dấu nghiệm thu</h2>
+<p><strong>Rubric — bảng tiêu chí chấm</strong> giúp người học tự đối chiếu. Tổng 100 điểm là quy ước đồ án, không chứng nhận chức danh nghề nghiệp.</p>
+<table>
+<thead>
+<tr>
+<th>Nhóm</th>
+<th style="text-align:right">Điểm tối đa</th>
+<th>Dấu đạt cụ thể</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hiểu cơ chế</td>
+<td style="text-align:right">20</td>
+<td>Vẽ và giải thích boot/process/CPU/memory/network/storage của hệ đã dựng, nêu ranh giới số đo</td>
+</tr>
+<tr>
+<td>Tái tạo và automation</td>
+<td style="text-align:right">20</td>
+<td>Dựng đích sạch từ tài liệu; lần chạy lại có lý do changed rõ; drift được sửa và chức năng vẫn đúng</td>
+</tr>
+<tr>
+<td>Vận hành/bảo mật</td>
+<td style="text-align:right">20</td>
+<td>Danh tính/quyền hẹp, secret ngoài hồ sơ, health/log, khởi động và cập nhật có đường phục hồi</td>
+</tr>
+<tr>
+<td>Điều tra và hiệu năng</td>
+<td style="text-align:right">20</td>
+<td>Giả thuyết kiểm chứng được, số đo cùng workload, lỗi và thay đổi không hiệu quả vẫn được giữ</td>
+</tr>
+<tr>
+<td>Restore và bàn giao</td>
+<td style="text-align:right">20</td>
+<td>Restore vào đích mới thật, kiểm tra dữ liệu/nghiệp vụ, RPO/RTO có mốc, runbook người khác làm được</td>
+</tr>
+</tbody>
+</table>
+<p>Có thể tự chia mỗi nhóm thành bốn tiêu chí 5 điểm: đạt đủ bằng chứng nhận 5, chỉ kế hoạch/minh họa nhận tối đa phần điểm bạn quy định trước, không có bằng chứng thì không tự chấm như đã làm. Gợi ý hoàn thành từ 80/100 <strong>và</strong> bắt buộc restore thật thành công, không đưa secret vào artifact bàn giao, có bằng chứng phục hồi các lỗi đã chọn.</p>
+<p>Nếu không có tài nguyên để thử đủ ba VM hoặc một nhánh quyền cao, báo phần chưa thực hiện và giới hạn. Tài liệu tốt không biến bước chưa làm thành đã làm; người hướng dẫn có thể điều chỉnh phạm vi đồ án trước khi chấm.</p>
+<h2>10. Lỗi thường gặp và tự bảo vệ quyết định kỹ thuật</h2>
+<table>
+<thead>
+<tr>
+<th>Vấn đề</th>
+<th>Hướng kiểm tra</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>API health 200 nhưng tạo đơn lỗi</td>
+<td>Readiness kiểm tra gì, quyền/kết nối DB, transaction và log của request thật</td>
+</tr>
+<tr>
+<td>Proxy truy cập được nhưng app/db lộ ra mạng không cần</td>
+<td>Listener, địa chỉ, route/firewall từ từng nguồn, cấu hình manager sở hữu</td>
+</tr>
+<tr>
+<td>CPU host thấp nhưng app chậm</td>
+<td>Quota/CPU được phép, chờ khóa, DB/network/storage, số đo trong VM/cgroup</td>
+</tr>
+<tr>
+<td>Tăng app replica làm lỗi DB tăng</td>
+<td>Pool kết nối, DB capacity, request/transaction mỗi giây và đường chờ</td>
+</tr>
+<tr>
+<td>Sau reboot đơn cũ biến mất</td>
+<td>Dữ liệu có ở vùng bền không, app trỏ DB nào, volume và cấu hình khởi động</td>
+</tr>
+<tr>
+<td>Backup xanh nhưng restore thiếu quyền/chức năng</td>
+<td>Phạm vi role/config/secret, phiên bản công cụ, kiểm tra nghiệp vụ trên đích</td>
+</tr>
+<tr>
+<td>Rollback “thành công” nhưng bản cũ không chạy</td>
+<td>Schema/dữ liệu đã đổi, cấu hình hiệu lực và artifact thực tế</td>
+</tr>
+<tr>
+<td>Báo cáo chỉ chứa lượt tốt nhất</td>
+<td>Giữ các lượt, điều kiện khác nhau, lỗi và giả thuyết bị bác bỏ</td>
+</tr>
+</tbody>
+</table>
+<p>Trả lời các câu bảo vệ sau bằng bằng chứng hệ của bạn, không chỉ định nghĩa:</p>
+<ol>
+<li>Proxy và app cùng host chết: dự phòng hiện tại giúp gì? <strong>Đối chiếu:</strong> phân biệt lỗi process/VM với mất host; chỉ ra thành phần/bản sao còn sống thật.</li>
+<li>App latency cao khi host CPU thấp: đo gì trước? <strong>Đối chiếu:</strong> giới hạn và CPU runnable của app, thời gian chờ khóa/I/O/upstream; phép đo phải đúng cgroup/VM và ranh giới.</li>
+<li>Dữ liệu được coi bền tại điểm nào? <strong>Đối chiếu:</strong> thời điểm commit/trả thành công, cấu hình DB/storage, phạm vi backup và phép restore đã thử; không dùng một fsync mẫu thay giao thức app.</li>
+<li>Thêm vCPU, replica hoặc đổi scheduler: bằng chứng nào khiến chọn? <strong>Đối chiếu:</strong> biết thiếu CPU, khả năng song song, giới hạn host/DB và phép thử một biến; tên công cụ không là lý do.</li>
+<li>Bản cũ không đọc schema mới thì rollback ra sao? <strong>Đối chiếu:</strong> có tương thích đã thử hoặc kế hoạch recovery/tiến lên sửa, xét cả dữ liệu mới và RPO.</li>
+<li>RTO mục tiêu 30 phút, restore SQL 5 phút nhưng dựng máy/lấy khóa/kiểm tra 40 phút: đạt chưa? <strong>Đối chiếu:</strong> chưa nếu mục tiêu là toàn chức năng; phải tính đủ các đoạn.</li>
+<li>Chạy lại playbook changed=0 nhưng HTTP lỗi: nghiệm thu automation đạt chưa? <strong>Đối chiếu:</strong> trạng thái mô tả có thể đúng trong khi chức năng sai; cần health/nghiệp vụ và cấu hình mong muốn hợp lệ.</li>
+<li>Một lần không gặp lỗi trong 20 request có chứng minh SLO 99,9% tháng? <strong>Đối chiếu:</strong> không; thiếu số mẫu/cửa sổ/tải đại diện và định nghĩa phù hợp.</li>
+</ol>
+<p><strong>Tự nhắc lại:</strong> bắt đầu bằng hợp đồng nghiệp vụ, chia vai trò và ranh giới, dựng baseline có dữ liệu, tự động hóa, quan sát, thử phục hồi, đo thay đổi rồi bàn giao bằng bằng chứng. Kết thúc đồ án, chọn nhánh học tiếp từ điểm yếu thực tế: vận hành SRE/platform, storage/network, embedded Linux hoặc phát triển kernel. <strong>SRE — kỹ thuật độ tin cậy dịch vụ</strong> và <strong>platform — nền tảng dùng chung để dựng/vận hành ứng dụng</strong> là hai hướng ứng dụng kiến thức; tên hướng không thay cho kỹ năng và bằng chứng.</p>
+<h2>Nguồn đối chiếu và phạm vi</h2>
+<ul>
+<li><a href="https://sre.google/workbook/table-of-contents/">Google SRE Workbook</a>, <a href="https://sre.google/workbook/incident-response/">incident response</a>, <a href="https://sre.google/workbook/canarying-releases/">canarying releases</a>: so sánh phương pháp vận hành/thay đổi với thiết kế đồ án, không sao chép mục tiêu của hệ khác.</li>
+<li><a href="https://nginx.org/en/docs/http/ngx_http_proxy_module.html">Nginx proxy module</a>, <a href="https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_checkmode.html">Ansible check/diff</a>: ranh giới proxy và dự báo tự động hóa; dùng manual khớp bản cài.</li>
+<li><a href="https://www.postgresql.org/docs/current/sql-createtable.html">PostgreSQL CREATE TABLE</a>, <a href="https://www.postgresql.org/docs/current/backup.html">backup</a>, <a href="https://www.postgresql.org/docs/current/app-pgdump.html">pg_dump</a>: dữ liệu và phục hồi; đường <code>current</code> thay theo bản ổn định, chọn nhánh đúng server/công cụ.</li>
+<li><a href="https://docs.kernel.org/admin-guide/cgroup-v2.html">Kernel cgroups v2</a>: CPU/memory trong phạm vi nhóm; sysstat, tracing, VM và build kernel được dẫn nguồn cụ thể ở bài 31–39.</li>
+</ul>
+<p>Các hợp đồng, IP và mục tiêu trong bài là mẫu thiết kế đồ án. Không có kết quả benchmark, restore VM hay diễn tập sự cố được coi là đã thực hiện chỉ vì xuất hiện trong bảng.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Đồ án</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../01-capstone-freertos-bridge/README.html">← 09.01</a> · <a href="../../ROADMAP.html">Chọn phần tiếp theo</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>07.01 · Nền tảng mạng Linux</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>07.01 · Nền tảng mạng Linux</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình và vận hành mạng</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-linux-networking/README.html">07.02 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L24</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Máy gửi tìm địa chỉ MAC của ai?</h2>
+<p><img src="diagrams/24.drawio.svg" alt="Đích ngoài mạng → Chọn gateway → Tra MAC gateway" /></p>
+<p><strong>Cơ chế.</strong> Qua Ethernet và IPv4, bảng định tuyến chọn chặng kế tiếp. Khung được giao cho router cục bộ trong khi địa chỉ IP đích vẫn là máy ở xa.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Nếu <code>ip route get 192.0.2.8</code> hiện via 10.0.0.1, tìm 10.0.0.1 trong <code>ip neigh</code>. Bảng có thể chưa có mục nếu chưa phát lưu lượng.</p>
+<p><a href="diagrams/24.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../03-service-firewall/README.html">Liên hệ bài 25 — Dịch vụ mạng, reverse proxy và firewall</a></p>
+<h2>Mục tiêu: biết kiểm tra lớp nào khi không truy cập được dịch vụ</h2>
+<p>Giả sử VM A cần đọc trang web từ VM B. Gõ URL bị lỗi: có thể tên chưa được đổi thành địa chỉ, không có đường đi, dịch vụ chỉ nhận kết nối nội bộ, hoặc kết nối đã thành công nhưng trang web không tồn tại. Các nguyên nhân đó nằm ở những lớp khác nhau; đổi DNS không sửa được listener sai địa chỉ.</p>
+<p><strong>VM — máy ảo</strong> là máy tính mô phỏng chạy hệ điều hành riêng. Bài có lab cục bộ dùng một máy Linux và phần mở rộng hai VM cùng mạng thử. Không đổi địa chỉ, route, DNS hay firewall trên máy đang làm việc. Nên đã học bài 15; bài vẫn nhắc khái niệm nền tại chỗ.</p>
+<p>Sau bài này, bạn cần giải thích đường đi ứng dụng → TCP/UDP → IP → đường truyền; đọc địa chỉ/prefix, route và neighbor; phân biệt DNS, DHCP và gateway; quan sát socket và hiểu giới hạn của ping/capture. Lab tạo máy chủ HTTP nhỏ chỉ trên loopback, không phụ thuộc Internet hoặc dịch vụ đã có từ bài trước.</p>
+<h2>1. Khi gõ URL, chương trình cần biết những gì?</h2>
+<p><strong>URL — địa chỉ tài nguyên</strong> mô tả cách truy cập, tên máy và phần tài nguyên, ví dụ <code>http://127.0.0.1:18080/index.html</code>. <strong>HTTP — giao thức trao đổi yêu cầu/kết quả web</strong> quy định client yêu cầu đường dẫn nào và server trả trạng thái/nội dung gì. <strong>Client — bên yêu cầu</strong>, như <code>curl</code>; <strong>server — bên phục vụ</strong>, như Python trong lab. <strong>Giao thức</strong> là quy tắc các bên dùng để hiểu dữ liệu gửi/nhận.</p>
+<p><strong>IP address — địa chỉ IP</strong> là địa chỉ ở lớp mạng dùng để xác định đích/nguồn và tìm đường đi. <strong>Port — cổng giao tiếp</strong> là số giúp TCP/UDP chọn đúng đầu giao tiếp trên một địa chỉ, ví dụ <code>18080</code> cho server thử và <code>22</code> thường dùng SSH. Một số port không tự chứng minh dịch vụ tương ứng đang chạy. <strong>Socket — đầu giao tiếp mà ứng dụng mở</strong> là đối tượng kernel quản lý để nhận/gửi dữ liệu; socket có loại và trạng thái, không phải lỗ cắm vật lý.</p>
+<p><strong>Kernel — nhân hệ điều hành</strong> là phần lõi quản lý CPU, bộ nhớ và giao tiếp thiết bị. <strong>Process — tiến trình</strong> là một lần chương trình đang chạy; process server yêu cầu kernel mở socket. <strong>Bind — gắn socket vào địa chỉ/cổng cục bộ</strong> chọn nơi ứng dụng nhận dữ liệu. Với TCP, <strong>listener — socket chờ kết nối</strong> được đưa vào trạng thái lắng nghe; <code>ss -lnt</code> xem các listener TCP.</p>
+<p>Địa chỉ <code>127.0.0.1</code> thuộc <strong>loopback — đường giao tiếp quay về cùng môi trường mạng</strong>, thường qua interface <code>lo</code>. <strong>Interface — giao diện mạng</strong> là điểm kernel gửi/nhận, có thể là card Ethernet thật, Wi-Fi hoặc giao diện ảo. <strong>Network namespace — phạm vi mạng riêng</strong> có tập interface, route và socket riêng; container có thể có namespace khác. Vì vậy <code>127.0.0.1</code> trong hai container không mặc định là cùng server. Xem <a href="https://man7.org/linux/man-pages/man7/ip.7.html">ip(7)</a>.</p>
+<h2>2. TCP, UDP, IP và Ethernet chia nhau việc gì?</h2>
+<p><strong>TCP</strong> cung cấp luồng byte có thứ tự, truyền lại khi cần và cơ chế điều tiết. <strong>Byte</strong> là đơn vị 8 bit ở đây. TCP phù hợp khi ứng dụng cần dòng dữ liệu đáng tin cậy, như nhiều kết nối HTTP. Nhưng TCP <strong>không giữ ranh giới thông điệp</strong>: gửi hai khối có thể được nhận trong một lần đọc hoặc nhiều lần đọc. Ứng dụng phải có quy tắc riêng để biết một yêu cầu kết thúc ở đâu. Khi lỗi mạng kéo dài, TCP cũng có thể báo thất bại, không cam kết kết nối sống mãi. Xem <a href="https://man7.org/linux/man-pages/man7/tcp.7.html">tcp(7)</a>.</p>
+<p><strong>UDP</strong> gửi từng <strong>datagram — khối dữ liệu có ranh giới riêng</strong>. Nó không tự cam kết đến nơi, đúng thứ tự hoặc không trùng; ứng dụng phải chọn cơ chế bổ sung nếu cần. “Không có bắt tay TCP” không đồng nghĩa UDP luôn nhanh hơn hoặc không thể có khái niệm phiên ở lớp ứng dụng. Xem <a href="https://man7.org/linux/man-pages/man7/udp.7.html">udp(7)</a>.</p>
+<p><strong>IP</strong> mang dữ liệu thành <strong>packet — gói ở lớp mạng</strong> và cung cấp địa chỉ phục vụ <strong>routing — định tuyến</strong>, tức chọn đường gửi đến đích. <strong>Ethernet</strong> là công nghệ liên kết cục bộ; trên Ethernet, <strong>frame — khung dữ liệu lớp liên kết</strong> chứa packet IP cùng thông tin giao tiếp tại liên kết đó. <strong>MAC address — địa chỉ lớp liên kết</strong> chọn đầu nhận trên liên kết Ethernet; nó không thay địa chỉ IP để tìm đường qua Internet. Chữ MAC ở bài mạng là địa chỉ này, khác cơ chế kiểm soát truy cập bắt buộc cũng viết MAC ở bài 26.</p>
+<pre><code class="language-text">Client muốn GET /index.html
+    |
+HTTP: cấu trúc yêu cầu web
+    |
+TCP: dòng byte giữa hai đầu địa chỉ/cổng
+    |
+IP: địa chỉ đích và route tới đích
+    |
+Interface/link: đưa dữ liệu qua liên kết tiếp theo
+    |
+Server: giải ngược các lớp, đọc yêu cầu và trả kết quả
+</code></pre>
+<p>Đọc từ trên xuống: lớp trên giao dữ liệu cho lớp dưới, mỗi lớp giải quyết một trách nhiệm. Đây là sơ đồ HTTP chạy trên TCP của lab; không phải mọi HTTP hiện đại đều chạy trực tiếp trên TCP. Với loopback không cần card Ethernet hay ARP cho một máy bên ngoài. Nếu đi qua router — thiết bị/hệ thống chuyển packet giữa các mạng — thông tin liên kết thay đổi qua từng chặng, còn IP đích phục vụ đường đi toàn tuyến trừ khi cơ chế dịch địa chỉ can thiệp.</p>
+<h2>3. <code>/24</code> nói gì và gateway được dùng lúc nào?</h2>
+<p><strong>IPv4</strong> là phiên bản IP dùng địa chỉ 32 bit, thường viết bốn số như <code>192.168.50.10</code>. <strong>Prefix — phần đầu địa chỉ xác định mạng</strong> viết bằng số bit giữ làm phần mạng. <code>192.168.50.10/24</code> có 24 bit phần mạng; <strong>subnet — mạng con</strong> tương ứng là <code>192.168.50.0/24</code>. <strong>Subnet mask — mặt nạ mạng con</strong> cho biết các bit mạng, <code>/24</code> tương ứng <code>255.255.255.0</code>.</p>
+<p>Ví dụ minh họa một VM B có <code>192.168.50.10/24</code>: đích <code>192.168.50.20</code> thường được coi là cùng liên kết với route trực tiếp phù hợp; đích <code>198.51.100.20</code> không thuộc prefix đó. Không gán các địa chỉ ví dụ lên máy thật: mạng VM của bạn có thể khác, và <code>198.51.100.0/24</code> là vùng địa chỉ tài liệu.</p>
+<p><strong>Route — bản ghi đường đi</strong> cho biết prefix đích, interface ra và có thể có <strong>next hop — chặng kế tiếp</strong>. <strong>Gateway — nút chuyển tiếp</strong> là một next hop để đi đến mạng khác. <strong>Default route — đường mặc định</strong> dùng khi không có route cụ thể phù hợp hơn trong lượt tra cứu đó; với IPv4 thường viết <code>default</code> hoặc <code>0.0.0.0/0</code>.</p>
+<pre><code class="language-text">VM A: 192.168.50.11/24
+  route 192.168.50.0/24 -&gt; gửi trực tiếp trên ens3
+  route default       -&gt; next hop 192.168.50.1 trên ens3
+
+Đến 192.168.50.10 -&gt; chọn route /24, tìm neighbor VM B
+Đến mạng ngoài   -&gt; chọn default nếu phù hợp, tìm neighbor gateway
+</code></pre>
+<p>Hai dòng route là mô hình minh họa, không là cấu hình đã quan sát. <strong>Longest-prefix match — chọn prefix khớp dài nhất</strong> nghĩa là route cụ thể hơn được ưu tiên <strong>trong bảng đang tra cứu</strong>. Không viết thành “luôn chọn /24 trước mọi quy tắc”: Linux có <strong>policy routing — định tuyến theo quy tắc</strong>, có thể dùng nguồn, dấu đánh dấu hoặc tiêu chí khác để chọn bảng trước. Khi nhiều route tương đương, thuộc tính như <strong>metric — chi phí/độ ưu tiên route</strong> cũng có vai trò. Xem <a href="https://man7.org/linux/man-pages/man8/ip-route.8.html">ip-route(8)</a> và <a href="https://man7.org/linux/man-pages/man8/ip-rule.8.html">ip-rule(8)</a>.</p>
+<p>Tự kiểm tra bằng <code>ip route</code>, <code>ip rule</code> và <code>ip route get DIA_CHI_DICH</code>, thay giá trị giữ chỗ bằng IP thật. <code>route get</code> hỏi kernel cách định tuyến cho truy vấn đó; nó không gửi thử packet và không chứng minh đích phản hồi. Trên máy có nhiều địa chỉ/đường đi, cần xét nguồn và thông số thật của kết nối, không chỉ đích.</p>
+<h2>4. IP biết đường rồi, tại sao còn cần ARP/neighbor?</h2>
+<p><strong>Neighbor — đầu giao tiếp lân cận</strong> là đầu trên liên kết trực tiếp mà kernel cần gửi frame đến. <strong>ARP</strong> tìm địa chỉ MAC tương ứng một IPv4 trên liên kết dùng ARP. Nếu gửi đến VM B cùng liên kết, cần MAC của B; nếu gửi ra ngoài mạng qua gateway, thường cần MAC gateway, không phải MAC của server Internet.</p>
+<p>Ví dụ <code>ip neigh</code> có thể hiện:</p>
+<pre><code class="language-text">192.168.50.1 dev ens3 lladdr 52:54:00:12:34:56 REACHABLE
+</code></pre>
+<p><code>dev ens3</code> là interface, <code>lladdr</code> là địa chỉ liên kết, <code>REACHABLE</code> là trạng thái xác nhận gần đây. <code>STALE</code> không tự nghĩa hỏng: thông tin đã cũ và có cơ chế kiểm tra lại khi dùng. <code>FAILED</code> gợi ý không tìm/kiểm chứng được neighbor trong lần đó; hãy đối chiếu liên kết, địa chỉ và VM cùng mạng. Bảng rỗng sau chỉ thử loopback là bình thường; loopback không cần ARP như Ethernet. Xem <a href="https://man7.org/linux/man-pages/man7/arp.7.html">arp(7)</a>.</p>
+<p><strong>IPv6</strong> dùng địa chỉ 128 bit, viết như <code>::1</code> cho loopback. <strong>Link-local — địa chỉ chỉ có phạm vi liên kết</strong> thường thuộc <code>fe80::/10</code>; khi đích có thể tồn tại trên nhiều interface, cần chỉ rõ interface/phạm vi, ví dụ <code>fe80::1%ens3</code> trong công cụ hỗ trợ cú pháp đó. <strong>Neighbor Discovery — cơ chế khám phá lân cận IPv6</strong> dùng <strong>ICMPv6 — giao thức thông báo/điều khiển IPv6</strong> để làm các việc như tìm neighbor/router. Nó không đơn giản là ARP với địa chỉ dài hơn. Xem <a href="https://man7.org/linux/man-pages/man7/ipv6.7.html">ipv6(7)</a> và <a href="https://www.rfc-editor.org/rfc/rfc4861">RFC 4861</a>.</p>
+<p>IPv4 hoạt động không bảo đảm IPv6 hoạt động: địa chỉ, route, listener và luật lọc có thể khác. Không chặn toàn bộ ICMPv6 rồi kỳ vọng mạng vẫn đầy đủ chức năng; một số thông điệp phục vụ vận hành đường truyền. Lab chính dùng IPv4 rõ ràng, còn <code>ip -6 route</code> để nhận diện trạng thái IPv6.</p>
+<h2>5. DNS, DHCP và default gateway có phải một thứ?</h2>
+<p><strong>DNS — hệ thống tên miền</strong> lưu bản ghi tra cứu tên, ví dụ đổi <code>example.com</code> thành địa chỉ. <strong>Record — bản ghi DNS</strong> có loại: <code>A</code> chứa IPv4, <code>AAAA</code> chứa IPv6; DNS còn nhiều loại khác nên không chỉ là bảng tên→IP. <strong>Resolver — bộ phận giải tên</strong> thực hiện truy vấn và có thể dùng <strong>cache — bộ đệm giữ kết quả để dùng lại</strong>. Một tên có thể có nhiều địa chỉ và kết quả thay đổi theo thời gian. Xem <a href="https://www.rfc-editor.org/rfc/rfc1034">RFC 1034</a>.</p>
+<p><strong>DHCP — giao thức cấp cấu hình mạng động</strong> có thể cung cấp địa chỉ, mặt nạ, gateway và thông tin DNS theo cấu hình server. <strong>Lease — quyền dùng địa chỉ có thời hạn</strong> được client nhận/gia hạn. DHCP không phải thao tác mà mọi lần mở URL đều phải thực hiện. Máy có cấu hình địa chỉ tĩnh không nhất thiết dùng DHCP. IPv6 còn có cơ chế tự cấu hình và DHCPv6 khác với DHCP IPv4; không suy từ lab IPv4 sang mọi mạng IPv6. Xem <a href="https://www.rfc-editor.org/rfc/rfc2131">RFC 2131</a>.</p>
+<p><strong>Default gateway</strong> giúp chuyển packet ra ngoài mạng trực tiếp. <strong>DNS server</strong> trả lời thông tin tên. Chúng có thể cùng một thiết bị ở mạng gia đình nhưng là hai trách nhiệm; DNS lỗi có thể làm tên thất bại dù địa chỉ IP vẫn kết nối được. Tuy nhiên thử một IP bất kỳ thay hostname cho HTTPS có thể lỗi chứng chỉ hoặc chọn sai website: ứng dụng vẫn cần tên đúng. Kết luận phải tách lớp mạng khỏi yêu cầu của ứng dụng.</p>
+<p>Trên nhiều distro dùng glibc, ứng dụng có thể đi qua <strong>NSS — cơ chế chọn nguồn tra cứu tên/thông tin hệ thống</strong> theo <code>/etc/nsswitch.conf</code>, ví dụ đọc <code>/etc/hosts</code> rồi DNS. <code>getent ahosts localhost</code> đi qua cơ chế tra cứu ấy; <code>dig example.com</code> là công cụ truy vấn DNS và không tự mô phỏng toàn bộ đường NSS. Ứng dụng dùng resolver riêng cũng có thể khác. Xem <a href="https://man7.org/linux/man-pages/man5/nsswitch.conf.5.html">nsswitch.conf(5)</a> và <a href="https://bind9.readthedocs.io/en/latest/manpages.html#dig-dns-lookup-utility">manual dig của BIND</a>.</p>
+<p><code>/etc/resolv.conf</code> có thể là file do bộ quản lý tạo hoặc <strong>symlink — liên kết trỏ sang đường dẫn khác</strong>. NetworkManager quản lý kết nối, còn systemd-resolved có thể cung cấp dịch vụ giải tên và DNS theo từng liên kết; có máy dùng thành phần khác hoặc phối hợp cả hai. Một dòng <code>nameserver 127.0.0.53</code> có thể trỏ đến resolver cục bộ, không có nghĩa đó là địa chỉ DNS bên ngoài. Đọc <code>ls -l /etc/resolv.conf</code>, <code>cat /etc/resolv.conf</code>; nếu môi trường thực sự chạy resolved, xem <code>resolvectl status</code>. Có lệnh <code>resolvectl</code> chưa chứng minh dịch vụ đang hoạt động. Không sửa tay rồi coi thay đổi là bền vững; có thể bị quản lý ghi đè. Nguồn: <a href="https://networkmanager.dev/docs/api/latest/NetworkManager.conf.html">NetworkManager.conf</a>, <a href="https://github.com/systemd/systemd/blob/main/man/systemd-resolved.service.xml">mã tài liệu chính thức systemd-resolved</a>.</p>
+<h2>6. Lab 1: quan sát các lớp, không đổi cấu hình mạng</h2>
+<p><strong>Terminal — cửa sổ giao tiếp văn bản</strong> hiển thị lệnh/kết quả. <strong>Shell — chương trình đọc và thực hiện lệnh</strong>, ở đây dùng Bash. Mở terminal và chạy từng lệnh:</p>
+<pre><code class="language-bash">ip -br link
+ip -br addr
+ip route
+ip -6 route
+ip rule
+ip neigh
+ss -lnt
+getent ahosts localhost
+</code></pre>
+<p><code>-br</code> là hiển thị ngắn. Với <code>link</code>, xem tên interface, trạng thái và địa chỉ liên kết; <strong>UP</strong> trong cờ quản trị nghĩa interface được bật, không đủ chứng minh dây/Wi-Fi/đích sẵn sàng. Với <code>addr</code>, xem IPv4/IPv6 cùng prefix; tên interface có thể là <code>enp...</code>, <code>ens...</code>, <code>wlp...</code>, không mặc định <code>eth0</code>. <code>lo</code> có thể hiện trạng thái liên kết <code>UNKNOWN</code> dù loopback hoạt động bình thường. Xem <a href="https://man7.org/linux/man-pages/man8/ip-link.8.html">ip-link(8)</a> và <a href="https://man7.org/linux/man-pages/man8/ip-address.8.html">ip-address(8)</a>.</p>
+<p>Trong <code>ip route</code>, tìm <code>default via ... dev ...</code> nếu cần ra ngoài mạng; không có default chưa ngăn kết nối loopback/cùng mạng. <code>ip -6 route</code> là bảng IPv6 riêng. <code>ip rule</code> giúp biết có định tuyến ngoài cấu hình đơn giản hay không. <code>ip neigh</code> chỉ nói về neighbor, không phải danh sách mọi server bạn có thể truy cập.</p>
+<p>Với <code>ss -lnt</code>: <code>-l</code> chọn socket lắng nghe, <code>-n</code> giữ địa chỉ/cổng dạng số, <code>-t</code> chọn TCP. Xem <code>Local Address:Port</code>; <code>127.0.0.1:18080</code> khác <code>0.0.0.0:18080</code>. Thêm <code>-p</code> để xem process khi quyền cho phép: <code>ss -lntp</code>. Thiếu tên process không tự nghĩa socket không có chủ sở hữu. Đây là snapshot — ảnh chụp một thời điểm — không xác nhận ứng dụng trả dữ liệu đúng. Xem <a href="https://man7.org/linux/man-pages/man8/ss.8.html">ss(8)</a>.</p>
+<p>Lab giải tên ở đây dùng <code>localhost</code>, không cần Internet. Khi được phép truy vấn mạng bên ngoài, có thể so <code>getent ahosts example.com</code> với <code>dig example.com</code>: đọc trạng thái DNS, phần trả lời, địa chỉ server truy vấn và thời gian; kết quả khác nhau có thể do NSS, cache hoặc cách cấu hình từng liên kết. Không yêu cầu hai công cụ luôn cho cùng số dòng.</p>
+<h2>7. Lab 2: một server cục bộ để kiểm chứng listener và HTTP</h2>
+<p>Cần Python 3 và curl. Trong terminal A, chọn thư mục tạm riêng và cổng chưa dùng:</p>
+<pre><code class="language-bash">lab_dir=$(mktemp -d)
+printf 'network lab\n' &gt; &quot;$lab_dir/index.html&quot;
+python3 -m http.server 18080 --bind 127.0.0.1 --directory &quot;$lab_dir&quot;
+</code></pre>
+<p><code>mktemp -d</code> tạo thư mục tạm và in đường dẫn, biến <code>lab_dir</code> giữ nó. Chỉ tiếp tục nếu thành công. <strong>Module Python</strong> là nhóm chức năng, <code>-m http.server</code> chạy module máy chủ HTTP. <code>--bind</code> giữ server chỉ ở loopback; <code>--directory</code> chỉ định đúng dữ liệu phục vụ, tránh vô tình công bố thư mục cá nhân. Đây là server lab, không có thiết kế bảo mật/vận hành cho dịch vụ công khai. Python cần hỗ trợ <code>--directory</code> (từ 3.7). Xem <a href="https://docs.python.org/3/library/http.server.html">Python http.server</a>.</p>
+<p>Nếu báo <code>Address already in use</code>, có đối tượng khác giữ cổng. Không dừng đối tượng đó; chọn cổng khác như <code>18090</code> và thay <strong>mọi</strong> lệnh/capture tương ứng. Đợi dòng server đã chạy trước khi thử.</p>
+<p>Trong terminal B:</p>
+<pre><code class="language-bash">ss -lnt 'sport = :18080'
+curl --noproxy '*' --connect-timeout 2 --max-time 5 --fail http://127.0.0.1:18080/
+printf 'curl status=%s\n' &quot;$?&quot;
+curl --noproxy '*' --connect-timeout 2 --max-time 5 -i http://127.0.0.1:18080/missing-file
+</code></pre>
+<p><strong>Proxy — bên trung gian chuyển yêu cầu</strong> có thể được curl chọn từ biến môi trường; <code>--noproxy '*'</code> yêu cầu bỏ proxy cho mọi đích của lệnh lab để thử trực tiếp. <code>--connect-timeout</code> giới hạn giai đoạn kết nối, <code>--max-time</code> giới hạn tổng thời gian. <code>--fail</code> làm nhiều trạng thái HTTP lỗi trả mã lỗi curl thay vì coi việc nhận trang lỗi là thành công; <code>-i</code> in cả <strong>header — phần thông tin đầu thông điệp HTTP</strong> và nội dung.</p>
+<p>Kỳ vọng lần đầu trả <code>network lab</code> và status <code>0</code>. Lần <code>/missing-file</code> có thể trả <code>HTTP/1.0 404 File not found</code>; <strong>404</strong> nghĩa server đã nhận yêu cầu nhưng không tìm tài nguyên. Không dùng <code>--fail</code> ở lần này để dễ đọc nội dung lỗi; curl có thể trả <code>0</code> dù HTTP là 404, vì truyền tải đã hoàn tất. Mã shell của curl và trạng thái HTTP là hai lớp. Xem <a href="https://curl.se/docs/manpage.html">curl manual</a>.</p>
+<p>So với service <code>127.0.0.1:8080</code> ở bài 15, lab này chọn cổng khác để không tác động service đó. VM khác truy cập IP của máy vào <code>18080</code> không dùng được listener chỉ bind <code>127.0.0.1</code>; đây là ranh giới đã chọn, không tự là lỗi route.</p>
+<p>Kết thúc: ở terminal A nhấn <code>Ctrl+C</code> để Python thoát, rồi dọn đúng thư mục vừa tạo:</p>
+<pre><code class="language-bash">rm -r -- &quot;$lab_dir&quot;
+</code></pre>
+<p>Chỉ chạy trong terminal A còn giữ <code>lab_dir</code> đúng; <code>--</code> kết thúc phần tùy chọn. <code>ss</code> ở terminal B không còn listener mới nếu cổng chưa được process khác dùng lại.</p>
+<h2>8. Lab 3: nhìn gói loopback và đọc quá trình kết nối</h2>
+<p><strong>Packet capture — ghi lại gói được quan sát</strong> dùng công cụ như <code>tcpdump</code>. Capture cần quyền theo cấu hình hệ thống; phần này tùy chọn, không đổi firewall hay cấp capability cho binary. Chỉ quan sát loopback/cổng lab, không ghi lưu lượng của người khác.</p>
+<p>Khi server mục 7 đang chạy, terminal B chạy:</p>
+<pre><code class="language-bash">sudo timeout 10s tcpdump -ni lo -c 20 'tcp port 18080'
+</code></pre>
+<p>Nếu không được cấp quyền hoặc chưa có công cụ, bỏ phần chạy và đọc mô hình dưới. <code>-n</code> giữ địa chỉ/cổng số, <code>-i lo</code> chọn interface loopback, <code>-c 20</code> kết thúc sau 20 gói; <code>timeout 10s</code> giới hạn thời gian nếu chưa đủ gói. <strong>Filter — điều kiện lọc capture</strong> ở đây chọn TCP cổng 18080. <code>timeout</code> có thể trả 124 vì hết 10 giây, không tự nghĩa HTTP lỗi.</p>
+<p>Terminal C tạo đúng một truy vấn:</p>
+<pre><code class="language-bash">curl --noproxy '*' --connect-timeout 2 --max-time 5 --fail http://127.0.0.1:18080/
+</code></pre>
+<p>Ví dụ các dấu TCP có thể thấy:</p>
+<pre><code class="language-text">client-port &gt; 18080: Flags [S]       SYN
+18080 &gt; client-port: Flags [S.]     SYN + ACK
+client-port &gt; 18080: Flags [.]      ACK
+client-port &gt; 18080: Flags [P.]     có dữ liệu, xác nhận
+... dữ liệu trả về ...
+... Flags [F.] và ACK ...           đóng bình thường
+</code></pre>
+<p><strong>SYN</strong> khởi tạo đồng bộ kết nối, <strong>ACK</strong> xác nhận thông tin đã nhận, <strong>FIN</strong> biểu thị một phía hết dữ liệu để gửi; đóng kết nối hai chiều có thể hiện thành nhiều gói. <code>client-port</code> là cổng tạm do kernel chọn cho client, không chép nguyên vào lệnh. <code>P</code> là cờ PUSH, không tự xác định ranh giới yêu cầu HTTP. Một phiên có thể kết thúc bằng <strong>RST — reset</strong>, ví dụ đích từ chối hoặc ngắt bất thường; phải đọc bối cảnh, không coi mọi reset là lỗi firewall.</p>
+<p>Một dòng capture không tương ứng một thông điệp HTTP. <strong>Segmentation — chia dữ liệu TCP thành các đoạn</strong> và <strong>coalescing — gom dữ liệu khi xử lý</strong> làm số đoạn khác số lần ghi/đọc ứng dụng. <strong>Offload — giao một phần xử lý cho phần cứng/đường tăng tốc kernel</strong> cũng ảnh hưởng cách gói xuất hiện ở điểm capture; checksum hiển thị bất thường tại một điểm quan sát chưa đủ chứng minh gói hỏng trên đường truyền. Xem <a href="https://man7.org/linux/man-pages/man1/tcpdump.1.html">tcpdump manual</a>.</p>
+<p>Bài chỉ cần nhận diện bắt tay, dữ liệu và đóng/đặt lại kết nối, cùng chiều địa chỉ/cổng. Không cần số packet cố định; hệ điều hành và phiên bản server có thể thay đổi cách chia/gom dữ liệu.</p>
+<h2>9. Mở rộng hai VM: nhìn đường đi trước khi kết nối</h2>
+<p>Dùng hai VM cùng mạng lab đã cấu hình, có quyền quan sát; không đổi mạng host. Vẽ A, B, interface và IP/prefix thực. Trên B ghi <code>ip -br addr</code>; trên A đặt địa chỉ thật:</p>
+<pre><code class="language-bash">peer_ip=192.168.50.10
+ip route get &quot;$peer_ip&quot;
+ip neigh
+</code></pre>
+<p>Giá trị trên là minh họa, phải thay. Đọc <code>dev</code>, <code>via</code> nếu có và <code>src</code> trong kết quả route; <code>src</code> là nguồn kernel dự định dùng. Muốn thử HTTP liên máy, cần một server được chủ đích cho nhận trên IP lab của B và luật mạng cho phép. Server loopback ở mục 7 không đáp ứng điều kiện này; không đổi nó sang <code>0.0.0.0</code> chỉ để làm phép thử thông qua trên máy làm việc.</p>
+<p>Nếu có dịch vụ thử được phép trên B, dùng curl trực tiếp đến IP/cổng thật ở A và đối chiếu listener của B. <strong>Ping</strong> dùng <strong>ICMP — thông báo/kiểm tra lớp IP</strong>; ping thành công không xác nhận HTTP/TCP hay đúng port, ping thất bại có thể chỉ do ICMP bị lọc. Có thể dùng capture hai phía trong VM lab để xem packet có đến và trả về hay không, thay vì tắt lọc toàn bộ.</p>
+<h2>10. Lỗi thường gặp: chọn giả thuyết rồi tìm bằng chứng</h2>
+<table>
+<thead>
+<tr>
+<th>Dấu hiệu</th>
+<th>Bước kiểm tra tiếp</th>
+<th>Chưa được kết luận</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Interface chưa bật/không có địa chỉ mong đợi</td>
+<td><code>ip -br link</code>, <code>ip -br addr</code>, quản lý mạng của distro</td>
+<td>Không mặc định DHCP hỏng trên máy dùng địa chỉ tĩnh</td>
+</tr>
+<tr>
+<td><code>Network unreachable</code></td>
+<td><code>ip route get</code>, <code>ip rule</code>, phạm vi mạng đang chạy</td>
+<td>Chưa biết server có sống hay không</td>
+</tr>
+<tr>
+<td><code>Connection refused</code></td>
+<td>Listener đúng địa chỉ/cổng, reset/reject chủ động</td>
+<td>Có thể không listener hoặc lọc từ chối; không luôn là một nguyên nhân</td>
+</tr>
+<tr>
+<td>Kết nối hết thời gian</td>
+<td>Capture hai chiều, route về, lọc, tải ứng dụng</td>
+<td>Chưa chứng minh firewall drop</td>
+</tr>
+<tr>
+<td>Tên lỗi nhưng IP kết nối được</td>
+<td>NSS/resolver, DNS, tên đầy đủ và môi trường ứng dụng</td>
+<td>Không dùng thử IP để bỏ kiểm tra tên HTTPS</td>
+</tr>
+<tr>
+<td>TCP kết nối được nhưng HTTP 404</td>
+<td>URL, thư mục phục vụ, log server</td>
+<td>Không phải bằng chứng thiếu route/DNS</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Firewall — bộ lọc lưu lượng</strong> áp dụng quy tắc cho phép/từ chối, học kỹ ở bài 25. <strong>Drop — bỏ gói không trả lời</strong> khác <strong>reject — từ chối có phản hồi</strong>; do đó timeout và refused không diễn giải giống nhau. Không tắt firewall để thay cho kiểm tra theo lớp.</p>
+<h2>11. Tự kiểm tra và sản phẩm cần giữ</h2>
+<ol>
+<li>B có listener <code>127.0.0.1:18080</code>, A đã ping được IP B. A dùng HTTP vào IP B có chắc thành công? <strong>Đối chiếu:</strong> không; listener chỉ nhận loopback trong namespace B.</li>
+<li>A đến server ngoài subnet, cần ARP cho IP server hay gateway? <strong>Đối chiếu:</strong> với route qua gateway trên Ethernet, neighbor cần là chặng tiếp theo, không mặc định đích cuối.</li>
+<li><code>ip route get</code> trả route hợp lệ nhưng curl timeout. Có đủ kết luận firewall drop? <strong>Đối chiếu:</strong> chưa; route là quyết định cục bộ, cần listener, đường về, lọc và capture/tình trạng ứng dụng.</li>
+<li><code>getent</code> tìm tên nhưng <code>dig</code> không có cùng kết quả. Mâu thuẫn không? <strong>Đối chiếu:</strong> có thể khác nguồn NSS, cache và đường resolver; hai công cụ không làm cùng phép thử.</li>
+<li>Curl nhận 404 mà mã shell 0. Có mạng hoạt động không? <strong>Đối chiếu:</strong> đã trao đổi HTTP với server; mã HTTP và mã công cụ khác nhau, <code>--fail</code> thay cách báo lỗi cho script.</li>
+<li>TCP nhận dữ liệu bằng hai lần đọc, ứng dụng đã gửi một yêu cầu. Có lỗi TCP? <strong>Đối chiếu:</strong> không; TCP giữ luồng byte, ứng dụng tự xác định ranh giới thông điệp.</li>
+<li>IPv4 curl được, IPv6 không được. Kiểm tra gì? <strong>Đối chiếu:</strong> địa chỉ/route IPv6, listener IPv6 và lọc tương ứng; không xem IPv4 là bằng chứng cho cả hai.</li>
+</ol>
+<p>Giữ một sơ đồ các lớp, ảnh/lệnh đọc listener và kết quả curl thành công/lỗi HTTP. Nếu làm hai VM, bổ sung IP/prefix thật và route đến peer; nếu capture được, chú thích chiều SYN/SYN-ACK/ACK và dữ liệu. Không chép số ví dụ như quan sát máy mình.</p>
+<p><strong>Tự nhắc mô hình:</strong> tên được giải theo cơ chế ứng dụng; địa chỉ và route đưa packet đến nơi; TCP/UDP chọn đầu giao tiếp; listener và HTTP quyết định dịch vụ trả gì. Kiểm chứng từng lớp bằng đúng công cụ và đúng namespace. Bài 25 thêm proxy và firewall để giải thích vì sao một yêu cầu có thể đi qua hai kết nối riêng.</p>
+<h2>Nguồn và đối chiếu môi trường</h2>
+<p>Nguồn được gắn cạnh nội dung là Linux man-pages, RFC và tài liệu chính thức của công cụ. Tra bản cài bằng <code>man ip</code>, <code>man 7 tcp</code>, <code>man 7 udp</code>, <code>man 7 ipv6</code>, <code>man ss</code>, <code>man tcpdump</code>, <code>curl --help all</code>. BusyBox, libc khác, distro quản lý mạng khác hoặc container có thể cho cú pháp/kết quả khác; luôn ghi môi trường trước khi so số liệu.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Lập trình và vận hành mạng</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../02-linux-networking/README.html">07.02 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>

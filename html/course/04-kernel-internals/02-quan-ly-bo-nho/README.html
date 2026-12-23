@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04.02 · Quản lý bộ nhớ và page fault</title><link rel="stylesheet" href="../../../assets/course.css">
+</head><body><nav><a href="../../../index.html">Trang chính</a> <a href="../../ROADMAP.html">59 bài học</a> <a href="../../GLOSSARY.html">Thuật ngữ</a> <a href="../../DOI-CHIEU.html">Mã cũ</a> <a href="../../../interactive.html">Bản tương tác cũ</a></nav><main><h1>04.02 · Quản lý bộ nhớ và page fault</h1>
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Cơ chế bên trong kernel</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../01-linux-kernel-architecture/README.html">← 04.01</a> · <a href="../03-ly-thuyet-lap-lich/README.html">04.03 →</a></p>
+<blockquote>
+<p>Mã đối chiếu <strong>L17</strong>. Số bài trong nội dung gốc thuộc bộ bai-hoc. <a href="../../DOI-CHIEU.html">Tra số cũ</a></p>
+</blockquote>
+<h2>Vì sao xin RAM và dùng RAM cho số đo khác nhau?</h2>
+<p><img src="diagrams/17.drawio.svg" alt="Cấp vùng địa chỉ → Ghi vào từng trang → RAM cư trú tăng" /></p>
+<p><strong>Cơ chế.</strong> Một ánh xạ ẩn danh có thể chỉ dành địa chỉ ban đầu. Lần ghi đầu tiên vào trang chưa có bộ nhớ riêng gây lỗi trang để nhân cấp trang vật lý.</p>
+<p><strong>Thử dự đoán rồi đối chiếu.</strong> Giả sử trang 4 KiB, ghi một byte trên mỗi trang của 16 MiB sẽ chạm 4096 trang. Theo dõi VmRSS trong /proc/PID/status. Số lỗi trang thực đo có thể khác vì trang lớn.</p>
+<p><a href="diagrams/17.drawio.svg">Mở SVG để sửa bằng draw.io</a> · <a href="../../05-debugging-performance/03-cpu-memory-performance/README.html">Liên hệ bài 32 — Phân tích CPU và bộ nhớ chuyên sâu</a></p>
+<h2>Mục tiêu: trả lời “chương trình đang dùng bao nhiêu bộ nhớ?” cho đúng</h2>
+<p>Một chương trình xin vùng 16 MiB nhưng lúc đầu số RAM ghi nhận chỉ tăng rất ít. Sau khi ghi vào từng trang, RAM mới tăng rõ. Máy có ít RAM trống nhưng vẫn mở được ứng dụng. Ngược lại, chương trình trong container có thể bị dừng vì thiếu bộ nhớ dù máy thật còn RAM. Những hiện tượng này không mâu thuẫn: chúng đang nói về các lớp bộ nhớ khác nhau.</p>
+<p>Sau bài này, bạn cần phân biệt địa chỉ ảo với RAM đang hiện diện; giải thích trang, dịch địa chỉ và page fault; nhận biết stack, heap, cấp phát theo nhu cầu và copy-on-write; đọc VSZ/RSS/PSS cùng <code>free</code>/<code>vmstat</code>; hiểu cache, reclaim, swap và giới hạn bộ nhớ. Lab chỉ xin một vùng nhỏ, không cố gây thiếu RAM hoặc đổi cấu hình máy.</p>
+<p>Nên đã học bài 01, 12 và 16. Mô hình chính áp dụng Linux có phần cứng hỗ trợ bộ nhớ ảo; thiết bị embedded không có MMU có giới hạn khác. Các lệnh lab dùng Linux, Bash, Python 3 và công cụ procps thường có trên distro desktop/server. Các số cụ thể bên dưới là <strong>minh họa</strong> trừ đoạn ghi rõ quan sát đã chạy; số thực phải đọc trên máy của bạn.</p>
+<h2>1. Một địa chỉ trong chương trình có phải vị trí thật trên thanh RAM?</h2>
+<p><strong>Process — tiến trình</strong> là một lần chương trình đang chạy, có tài nguyên và bộ nhớ do Linux quản lý. <strong>PID</strong> là số nhận dạng process, dùng để chọn đúng chương trình khi quan sát; Python có thể in bằng <code>os.getpid()</code>. <strong>Kernel — nhân hệ điều hành</strong> là phần lõi phân phối tài nguyên và kiểm tra quyền truy cập; Python/C của bạn chạy trong <strong>user space — không gian ứng dụng</strong>, không tự quản lý toàn bộ RAM.</p>
+<p><strong>RAM — bộ nhớ truy cập ngẫu nhiên</strong> là bộ nhớ vật lý làm việc của máy, nhanh hơn lưu trữ thông thường và không giữ dữ liệu sau mất điện. <strong>Địa chỉ ảo</strong> là vị trí mà chương trình dùng khi đọc/ghi bộ nhớ; <strong>không gian địa chỉ ảo</strong> là tập các khoảng địa chỉ mà process có thể có. Nó tạo một góc nhìn riêng, giúp chương trình không phải biết dữ liệu đang nằm ở vị trí RAM nào.</p>
+<p><strong>Địa chỉ vật lý</strong> xác định vị trí trong không gian bộ nhớ mà phần cứng truy cập. Một địa chỉ ảo không đơn giản là cùng con số ấy trên RAM. Hai process có cùng giá trị con trỏ có thể trỏ đến dữ liệu khác; một vùng địa chỉ đã được dành cho process chưa chắc đã có trang RAM riêng gắn vào mọi phần của vùng đó.</p>
+<p><strong>Mapping — vùng ánh xạ</strong> là một khoảng địa chỉ ảo có quy tắc sử dụng, như được đọc/ghi và lấy dữ liệu từ đâu. Ví dụ ánh xạ một file để đọc, hoặc tạo vùng làm việc không gắn với file dữ liệu. Có mapping không đồng nghĩa toàn bộ nội dung đã hiện diện trong RAM.</p>
+<p>Tình huống xuyên suốt là chương trình Python xin vùng làm việc 16 MiB để chuẩn bị xử lý dữ liệu. <strong>MiB</strong> là <code>1024 × 1024</code> byte; <strong>byte</strong> là đơn vị 8 bit trên môi trường này. Ta sẽ quan sát trước khi ghi vào vùng và sau khi ghi một byte trong mỗi trang. Không xem riêng “đã xin 16 MiB” là bằng chứng “đã dùng 16 MiB RAM”. Xem <a href="https://docs.kernel.org/admin-guide/mm/concepts.html">tổng quan quản lý bộ nhớ của kernel</a>.</p>
+<h2>2. Kernel và phần cứng nối địa chỉ ảo với RAM như thế nào?</h2>
+<p><strong>Page — trang bộ nhớ</strong> là khối mà hệ thống dùng để quản lý nhiều thao tác ánh xạ. <strong>Page size — kích thước trang</strong> phụ thuộc kiến trúc/cấu hình: dùng <code>getconf PAGESIZE</code> để đọc kích thước trang cơ sở trên máy. Nếu trả <code>4096</code> thì trang cơ sở là 4096 byte; không mặc định mọi máy đều như vậy.</p>
+<p><strong>Page table — bảng trang</strong> lưu thông tin dịch từ trang ảo sang trang vật lý và các trạng thái/quyền liên quan. <strong>Permission — quyền truy cập</strong> với bộ nhớ ở đây cho biết vùng có được đọc, ghi hoặc thực thi mã hay không; khác với quyền đọc/ghi tên file. <strong>MMU — bộ phận quản lý bộ nhớ</strong> của CPU hỗ trợ dịch địa chỉ và kiểm tra quyền. <strong>TLB — bộ nhớ đệm kết quả dịch địa chỉ</strong> giúp CPU tránh phải đọc bảng trang từ đầu cho mọi lần truy cập. <strong>Cache — bộ nhớ đệm</strong> là nơi giữ bản dùng lại để giảm chi phí lấy/tính lại; TLB lưu bản dịch, không phải cache nội dung file.</p>
+<pre><code class="language-text">Chương trình: ghi vào địa chỉ ảo trong vùng 16 MiB
+    |
+    v
+CPU/MMU: tìm bản dịch (TLB hoặc bảng trang), kiểm tra quyền
+    |
+    +-- đã có trang phù hợp --&gt; ghi vào RAM --&gt; chương trình tiếp tục
+    |
+    +-- cần kernel xử lý --&gt; page fault --&gt; kernel kiểm tra vùng/quyền
+                                      |
+                                      +-- hợp lệ: chuẩn bị trang, thử lại lệnh
+                                      +-- không hợp lệ: báo lỗi cho process
+</code></pre>
+<p>Đọc theo mũi tên từ trên xuống. Nhánh phải là việc truy cập cần hỗ trợ, không tự kết luận chương trình hỏng. Sau khi xử lý một truy cập hợp lệ, CPU có thể thực hiện lại lệnh gây sự kiện đó; chương trình thường không tự gọi hàm “xin sửa page fault”.</p>
+<p>Không thấy bản dịch trong TLB cũng không tự đồng nghĩa page fault: phần cứng có thể tìm thấy bản dịch hợp lệ trong bảng trang. Và trang cơ sở không giải thích mọi mức ánh xạ: <strong>huge page — trang lớn</strong> có thể gộp nhiều trang cơ sở, làm số lần fault khác phép chia <code>kích thước / PAGESIZE</code>. Lab quan sát xu hướng, không yêu cầu fault đếm đúng từng trang.</p>
+<h2>3. Stack, heap và <code>malloc</code> nằm ở đâu trong mô hình này?</h2>
+<p><strong>Stack — vùng ngăn xếp</strong> phục vụ các lần gọi hàm: giữ thông tin trở về và nhiều biến có vòng đời gắn với lần gọi hàm. <strong>Stack frame — khung gọi hàm</strong> là phần dữ liệu cho một lần gọi; ví dụ hàm C gọi hàm khác cần nhớ sẽ quay lại đâu. Chi tiết đặt biến phụ thuộc <strong>compiler — trình biên dịch chuyển mã nguồn thành mã máy</strong>, ví dụ GCC: biến có thể được tối ưu vào thanh ghi hoặc bỏ đi, nên không khẳng định mọi biến cục bộ luôn nằm trên stack.</p>
+<p><strong>Heap — vùng cấp phát động</strong> phục vụ dữ liệu có vòng đời do chương trình quyết định, như mảng tạo bằng <code>malloc</code> và trả lại bằng <code>free</code>. <strong>Allocator — bộ quản lý cấp phát trong thư viện</strong> chia, giữ lại và tái sử dụng các khối bộ nhớ để tránh xin kernel cho mỗi object. <strong>Object</strong> ở đây là một vùng dữ liệu có cấu trúc/vòng đời trong chương trình, ví dụ danh sách bản ghi.</p>
+<p><strong>API — giao diện lập trình</strong> là tập hàm/quy tắc ứng dụng được dùng; <code>malloc</code> là một API thư viện C xin một khối, trả con trỏ hoặc <code>NULL</code> khi thất bại. Allocator có thể lấy vùng lớn từ kernel rồi chia nhỏ, hoặc tạo mapping riêng cho một số yêu cầu; không phải mỗi lần <code>malloc</code> là một <strong>syscall — lời gọi hệ thống để nhờ kernel thực hiện việc cần quyền quản lý tài nguyên</strong>, như tạo mapping mới. Cũng không phải mọi cấp phát động hiện thành một vùng tên <code>[heap]</code> trong <code>/proc/PID/maps</code>. <strong><code>/proc</code></strong> là cây file đặc biệt mà kernel dùng công bố trạng thái hiện tại; <code>maps</code> mô tả các mapping của process, không phải bản sao nội dung RAM.</p>
+<p><strong><code>mmap</code></strong> là giao diện tạo mapping; lab dùng trực tiếp nó để tách bước “dành vùng địa chỉ” khỏi “ghi vào bộ nhớ”. <code>malloc</code> thành công hay <code>mmap</code> thành công chưa bảo đảm mỗi trang đã có RAM riêng. <strong>Overcommit — cho phép cam kết cấp phát vượt lượng có thể phục vụ ngay</strong> là một chính sách Linux có thể dùng, tùy cấu hình; bộ nhớ thực cần được đáp ứng khi sử dụng. Xem <a href="https://man7.org/linux/man-pages/man3/malloc.3.html">malloc(3)</a> và <a href="https://man7.org/linux/man-pages/man2/mmap.2.html">mmap(2)</a>.</p>
+<p>Tự kiểm tra ở lab bằng <code>cat /proc/PID/maps</code>: tìm vùng đọc/ghi kích thước tương ứng, nhưng không suy ra lượng RAM từ độ dài vùng. Công cụ đếm resident ở mục 6 mới trả lời câu hỏi đó. Khi <code>free</code> của C hoặc Python bỏ object, allocator có thể giữ vùng để tái dùng, nên RSS chưa chắc giảm ngay; điều này khác với việc chương trình giữ tham chiếu vô hạn gây rò rỉ.</p>
+<h2>4. Page fault có nghĩa là lỗi chương trình không?</h2>
+<p><strong>Page fault — sự kiện lỗi trang</strong> xảy ra khi truy cập bộ nhớ cần kernel xử lý thay vì hoàn tất ngay theo ánh xạ/quyền hiện tại. <strong>Demand paging — cấp trang theo nhu cầu</strong> nghĩa là chỉ chuẩn bị nhiều phần bộ nhớ khi chúng thực sự được truy cập. Nó tiết kiệm RAM cho vùng đã dành địa chỉ nhưng chưa dùng.</p>
+<p>Trong vùng làm việc của lab:</p>
+<ol>
+<li><code>mmap</code> tạo vùng hợp lệ cho đọc/ghi. Đầu ra là một khoảng địa chỉ chương trình được phép dùng, chưa nhất thiết là đủ 16 MiB RAM riêng.</li>
+<li>Chương trình ghi một byte vào một trang chưa được chuẩn bị. CPU phát sinh page fault và chuyển xử lý sang kernel.</li>
+<li>Kernel thấy địa chỉ thuộc vùng cho phép ghi; nó cấp hoặc chuẩn bị trang thích hợp và cập nhật ánh xạ.</li>
+<li>Chương trình tiếp tục. RAM resident và bộ đếm fault có thể tăng.</li>
+</ol>
+<p><strong>Minor fault — lỗi trang nhẹ</strong> theo thống kê Linux là lần xử lý không cần tải trang từ thiết bị lưu trữ. Ví dụ nối một trang đã có sẵn hoặc cấp trang cho vùng làm việc. <strong>Major fault — lỗi trang cần tải dữ liệu</strong> có liên quan việc lấy trang từ lưu trữ. Minor không có nghĩa miễn phí; vẫn có công việc của kernel. Major không phải số lần đọc file của ứng dụng và không luôn tương ứng một syscall <code>read</code>. Các bộ đếm này là một góc nhìn về xử lý trang, không đo toàn bộ I/O. Xem <a href="https://man7.org/linux/man-pages/man2/getrusage.2.html">getrusage(2)</a>.</p>
+<p><strong>Segmentation fault — lỗi truy cập bộ nhớ không hợp lệ</strong> khác với fault được xử lý bình thường. Ví dụ ghi vào vùng chỉ cho đọc hoặc địa chỉ không thuộc vùng hợp lệ có thể khiến kernel gửi <strong><code>SIGSEGV</code> — tín hiệu báo lỗi truy cập bộ nhớ</strong>. <strong>Signal — tín hiệu</strong> là thông báo gửi cho process/luồng; mặc định SIGSEGV thường làm process kết thúc. Bài này không cố tạo SIGSEGV. Quy tắc về quyền/vùng hợp lệ có thể đối chiếu trong <a href="https://man7.org/linux/man-pages/man2/mmap.2.html">mmap(2)</a>.</p>
+<h2>5. Sau <code>fork</code>, cha và con có phải nhân đôi mọi RAM ngay?</h2>
+<p><strong><code>fork</code></strong> là cơ chế tạo process con từ process hiện tại. <strong>Copy-on-write — sao chép khi ghi</strong>, viết <strong>COW</strong>, cho phép cha và con lúc đầu dùng chung nhiều trang mà bình thường mỗi bên phải có góc nhìn dữ liệu riêng. Kernel đánh dấu để lần ghi vào một trang cần được xử lý; khi cần, nó tạo bản riêng cho bên ghi.</p>
+<pre><code class="language-text">Ngay sau fork, trước khi ghi:
+  Cha: trang ảo X ---+
+                    +--&gt; trang RAM chung: dữ liệu cũ
+  Con: trang ảo X ---+
+
+Sau khi con ghi và cần bản riêng:
+  Cha: trang ảo X ------&gt; trang RAM chứa dữ liệu cũ
+  Con: trang ảo X ------&gt; trang RAM riêng chứa dữ liệu mới
+</code></pre>
+<p>Mũi tên thể hiện ánh xạ, không phải dây nối vật lý. Lợi ích là không sao chép ngay các trang con có thể không bao giờ sửa, đặc biệt khi con sắp nạp chương trình khác bằng <code>exec</code>. Khi ghi nhiều trang, chi phí RAM/sao chép xuất hiện dần. Không áp dụng suy luận này cho mọi mapping: vùng chủ đích chia sẻ có thể cho hai process cùng nhìn thấy thay đổi, và kernel có các tối ưu tùy trang/tham chiếu. Xem <a href="https://man7.org/linux/man-pages/man2/fork.2.html">fork(2)</a>.</p>
+<p><strong>RSS — resident set size</strong> đếm lượng trang của process đang hiện diện trong RAM, gồm cả trang dùng chung. <strong>PSS — proportional set size</strong> chia phần mỗi trang dùng chung theo số ánh xạ dùng nó, giúp ước lượng phần RAM mà process có thể được quy trách nhiệm. Ví dụ mô hình: một trang 4 KiB được ánh xạ một lần trong mỗi process của hai process; mỗi bên có thể tính 4 KiB RSS nhưng chỉ khoảng 2 KiB PSS cho trang đó. Cộng RSS thành 8 KiB sẽ đếm trùng RAM 4 KiB này. Đây là ví dụ một trang, bỏ qua mã, thư viện và trang khác.</p>
+<p>Tự kiểm tra bằng <code>/proc/PID/smaps_rollup</code>, hoặc cộng các trường trong <code>smaps</code> khi kernel không có bản tổng hợp. PSS là số đo chia sẻ theo mapping tại thời điểm đọc, không phải cam kết “dừng process sẽ giải phóng đúng số đó”. Xem <a href="https://man7.org/linux/man-pages/man5/proc_pid_smaps.5.html">proc_pid_smaps(5)</a>.</p>
+<h2>6. Nên nhìn VSZ, RSS, <code>MemFree</code> hay <code>MemAvailable</code>?</h2>
+<p><strong>VSZ — virtual memory size</strong> trong <code>ps</code> là tổng kích thước bộ nhớ ảo của process, thường trình bày theo KiB. <strong>KiB</strong> là 1024 byte. VSZ gồm vùng địa chỉ không resident và các mapping như thư viện; nó không đồng nghĩa RAM đã dùng. RSS cũng thường dùng KiB trong lệnh <code>ps</code> dưới đây. Số <code>/proc</code> là thống kê kernel có độ chính xác/thời điểm khác nhau; riêng RSS trong <code>ps</code> không thay thế phân tích chi tiết <code>smaps</code>.</p>
+<p>Bảng sau dùng để chọn câu hỏi đúng, không chọn một số “chuẩn tuyệt đối” cho mọi tình huống:</p>
+<table>
+<thead>
+<tr>
+<th>Bạn muốn biết</th>
+<th>Chỉ số/công cụ</th>
+<th>Điều chưa được kết luận</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Process đã có bao nhiêu vùng địa chỉ?</td>
+<td>VSZ, <code>/proc/PID/maps</code></td>
+<td>Không cho lượng RAM riêng</td>
+</tr>
+<tr>
+<td>Bao nhiêu trang ánh xạ đang ở RAM?</td>
+<td>RSS</td>
+<td>Cộng process có thể đếm trùng</td>
+</tr>
+<tr>
+<td>Phần resident được chia theo dùng chung?</td>
+<td>PSS trong <code>smaps_rollup</code></td>
+<td>Không là lượng RAM chắc chắn thu hồi khi dừng</td>
+</tr>
+<tr>
+<td>RAM toàn hệ thống còn hoàn toàn trống?</td>
+<td><code>MemFree</code>, cột <code>free</code> của <code>free</code></td>
+<td>Không tính khả năng lấy lại cache</td>
+</tr>
+<tr>
+<td>Ước lượng có thể dùng thêm mà không cần swap?</td>
+<td><code>MemAvailable</code>, cột <code>available</code></td>
+<td>Là ước lượng, không bảo đảm mọi cấp phát thành công</td>
+</tr>
+</tbody>
+</table>
+<p><code>free -h</code> hiển thị thống kê toàn hệ thống với đơn vị dễ đọc; <code>-h</code> làm tròn nên không dùng để đối chiếu chênh lệch vài KiB. <code>MemAvailable</code> tính đến một phần bộ nhớ có thể thu hồi và ngưỡng kernel cần giữ lại. Máy có nhiều cache nên <code>free</code> thấp vẫn có thể có <code>available</code> khá cao. Không cộng tùy tiện các cột <code>used</code>, <code>buff/cache</code>, <code>shared</code>: ý nghĩa/cách tính có thể khác theo phiên bản procps. Xem <a href="https://man7.org/linux/man-pages/man1/free.1.html">free(1)</a>.</p>
+<p><strong>Memory leak — rò rỉ bộ nhớ</strong> là tình trạng bộ nhớ không còn cần cho công việc nhưng không được trả/tái sử dụng phù hợp, thường làm nhu cầu tăng theo thời gian. VSZ lớn ở một ảnh chụp không chứng minh leak. Hãy so sánh cùng workload — lượng/cách công việc — qua thời gian, nhìn resident/private và hành vi ứng dụng. Cache có giới hạn hoặc allocator giữ vùng để tái dùng có thể làm số lớn mà không là leak.</p>
+<h2>7. Cache, reclaim và swap giúp RAM phục vụ nhiều việc ra sao?</h2>
+<p><strong>Page cache — bộ đệm trang dữ liệu file</strong> giữ dữ liệu file trong RAM để dùng lại. Lần đọc file thứ hai có thể nhanh hơn vì dữ liệu đã trong cache; không có nghĩa ổ đĩa tự nhanh lên. <strong>File-backed page — trang có dữ liệu nền từ file</strong> có thể được tái tạo bằng cách đọc file đó. <strong>Anonymous memory — bộ nhớ không gắn với file dữ liệu sẵn có</strong>, ví dụ nhiều vùng dữ liệu làm việc của ứng dụng, không có đường dẫn file thông thường để đọc lại nội dung vừa sửa.</p>
+<p><strong>Reclaim — thu hồi bộ nhớ</strong> là kernel tìm cách giải phóng trang cho nhu cầu mới. <strong>Clean page — trang sạch</strong> là trang file không chứa sửa đổi chưa ghi lại, thường có thể bỏ khỏi RAM rồi đọc lại sau. <strong>Dirty page — trang bẩn</strong> chứa dữ liệu đã thay đổi cần lưu; <strong>writeback — ghi ngược về nơi lưu</strong> đưa thay đổi ra trước khi có thể giải phóng phù hợp. Do đó bộ nhớ “có thể thu hồi” không luôn thu hồi ngay hoặc miễn phí.</p>
+<p><strong>Swap — vùng trao đổi</strong> là nơi lưu ngoài RAM cho một số trang khi hệ thống hỗ trợ/cấu hình. Swap có thể giúp giữ dữ liệu không có file nền sẵn, nhưng truy cập lại có thể tốn thời gian; không làm RAM vật lý tăng. Swap cũng có thể dùng lưu trữ nén trong RAM tùy cấu hình, nên không luôn là phân vùng trên SSD. Dùng <code>swapon --show</code> để xem vùng đang hoạt động; kết quả rỗng có thể nghĩa là không có swap, không phải <code>free</code> bị lỗi.</p>
+<p>Đường đi dưới đây là mô hình cần nhớ, không là cam kết kernel luôn chọn đúng thứ tự:</p>
+<pre><code class="language-text">Cần trang cho công việc mới
+    |
+    +--&gt; có RAM dùng được: phục vụ yêu cầu
+    |
+    +--&gt; cần thu hồi: bỏ cache sạch / ghi lại dữ liệu bẩn / swap nếu phù hợp
+                            |
+                            +--&gt; đủ: tiếp tục
+                            +--&gt; vẫn không đáp ứng: cấp phát lỗi hoặc đường OOM
+</code></pre>
+<p>Các nhánh cho thấy reclaim có nhiều nguồn; RAM trống thấp chưa đủ để kết luận hết bộ nhớ. Không xóa cache của kernel hoặc tạo hàng loạt cấp phát để “thử thiếu RAM” trong lab. Xem <a href="https://docs.kernel.org/admin-guide/mm/concepts.html">khái niệm quản lý bộ nhớ</a> và phần <code>meminfo</code> trong <a href="https://docs.kernel.org/filesystems/proc.html">tài liệu /proc của kernel</a>.</p>
+<h2>8. Vì sao host còn RAM mà container vẫn có thể OOM?</h2>
+<p><strong>OOM — out of memory</strong> là tình trạng không đáp ứng được nhu cầu bộ nhớ trong phạm vi liên quan. <strong>OOM killer</strong> là cơ chế kernel có thể chọn dừng process để lấy lại bộ nhớ; không phải mọi lần cấp phát thất bại đều kích hoạt nó, và không có quy tắc “luôn giết process có RSS lớn nhất”.</p>
+<p><strong>Host — máy chủ chạy môi trường khác</strong> là hệ thống bên ngoài container. <strong>Container — môi trường cô lập cho các process</strong> thường vẫn dùng kernel của host. <strong>Cgroup — nhóm kiểm soát tài nguyên</strong> gom process để theo dõi/giới hạn tài nguyên; ví dụ container bị giới hạn bộ nhớ 256 MiB trong khi host có nhiều GiB. <strong>GiB</strong> là <code>1024 MiB</code>. Chạm giới hạn nhóm có thể gây reclaim/OOM trong nhóm trước khi RAM host hết.</p>
+<p>Trên <strong>cgroup v2 — phiên bản giao diện kiểm soát nhóm thứ hai</strong>, <code>memory.current</code> cho lượng bộ nhớ được tính cho nhóm, <code>memory.max</code> là giới hạn cứng (<code>max</code> nghĩa không đặt mức trần tại đó), <code>memory.events</code> có bộ đếm như <code>oom</code> và <code>oom_kill</code>. <code>memory.high</code> có thể tạo áp lực thu hồi/throttling trước mức cứng; <strong>throttling — làm chậm có kiểm soát</strong> khiến công việc chờ để giảm mức tiêu thụ. Xem <a href="https://docs.kernel.org/admin-guide/cgroup-v2.html">tài liệu cgroup v2</a>.</p>
+<p>Tự kiểm tra trước bằng <code>cat /proc/self/cgroup</code>: dòng kiểu <code>0::/duong-dan-nhom</code> chỉ ra nhóm v2 mà process nhìn thấy. Sau đó cần xác định cây cgroup thực sự có thể đọc trong môi trường; đường dẫn có thể khác do cách container cô lập cây. Đọc <code>memory.max</code>, <code>memory.current</code> và <code>memory.events</code> của <strong>đúng nhóm</strong> thay vì mặc định luôn là <code>/sys/fs/cgroup/memory.max</code>. Giới hạn ở nhóm tổ tiên (nhóm bao ngoài nhóm đang xem) cũng có thể ràng buộc: <code>memory.max</code> ở nhóm hiện tại là <code>max</code> chưa chứng minh tiến trình không có trần bộ nhớ. <code>memory.events</code> có thể tính cả sự kiện của nhóm con; nếu cần phân biệt phạm vi cục bộ, xem <code>memory.events.local</code> khi giao diện này được cung cấp. Không sửa các file này trong lab. Cgroup v1 có bố cục/tên file khác.</p>
+<p>Nếu chương trình bị kết thúc, “Killed” hoặc trạng thái 137 chỉ gợi ý bị <code>SIGKILL</code> trong shell/container thông thường. <strong>SIGKILL</strong> là tín hiệu kết thúc cưỡng bức, có thể được gửi vì nhiều lý do; muốn kết luận OOM phải đối chiếu log kernel hoặc sự kiện nhóm đúng thời điểm. Xem log có thể cần quyền mà tài khoản lab không có; thiếu quyền đọc log không chứng minh không có OOM.</p>
+<h2>9. Lab: dành vùng 16 MiB rồi chạm từng trang</h2>
+<h3>9.1. Điều kiện và giới hạn</h3>
+<p><strong>Terminal — cửa sổ giao tiếp văn bản</strong> cho phép gõ lệnh và xem đầu ra. <strong>Shell — trình thông dịch lệnh</strong>, ví dụ Bash, chạy bên trong và thực hiện các lệnh bạn gõ. Cần hai terminal, Python 3, <code>ps</code>, <code>free</code>, <code>vmstat</code>; không cần root. Kiểm tra máy/nhóm còn dư bộ nhớ cho Python và ít nhất vùng thử. Mặc định chỉ 16 MiB; trên board ít RAM có thể sửa <code>size</code> thành <code>4 * 1024 * 1024</code>, hoặc bỏ lab khi hệ thống đang thiếu bộ nhớ. Không tăng vùng đến khi chương trình bị giết. Không thay <code>swappiness</code>, giới hạn cgroup hay xóa cache.</p>
+<p>Terminal A:</p>
+<pre><code class="language-bash">command -v python3
+command -v ps
+command -v free
+command -v vmstat
+getconf PAGESIZE
+free -h
+mkdir -p ~/linux-lab/memory
+cd ~/linux-lab/memory
+</code></pre>
+<p><code>command -v</code> chỉ xác nhận shell tìm được công cụ, không xác nhận có quyền đọc mọi process. <code>mkdir -p</code> tạo thư mục riêng. Nếu cần, đọc thêm giới hạn nhóm như mục 8 trước khi chạy.</p>
+<p>Lưu đoạn sau thành <code>touch-pages.py</code>:</p>
+<pre><code class="language-python">import mmap
+import os
+import resource
+
+size = 16 * 1024 * 1024
+page = os.sysconf(&quot;SC_PAGE_SIZE&quot;)
+area = mmap.mmap(
+    -1, size,
+    flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS,
+    prot=mmap.PROT_READ | mmap.PROT_WRITE,
+)
+print(&quot;PID&quot;, os.getpid(), &quot;size&quot;, size, &quot;page&quot;, page, flush=True)
+try:
+    input(&quot;Quan sat TRUOC khi ghi; Enter de ghi tung trang...&quot;)
+    before = resource.getrusage(resource.RUSAGE_SELF)
+    for offset in range(0, size, page):
+        area[offset] = 1
+    after = resource.getrusage(resource.RUSAGE_SELF)
+    print(&quot;minor fault delta:&quot;, after.ru_minflt - before.ru_minflt, flush=True)
+    print(&quot;major fault delta:&quot;, after.ru_majflt - before.ru_majflt, flush=True)
+    input(&quot;Quan sat SAU khi ghi; Enter de dong mapping va ket thuc...&quot;)
+finally:
+    area.close()
+</code></pre>
+<p>Đây là API Unix của Python, chọn rõ <strong><code>MAP_PRIVATE</code> — vùng ánh xạ riêng</strong> và <strong><code>MAP_ANONYMOUS</code> — không lấy dữ liệu từ file</strong>, thay vì dựa vào mặc định <code>mmap.mmap(-1, size)</code> trên Unix vốn dùng mapping chia sẻ. <code>PROT_READ | PROT_WRITE</code> cho phép đọc/ghi; dấu <code>|</code> kết hợp cờ. Không thử ghi ngoài kích thước vùng.</p>
+<p><code>resource.getrusage</code> lấy thống kê của process hiện tại; <strong>delta — độ chênh lệch</strong> là giá trị sau trừ trước. <code>range(0, size, page)</code> chọn đầu mỗi trang; ghi một byte cũng khiến cả trang liên quan cần được xử lý. <code>flush=True</code> đẩy dòng thông báo ra ngay để lấy PID. <code>finally</code> đóng vùng ngay cả khi ngắt bằng <code>Ctrl+C</code>. Xem <a href="https://docs.python.org/3/library/mmap.html">mmap của Python</a>.</p>
+<p>Chạy trong terminal A:</p>
+<pre><code class="language-bash">python3 touch-pages.py
+</code></pre>
+<p>Dừng ở câu hỏi đầu tiên để terminal B quan sát. Chưa nhấn Enter vội.</p>
+<h3>9.2. Đọc đúng process ở terminal B</h3>
+<p>Thay <code>12345</code> bằng PID thật vừa in; <strong>placeholder — giá trị giữ chỗ</strong> không phải số bạn được chép nguyên:</p>
+<pre><code class="language-bash">lab_pid=12345
+ps -p &quot;$lab_pid&quot; -o pid,vsz,rss,comm
+cat &quot;/proc/$lab_pid/smaps_rollup&quot;
+cat &quot;/proc/$lab_pid/maps&quot;
+</code></pre>
+<p><code>lab_pid</code> là biến shell lưu PID. <code>ps -p</code> chọn process đó; <code>vsz</code> và <code>rss</code> là kích thước KiB. Trong <code>smaps_rollup</code>, xem <code>Rss</code>, <code>Pss</code>, <code>Private_Dirty</code> và <code>Anonymous</code> nếu có. <strong>Private_Dirty</strong> chỉ lượng trang riêng đã sửa đổi theo phân loại thống kê, không chỉ riêng vùng lab; <strong>Anonymous</strong> cũng tổng hợp process chứ không chỉ một object. Tên/trường bổ sung thay đổi theo kernel.</p>
+<p>Nếu <code>smaps_rollup</code> không có, dùng:</p>
+<pre><code class="language-bash">cat &quot;/proc/$lab_pid/smaps&quot;
+</code></pre>
+<p><code>smaps</code> có một nhóm trường cho <strong>mỗi mapping</strong>, nên một dòng <code>Rss</code> riêng không phải tổng process. Để chỉ cộng RSS/PSS, có thể dùng:</p>
+<pre><code class="language-bash">awk '/^Rss:/ {rss += $2} /^Pss:/ {pss += $2} END {print &quot;Rss_kB&quot;, rss, &quot;Pss_kB&quot;, pss}' &quot;/proc/$lab_pid/smaps&quot;
+</code></pre>
+<p><strong><code>awk</code></strong> là công cụ xử lý văn bản theo dòng; mẫu <code>/^Rss:/</code> chọn dòng bắt đầu đúng tên trường, <code>$2</code> lấy số ở cột thứ hai, <code>END</code> in tổng. Không cộng tiếp <code>smaps_rollup</code> vào <code>smaps</code>, vì bản tổng hợp đã đại diện các mapping đó. Nếu bị từ chối quyền, xác nhận dùng tài khoản chạy Python và PID đúng; chính sách <code>/proc</code> có thể giới hạn quan sát. Không có thư mục PID thường nghĩa process đã kết thúc hoặc số sai.</p>
+<h3>9.3. Ghi từng trang rồi so sánh</h3>
+<p>Quay lại terminal A, nhấn Enter một lần. Python ghi từng trang, in delta fault rồi đợi ở câu hỏi thứ hai. Lặp lại ở terminal B:</p>
+<pre><code class="language-bash">ps -p &quot;$lab_pid&quot; -o pid,vsz,rss,comm
+cat &quot;/proc/$lab_pid/smaps_rollup&quot;
+free -h
+vmstat 1 5
+</code></pre>
+<p>Ví dụ <strong>minh họa</strong>, không phải số chuẩn bắt buộc:</p>
+<pre><code class="language-text">               VSZ       RSS
+Truoc touch:  28500      9500
+Sau touch:    28500     25884
+minor fault delta: 4096
+major fault delta: 0
+</code></pre>
+<p>Ở đây VSZ đã gồm vùng 16 MiB trước khi ghi nên gần như giữ nguyên; RSS tăng khoảng <code>16384 KiB</code>. Nếu page size là <code>4096</code>, vùng có <code>4096</code> trang cơ sở; delta minor khoảng con số này là phù hợp nhưng không bắt buộc bằng đúng. <strong>Runtime — mã hỗ trợ lúc chương trình chạy</strong>, như quản lý dữ liệu của Python, cùng tối ưu trang lớn, thay đổi trang khác và hoạt động trong quá trình đo có thể tạo chênh lệch. Với mapping private anonymous của lab, lượng riêng/anonymous thường tăng; không suy ra số ấy cho mapping chia sẻ, file mapping hoặc mọi cách <code>malloc</code>.</p>
+<p>Major delta thường là <code>0</code> khi cấp vùng anonymous nhỏ trên máy đủ RAM. Kết quả khác cần kiểm tra áp lực bộ nhớ và hoạt động của cả process; phép đo <code>getrusage</code> bao phủ toàn process trong khoảng đó, không chỉ một dòng gán.</p>
+<p><code>free -h</code> cho toàn hệ thống, nên thay đổi nhỏ của lab có thể bị làm tròn hoặc bị hoạt động khác che mất. <code>vmstat 1 5</code> in 5 mẫu, các mẫu sau cách khoảng 1 giây. <strong><code>si</code>/<code>so</code></strong> là tốc độ dữ liệu swap vào/ra; <code>swpd</code> là lượng swap đang dùng. Dòng đầu của nhiều thống kê tốc độ là trung bình từ lúc khởi động, không phải riêng giây vừa rồi. Đơn vị và cột khác phụ thuộc phiên bản; dùng <code>man vmstat</code> trên máy và đối chiếu <a href="https://gitlab.com/procps-ng/procps/-/blob/master/man/vmstat.8">manual vmstat của dự án procps</a>. Không thấy swap I/O trong 5 giây chỉ nói không quan sát được trong khoảng đó, không chứng minh máy chưa bao giờ swap.</p>
+<p>Nhấn Enter lần cuối ở terminal A để đóng mapping và kết thúc Python. Sau đó <code>ps -p &quot;$lab_pid&quot;</code> không còn process đó nếu PID chưa được tái sử dụng. Không cần xóa thư mục lab; chỉ file code còn trên đĩa, vùng RAM thử đã hết vòng đời.</p>
+<h3>9.4. Nếu kết quả không giống kỳ vọng</h3>
+<ul>
+<li><strong>RSS tăng ít:</strong> kiểm tra đã nhấn Enter qua bước ghi chưa, đang xem đúng PID không và vòng lặp có lỗi không. Sau đó xem <code>smaps</code> từng vùng, kiểm tra việc reclaim/swap hoặc môi trường đo.</li>
+<li><strong>VSZ khác ví dụ:</strong> Python, thư viện, CPU và phiên bản khác làm tổng khác. So trước/sau cùng process, không so số tuyệt đối với bảng.</li>
+<li><strong>Không tìm thấy <code>mmap.MAP_ANONYMOUS</code>:</strong> lab dành cho Python trên Linux; kiểm tra <strong>interpreter — chương trình thực thi mã Python</strong> và môi trường, không tự thay bằng mapping khác rồi giữ nguyên kết luận.</li>
+<li><strong>Process bị giết hoặc <code>mmap</code> báo lỗi:</strong> dừng thử, kiểm tra RAM và giới hạn nhóm; giảm kích thước nếu phù hợp. Không tiếp tục tăng kích thước để tái tạo OOM.</li>
+<li><strong><code>vmstat</code> thiếu:</strong> đây là công cụ procps; BusyBox có thể khác hoặc không có. Lab trước/sau bằng <code>/proc</code> vẫn là phần chính, thống kê toàn hệ thống là bổ sung.</li>
+</ul>
+<h2>10. Một máy nhiều CPU có phải mọi RAM đều có cùng chi phí?</h2>
+<p><strong>NUMA — truy cập bộ nhớ không đồng nhất</strong> là cách tổ chức phần cứng trong đó RAM được chia theo <strong>node — nhóm tài nguyên gần nhau</strong>; CPU truy cập RAM gần nó có thể nhanh hơn RAM ở node khác. Ví dụ server nhiều socket — vị trí gắn CPU vật lý — có nhiều vùng RAM gắn với từng nhóm CPU.</p>
+<p>Do đó còn RAM trống toàn máy không chứng minh truy cập nào cũng có cùng độ trễ hay việc cấp phát ở node mong muốn luôn dễ. Chính sách đặt bộ nhớ và vị trí thread chạy cùng ảnh hưởng hiệu năng. <strong>Thread — luồng thực thi</strong> là một dòng công việc được CPU chạy trong process, thường dùng chung không gian địa chỉ với các thread cùng process.</p>
+<p>Nếu có <code>lscpu</code>, xem phần <code>NUMA node(s)</code> và CPU thuộc node nào; <code>numactl --hardware</code> có thể cho thêm thông tin khi công cụ được cài. Có công cụ không có nghĩa máy có nhiều node, và nhiều node logic chưa đo được độ trễ truy cập thật. Lab không đổi chính sách NUMA. Xem <a href="https://docs.kernel.org/admin-guide/mm/numa_memory_policy.html">NUMA memory policy của kernel</a>.</p>
+<h2>11. Lỗi suy luận thường gặp</h2>
+<ul>
+<li><strong>“VSZ là RAM dùng”:</strong> VSZ là độ lớn địa chỉ; kiểm chứng resident bằng RSS và chia sẻ bằng PSS.</li>
+<li><strong>“Page fault là chương trình crash”:</strong> nhiều fault hợp lệ là phần bình thường của demand paging/COW; lỗi quyền/vùng có thể dẫn tới SIGSEGV.</li>
+<li><strong>“RSS cộng các process là tổng RAM duy nhất”:</strong> trang chia sẻ bị đếm lại; dùng PSS để ước lượng có phân chia, đồng thời nhớ còn bộ nhớ kernel và cache không thuộc cách cộng đó.</li>
+<li><strong>“RAM free thấp thì chạy <code>drop_caches</code>”:</strong> hãy đọc <code>available</code>, hoạt động reclaim/swap và nhu cầu thực; xóa cache tùy tiện làm phép đo và hiệu năng thay đổi, không sửa nguyên nhân.</li>
+<li><strong>“Swap đang dùng tức là máy đang chậm vì swap”:</strong> cần đo hoạt động vào/ra và triệu chứng theo thời gian. Trang nằm trong swap có thể chưa được truy cập lại.</li>
+<li><strong>“Host còn RAM nên loại trừ OOM”:</strong> kiểm tra giới hạn/sự kiện cgroup; thông tin <code>free</code> bên trong container cũng không bảo đảm phản ánh mức trần của nhóm.</li>
+<li><strong>“<code>strace</code> không có <code>read</code> nên không lấy dữ liệu”:</strong> truy cập mapping có thể lấy trang qua page fault; trace syscall không bao phủ mọi hoạt động bộ nhớ.</li>
+</ul>
+<h2>12. Tự kiểm tra bằng tình huống mới</h2>
+<ol>
+<li>Process có VSZ 2 GiB, RSS 40 MiB. Có đủ bằng chứng nó chiếm 2 GiB RAM không? <strong>Đối chiếu:</strong> không; nêu mapping chưa resident và nhu cầu thêm có thể xuất hiện khi dùng.</li>
+<li><code>malloc</code> trả con trỏ khác <code>NULL</code>. Có bảo đảm ghi vào mọi trang sau này không gặp áp lực/OOM không? <strong>Đối chiếu:</strong> không; phân biệt thành công của cấp phát địa chỉ với phục vụ trang theo chính sách và giới hạn.</li>
+<li>Cha/con dùng chung một trang 4 KiB, mỗi bên một mapping. RSS/PSS cho phần trang ấy là gì? <strong>Đối chiếu:</strong> mỗi bên RSS 4 KiB, PSS khoảng 2 KiB; con ghi và cần bản riêng có thể làm tổng RAM tăng.</li>
+<li>Đọc file lần hai nhanh hơn và <code>MemFree</code> thấp. Có kết luận thiếu RAM hoặc ổ đĩa nhanh lên không? <strong>Đối chiếu:</strong> không; đưa giả thuyết page cache và kiểm tra <code>MemAvailable</code>/hoạt động hệ thống, giữ các điều kiện đo giống nhau.</li>
+<li>Container bị SIGKILL trong khi host còn 10 GiB <code>available</code>. Bước tiếp theo là gì? <strong>Đối chiếu:</strong> tìm đúng cgroup, xem giới hạn và sự kiện/log theo thời điểm; không kết luận OOM chỉ từ tín hiệu.</li>
+<li>Đổi vùng lab từ 16 xuống 4 MiB. Dự đoán trước khi chạy? <strong>Đối chiếu:</strong> phần VSZ do mapping giảm, mức RSS tăng sau ghi thường giảm tương ứng; delta minor phụ thuộc page size và cách kernel quản lý, không cam kết bằng tuyệt đối.</li>
+<li><code>free()</code> chạy nhưng RSS chưa giảm. Có chắc leak không? <strong>Đối chiếu:</strong> giải thích allocator tái sử dụng, rồi đề xuất đo xu hướng qua nhiều vòng workload và xem vùng private/anonymous.</li>
+</ol>
+<p><strong>Ghi nhớ:</strong> địa chỉ ảo là góc nhìn của chương trình; mapping và bảng trang tổ chức quyền/cách cung cấp dữ liệu; RAM resident xuất hiện theo nhu cầu. Fault hợp lệ giúp demand paging và COW hoạt động. Cache/reclaim/swap cùng giới hạn cgroup quyết định khả năng đáp ứng, còn mỗi công cụ chỉ cho một lát cắt. Bài 18 chuyển từ “dữ liệu nằm ở đâu” sang “luồng công việc nào được CPU chạy và khi nào”.</p>
+<h2>Nguồn và tra cứu trên máy</h2>
+<p>Các nguồn chính thức/Linux man-pages đã được đặt cạnh nội dung liên quan: <a href="https://docs.kernel.org/admin-guide/mm/index.html">memory management của kernel</a>, <a href="https://docs.kernel.org/filesystems/proc.html">giao diện /proc</a>, <a href="https://docs.kernel.org/admin-guide/cgroup-v2.html">cgroup v2</a>, <a href="https://man7.org/linux/man-pages/man5/proc_pid_smaps.5.html">smaps</a>, <a href="https://docs.python.org/3/library/mmap.html">Python mmap</a>. Tra bản tương ứng máy bằng <code>man 5 proc</code>, <code>man 2 mmap</code>, <code>man 2 getrusage</code>, <code>man 3 malloc</code>, <code>man free</code>, <code>man vmstat</code>. Luôn ghi kernel, Python, kích thước trang và môi trường host/container khi so kết quả giữa các máy.</p>
+<hr />
+<p><a href="../../../index.html">Trang chính</a> · <a href="../README.html">Cơ chế bên trong kernel</a> · <a href="../../ROADMAP.html">Lộ trình</a> · <a href="../01-linux-kernel-architecture/README.html">← 04.01</a> · <a href="../03-ly-thuyet-lap-lich/README.html">04.03 →</a></p>
+</main>
+<footer><a href="#">↑ Đầu trang</a></footer></body></html>
